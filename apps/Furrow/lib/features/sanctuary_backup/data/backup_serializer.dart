@@ -120,51 +120,49 @@ class FurrowBackupSerializer
       await _db.delete(_db.userPrefs).go();
 
       // Insert in FK order: Habits first, then HabitMarks.
-      for (final row in _jsonList(tables, 'habits')) {
-        await _db.into(_db.habits).insert(
-              HabitsCompanion.insert(
-                id: row['id'] as String,
-                name: row['name'] as String,
-                cadence: row['cadence'] as String,
-                scheduleType: Value(row['scheduleType'] as String? ?? 'daily'),
-                targetValue: Value(row['targetValue'] as int? ?? 1),
-                unit: Value(row['unit'] as String?),
-                weekdayMask: Value(row['weekdayMask'] as int? ?? 127),
-                weeklyTarget: Value(row['weeklyTarget'] as int?),
-                icon: Value(row['icon'] as String?),
-                colorValue: Value(row['colorValue'] as int? ?? 0xFFB07A2E),
-                virtueKey: Value(row['virtueKey'] as String?),
-                archived: Value(row['archived'] as bool? ?? false),
-                // v2 soft delete; a v1 backup has no key, so every habit
-                // in it restores live.
-                deletedAt: Value(row['deletedAt'] as int?),
-                sortOrder: Value(row['sortOrder'] as int? ?? 0),
-                createdAt: row['createdAt'] as int,
-                updatedAt: row['updatedAt'] as int,
-              ),
-            );
-      }
+      final habitsRows = [
+        for (final row in _jsonList(tables, 'habits'))
+          HabitsCompanion.insert(
+            id: row['id'] as String,
+            name: row['name'] as String,
+            cadence: row['cadence'] as String,
+            scheduleType: Value(row['scheduleType'] as String? ?? 'daily'),
+            targetValue: Value(row['targetValue'] as int? ?? 1),
+            unit: Value(row['unit'] as String?),
+            weekdayMask: Value(row['weekdayMask'] as int? ?? 127),
+            weeklyTarget: Value(row['weeklyTarget'] as int?),
+            icon: Value(row['icon'] as String?),
+            colorValue: Value(row['colorValue'] as int? ?? 0xFFB07A2E),
+            virtueKey: Value(row['virtueKey'] as String?),
+            archived: Value(row['archived'] as bool? ?? false),
+            // v2 soft delete; a v1 backup has no key, so every habit
+            // in it restores live.
+            deletedAt: Value(row['deletedAt'] as int?),
+            sortOrder: Value(row['sortOrder'] as int? ?? 0),
+            createdAt: row['createdAt'] as int,
+            updatedAt: row['updatedAt'] as int,
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'habitMarks')) {
-        await _db.into(_db.habitMarks).insert(
-              HabitMarksCompanion.insert(
-                id: row['id'] as String,
-                habitId: row['habitId'] as String,
-                dateDay: row['dateDay'] as String,
-                value: Value(row['value'] as int? ?? 0),
-                completed: Value(row['completed'] as bool? ?? false),
-                startTime: Value(row['startTime'] as int?),
-                endTime: Value(row['endTime'] as int?),
-                durationSecs: Value(row['durationSecs'] as int?),
-                notes: Value(row['notes'] as String?),
-                createdAt: row['createdAt'] as int,
-                updatedAt: row['updatedAt'] as int,
-              ),
-            );
-      }
+      final marksRows = [
+        for (final row in _jsonList(tables, 'habitMarks'))
+          HabitMarksCompanion.insert(
+            id: row['id'] as String,
+            habitId: row['habitId'] as String,
+            dateDay: row['dateDay'] as String,
+            value: Value(row['value'] as int? ?? 0),
+            completed: Value(row['completed'] as bool? ?? false),
+            startTime: Value(row['startTime'] as int?),
+            endTime: Value(row['endTime'] as int?),
+            durationSecs: Value(row['durationSecs'] as int?),
+            notes: Value(row['notes'] as String?),
+            createdAt: row['createdAt'] as int,
+            updatedAt: row['updatedAt'] as int,
+          ),
+      ];
 
       // HabitBadges is a fixed, code-defined catalog (`_seedAwards` in
-      // AppDatabase), not per-user data — never delete/reinsert it (a
+      // AppDatabase), not per-user data: never delete/reinsert it (a
       // backup made on an older app version could have fewer rows than the
       // running app's catalog, silently dropping a newer badge type). Reset
       // every existing catalog row's earned status, then re-apply only what
@@ -173,23 +171,35 @@ class FurrowBackupSerializer
       await _db
           .update(_db.habitBadges)
           .write(const HabitBadgesCompanion(earnedAt: Value(null)));
+
+      final earnedBadges = <(String, int)>[];
       for (final row in _jsonList(tables, 'habitBadges')) {
         final earnedAt = row['earnedAt'] as int?;
         if (earnedAt == null) continue;
-        await (_db.update(_db.habitBadges)
-              ..where((t) => t.id.equals(row['id'] as String)))
-            .write(HabitBadgesCompanion(earnedAt: Value(earnedAt)));
+        earnedBadges.add((row['id'] as String, earnedAt));
       }
 
-      // UserPrefs: a simple key/value store, no FK — delete + reinsert.
-      for (final row in _jsonList(tables, 'userPrefs')) {
-        await _db.into(_db.userPrefs).insert(
-              UserPrefsCompanion.insert(
-                key: row['key'] as String,
-                value: row['value'] as String,
-              ),
-            );
-      }
+      // UserPrefs: a simple key/value store, no FK (delete + reinsert).
+      final prefsRows = [
+        for (final row in _jsonList(tables, 'userPrefs'))
+          UserPrefsCompanion.insert(
+            key: row['key'] as String,
+            value: row['value'] as String,
+          ),
+      ];
+
+      await _db.batch((b) {
+        if (habitsRows.isNotEmpty) b.insertAll(_db.habits, habitsRows);
+        if (marksRows.isNotEmpty) b.insertAll(_db.habitMarks, marksRows);
+        for (final (badgeId, earnedAt) in earnedBadges) {
+          b.update(
+            _db.habitBadges,
+            HabitBadgesCompanion(earnedAt: Value(earnedAt)),
+            where: (t) => t.id.equals(badgeId),
+          );
+        }
+        if (prefsRows.isNotEmpty) b.insertAll(_db.userPrefs, prefsRows);
+      });
     });
   }
 

@@ -62,13 +62,13 @@ class PairwiseMatrix {
   /// Total non-skip comparisons between items at indices [i] and [j].
   int matchesBetween(int i, int j) => wins[i][j] + wins[j][i] + ties[i][j];
 
-  /// W[i][j] = wins[i][j] / matchesBetween(i, j).
+  /// W[i][j] = (wins[i][j] + 0.5 * ties[i][j]) / matchesBetween(i, j).
   /// Returns 0.5 for unseen off-diagonal pairs, and 0.0 on the diagonal.
   List<List<double>> get winRateMatrix {
     return List.generate(n, (i) => List.generate(n, (j) {
       if (i == j) return 0.0;
       final total = matchesBetween(i, j);
-      return total == 0 ? 0.5 : wins[i][j] / total;
+      return total == 0 ? 0.5 : (wins[i][j] + 0.5 * ties[i][j]) / total;
     }));
   }
 }

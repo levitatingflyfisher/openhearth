@@ -28,6 +28,9 @@ class _FakeSession implements InferenceModelSession {
   Future<void> stopGeneration() async {}
 
   @override
+  SessionMetrics getSessionMetrics() => SessionMetrics();
+
+  @override
   Future<void> close() async => closed = true;
 }
 
@@ -45,10 +48,16 @@ class _FakeInferenceModel extends InferenceModel {
   InferenceModelSession? get session => lastSession;
 
   @override
+  PreferredBackend? get activeBackend => null;
+
+  @override
   int get maxTokens => 4096;
 
   @override
   ModelFileType get fileType => ModelFileType.task;
+
+  @override
+  void addCloseListener(void Function() listener) {}
 
   @override
   Future<InferenceModelSession> createSession({
@@ -61,6 +70,7 @@ class _FakeInferenceModel extends InferenceModel {
     bool? enableAudioModality,
     String? systemInstruction,
     bool enableThinking = false,
+    List<Tool> tools = const [],
   }) async {
     lastSystemInstruction = systemInstruction;
     lastTemperature = temperature;

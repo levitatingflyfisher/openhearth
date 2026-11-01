@@ -21,7 +21,7 @@
         tools:node="remove"/>
     <application
         android:label="Trellis"
-        android:allowBackup="false"
+        android:allowBackup="true"
         android:name=".TrellisApplication"
         android:icon="@mipmap/ic_launcher">
         <activity

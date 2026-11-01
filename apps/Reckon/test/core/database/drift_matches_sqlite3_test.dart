@@ -31,8 +31,14 @@ void main() {
   });
 }
 
+File _workspaceFile(String relativePath) {
+  final local = File(relativePath);
+  if (local.existsSync()) return local;
+  return File('../../$relativePath');
+}
+
 String _lockedVersion(String name) {
-  final lines = File('pubspec.lock').readAsLinesSync();
+  final lines = _workspaceFile('pubspec.lock').readAsLinesSync();
   final start = lines.indexOf('  $name:');
   expect(start, isNot(-1), reason: '$name is not in pubspec.lock');
   final versionLine = lines
@@ -42,7 +48,7 @@ String _lockedVersion(String name) {
 }
 
 Uri _packageRoot(String name) {
-  final configFile = File('.dart_tool/package_config.json');
+  final configFile = _workspaceFile('.dart_tool/package_config.json');
   final config = jsonDecode(configFile.readAsStringSync()) as Map;
   final entry = (config['packages'] as List)
       .cast<Map>()

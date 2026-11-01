@@ -9,6 +9,7 @@ import '../../../shared/widgets/oh_card.dart';
 import '../../../shared/widgets/section_header.dart';
 import '../../forecasters/data/forecaster_providers.dart';
 import '../../outside_view/data/outside_view_providers.dart';
+import '../../party/domain/entities/party_draft.dart';
 import '../../predictions/data/prediction_providers.dart';
 import '../data/case_providers.dart';
 import '../domain/entities/case.dart';
@@ -169,6 +170,17 @@ class CaseDetailScreen extends ConsumerWidget {
                         style: OHButtonStyle.secondary,
                         expanded: true,
                         onPressed: () => context.push('/reveal/$caseId'),
+                      ),
+                      const SizedBox(height: 8),
+                      OHButton(
+                        label: 'Ask a group to vote',
+                        style: OHButtonStyle.text,
+                        icon: Icons.groups_outlined,
+                        expanded: true,
+                        onPressed: () => context.push(
+                          '/party/create',
+                          extra: PartyDraft.fromCase(case_),
+                        ),
                       ),
                     ],
                   ),

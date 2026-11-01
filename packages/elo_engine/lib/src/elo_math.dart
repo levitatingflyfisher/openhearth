@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 /// Expected score for item A given ratings ratingA and ratingB.
 /// Returns a value in (0, 1). 0.5 when ratings are equal.
@@ -68,21 +69,27 @@ double kendallTau(List<String> rankingA, List<String> rankingB) {
   if (n <= 1) return 1.0;
   final posB = <String, int>{};
   for (var i = 0; i < rankingB.length; i++) {
-    posB[rankingB[i]] = i;
+    posB[rankingB[i]] = i + 1; // 1-indexed for Fenwick tree
   }
+  // Count concordant pairs in O(N log N) via a Fenwick tree (BIT).
+  final bit = Int32List(n + 1);
   var concordant = 0;
-  var discordant = 0;
-  for (var i = 0; i < n - 1; i++) {
-    for (var j = i + 1; j < n; j++) {
-      final pi = posB[rankingA[i]]!;
-      final pj = posB[rankingA[j]]!;
-      if (pi < pj) {
-        concordant++;
-      } else {
-        discordant++;
-      }
+  for (var i = 0; i < n; i++) {
+    final p = posB[rankingA[i]]!;
+    // Query count of already-seen elements with rank < p.
+    var idx = p - 1;
+    while (idx > 0) {
+      concordant += bit[idx];
+      idx -= idx & -idx;
+    }
+    // Insert p into BIT.
+    idx = p;
+    while (idx <= n) {
+      bit[idx]++;
+      idx += idx & -idx;
     }
   }
   final total = n * (n - 1) ~/ 2;
+  final discordant = total - concordant;
   return (concordant - discordant) / total;
 }

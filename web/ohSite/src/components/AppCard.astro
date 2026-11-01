@@ -16,7 +16,7 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
 
 <article class="card" id={app.id} style={`--c1:${a.c1}`}>
   <div class="card-head">
-    <img class="card-ico" src={icon} alt="" width="52" height="52" />
+    <img class="card-ico" src={icon} alt="" width="52" height="52" decoding="async" />
     <div>
       <div class="kind">{a.kind}</div>
       <h3>{a.name}</h3>
@@ -58,6 +58,7 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
     display: flex;
     flex-direction: column;
     scroll-margin-top: 88px;
+    contain: layout style;
   }
   .card:target {
     box-shadow: 0 0 0 3px var(--c1), var(--oh-shadow-md);

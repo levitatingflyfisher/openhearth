@@ -8,6 +8,7 @@ import '../../../shared/widgets/oh_text_field.dart';
 import '../../../shared/widgets/section_header.dart';
 import '../data/party_providers.dart';
 import '../domain/entities/party.dart';
+import '../domain/entities/party_draft.dart';
 
 /// Create a ReckonParty group decision. Local-first: the party is written to
 /// the on-device database and the creator is taken straight to voting (the
@@ -17,11 +18,15 @@ import '../domain/entities/party.dart';
 /// marked *considered*: results stay sealed until voting closes, so the
 /// where-do-we-live class of decisions is voted blind and revealed mutually.
 class PartyCreateScreen extends ConsumerStatefulWidget {
-  const PartyCreateScreen({super.key, this.groupId});
+  const PartyCreateScreen({super.key, this.groupId, this.initialDraft});
 
   /// The persistent group this decision belongs to, when started from a
   /// group's home. Null = the original one-shot flow.
   final String? groupId;
+
+  /// Optional pre-filled question and options (for example launched from an
+  /// open Reckon decision or imported from an offline deck).
+  final PartyDraft? initialDraft;
 
   @override
   ConsumerState<PartyCreateScreen> createState() => _PartyCreateScreenState();
@@ -31,15 +36,31 @@ class _PartyCreateScreenState extends ConsumerState<PartyCreateScreen> {
   static const _minOptions = 2;
   static const _maxOptions = 10;
 
-  final _title = TextEditingController();
-  final _options = [TextEditingController(), TextEditingController()];
-  VotingMethod _method = VotingMethod.approval;
-  bool _considered = false;
+  late final TextEditingController _title;
+  late final List<TextEditingController> _options;
+  late VotingMethod _method;
+  late bool _considered;
   bool _creating = false;
 
   @override
   void initState() {
     super.initState();
+    final draft = widget.initialDraft;
+    _title = TextEditingController(text: draft?.title ?? '');
+    final seedOptions = draft?.options ?? const <String>[];
+    if (seedOptions.length >= _minOptions) {
+      _options = [
+        for (final label in seedOptions.take(_maxOptions))
+          TextEditingController(text: label),
+      ];
+    } else {
+      _options = [
+        TextEditingController(text: seedOptions.isNotEmpty ? seedOptions[0] : ''),
+        TextEditingController(text: seedOptions.length > 1 ? seedOptions[1] : ''),
+      ];
+    }
+    _method = draft?.votingMethod ?? VotingMethod.approval;
+    _considered = draft?.considered ?? false;
     _title.addListener(_refresh);
     for (final c in _options) {
       c.addListener(_refresh);

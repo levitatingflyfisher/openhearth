@@ -1013,8 +1013,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             onDeleteAudiobookFiles: widget.services.localMlAvailable
                 ? _deleteAudiobookFiles
                 : null),
-        _coursesTab =>
-          CoursesScreen(db: widget.db, profile: widget.profile),
+        _coursesTab => CoursesScreen(
+            db: widget.db,
+            profile: widget.profile,
+            readerDoors: _readerDoors),
         _ => SettingsScreen(
             db: widget.db,
             profile: widget.profile,

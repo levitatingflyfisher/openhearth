@@ -9,7 +9,7 @@ import 'package:peckish/features/sync/data/sync_clock.dart';
 /// `data` carries the five household-SHARED sections (custom foods, saved
 /// meals + items, recipes + ingredients, plan entries, grocery items) as raw
 /// storage-shaped rows with their sync metadata. The diary and targets are
-/// NEVER here — the kitchen is shared, the plate is yours.
+/// NEVER here: the kitchen is shared, the plate is yours.
 class SyncChangeset {
   /// Version of the PAYLOAD semantics (row shapes, units, enum indexes).
   /// Distinct from SyncCodec.protocolVersion, which covers only the crypto
@@ -63,7 +63,7 @@ class MergeResult {
 ///
 /// The LWW rule, in one sentence: a remote row is applied only when there is
 /// no local row with that id, or when the remote stamp compares strictly
-/// greater than the local one — so a stale peer can neither clobber a newer
+/// greater than the local one, so a stale peer can neither clobber a newer
 /// edit nor resurrect a newer tombstone (the StillLife sev-8 lesson, baked
 /// in from day one here).
 class SyncEngine {
@@ -73,23 +73,38 @@ class SyncEngine {
 
   SyncClock get _clock => SyncClock.of(_db);
 
+  static const int _sqlInChunkSize = 500;
+
   // ── Build ────────────────────────────────────────────────────────────────
 
   Future<SyncChangeset> buildChangeset() async {
     final nodeId = await _clock.nodeId();
     final hlc = await _clock.next();
 
+    final customFoods = await _db.select(_db.customFoods).get();
     final meals = await _db.select(_db.savedMeals).get();
     final mealItems = await _db.select(_db.savedMealItems).get();
     final recipes = await _db.select(_db.recipes).get();
     final ingredients = await _db.select(_db.recipeIngredients).get();
+    final planEntries = await _db.select(_db.planEntries).get();
+    final groceryItems = await _db.select(_db.groceryItems).get();
+
+    // Single-pass O(I) / O(G) grouping replaces O(M*I) / O(R*G) .where() scans.
+    final itemsByMeal = <String, List<SavedMealItemRow>>{};
+    for (final item in mealItems) {
+      (itemsByMeal[item.mealId] ??= []).add(item);
+    }
+    final ingredientsByRecipe = <String, List<RecipeIngredientRow>>{};
+    for (final ing in ingredients) {
+      (ingredientsByRecipe[ing.recipeId] ??= []).add(ing);
+    }
 
     return SyncChangeset(
       senderNodeId: nodeId,
       senderHlc: hlc,
       data: {
         'customFoods': [
-          for (final r in await _db.select(_db.customFoods).get())
+          for (final r in customFoods)
             {
               'id': r.id,
               'name': r.name,
@@ -114,7 +129,7 @@ class SyncEngine {
               'archived': m.archived,
               ..._meta(m.hlc, m.nodeId, m.isDeleted),
               'items': [
-                for (final i in mealItems.where((i) => i.mealId == m.id))
+                for (final i in itemsByMeal[m.id] ?? const <SavedMealItemRow>[])
                   {
                     'id': i.id,
                     'position': i.position,
@@ -149,7 +164,8 @@ class SyncEngine {
               'archived': r.archived,
               ..._meta(r.hlc, r.nodeId, r.isDeleted),
               'ingredients': [
-                for (final i in ingredients.where((i) => i.recipeId == r.id))
+                for (final i in ingredientsByRecipe[r.id] ??
+                    const <RecipeIngredientRow>[])
                   {
                     'id': i.id,
                     'position': i.position,
@@ -167,7 +183,7 @@ class SyncEngine {
             },
         ],
         'planEntries': [
-          for (final r in await _db.select(_db.planEntries).get())
+          for (final r in planEntries)
             {
               'id': r.id,
               'day': r.day,
@@ -179,7 +195,7 @@ class SyncEngine {
             },
         ],
         'groceryItems': [
-          for (final r in await _db.select(_db.groceryItems).get())
+          for (final r in groceryItems)
             {
               'id': r.id,
               'name': r.name,
@@ -209,27 +225,32 @@ class SyncEngine {
           .customSelect('SELECT id FROM ${table.actualTableName} '
               'WHERE hlc IS NULL')
           .get();
+      if (rows.isEmpty) return;
+      final stamps = <(String, String, String)>[];
       for (final row in rows) {
         final s = await _clock.stamp();
-        await _db.customUpdate(
-          'UPDATE ${table.actualTableName} SET hlc = ?, node_id = ? '
-          'WHERE id = ?',
-          variables: [
-            Variable(s.hlc),
-            Variable(s.nodeId),
-            Variable(row.read<String>('id')),
-          ],
-          updates: {table},
-        );
-        stamped++;
+        stamps.add((s.hlc, s.nodeId, row.read<String>('id')));
       }
+      await _db.batch((b) {
+        for (final (hlc, nodeId, id) in stamps) {
+          b.customStatement(
+            'UPDATE ${table.actualTableName} SET hlc = ?, node_id = ? '
+            'WHERE id = ?',
+            [hlc, nodeId, id],
+          );
+        }
+      });
+      _db.markTablesUpdated({table});
+      stamped += stamps.length;
     }
 
-    await run(_db.customFoods);
-    await run(_db.savedMeals);
-    await run(_db.recipes);
-    await run(_db.planEntries);
-    await run(_db.groceryItems);
+    await _db.transaction(() async {
+      await run(_db.customFoods);
+      await run(_db.savedMeals);
+      await run(_db.recipes);
+      await run(_db.planEntries);
+      await run(_db.groceryItems);
+    });
     return stamped;
   }
 
@@ -275,60 +296,121 @@ class SyncEngine {
     return remoteHlc.compareTo(localHlc) > 0;
   }
 
-  /// The one skeleton behind all five section appliers: iterate the remote
-  /// rows, look up the local row by id, let [_wins] decide, upsert the
-  /// winner. Parents whose children travel with them pass [replaceChildren],
-  /// invoked after the parent upsert with the running applied count (it
-  /// feeds the fallback child id in [_replaceChildrenOf]).
+  /// Prefetch `id -> hlc` for [table] in one query to replace N+1 lookups.
+  Future<Map<String, String?>> _prefetchHlcs(TableInfo table) async {
+    final rows = await _db
+        .customSelect('SELECT id, hlc FROM ${table.actualTableName}')
+        .get();
+    return {
+      for (final r in rows) r.read<String>('id'): r.readNullable<String>('hlc'),
+    };
+  }
+
+  /// Batched section applier for parent-only tables: prefetches all local
+  /// stamps once, filters winners in memory via [_wins], and upserts in a
+  /// single [DatabaseConnectionUser.batch] call.
   Future<int> _applySection<T extends Table, R>(
     Object? section,
     TableInfo<T, R> table,
-    String? Function(R local) localHlc,
-    Insertable<R> Function(String id, Map<String, dynamic> row) toCompanion, {
-    Future<void> Function(String id, Map<String, dynamic> row, int applied)?
-        replaceChildren,
-  }) async {
-    final idColumn = table.columnsByName['id']! as GeneratedColumn<String>;
-    var applied = 0;
-    for (final row in _rows(section)) {
+    Insertable<R> Function(String id, Map<String, dynamic> row) toCompanion,
+  ) async {
+    final remoteRows = _rows(section).toList();
+    if (remoteRows.isEmpty) return 0;
+
+    final localHlcs = await _prefetchHlcs(table);
+    final toUpsert = <Insertable<R>>[];
+
+    for (final row in remoteRows) {
       final id = row['id'] as String?;
       if (id == null) continue;
-      final local = await (_db.select(table)..where((_) => idColumn.equals(id)))
-          .getSingleOrNull();
-      if (!_wins(row['hlc'] as String?, local == null ? null : localHlc(local),
-          local != null)) {
+      final remoteHlc = row['hlc'] as String?;
+      final localExists = localHlcs.containsKey(id);
+      if (!_wins(remoteHlc, localExists ? localHlcs[id] : null, localExists)) {
         continue;
       }
-      await _db.into(table).insertOnConflictUpdate(toCompanion(id, row));
-      if (replaceChildren != null) await replaceChildren(id, row, applied);
-      applied++;
+      localHlcs[id] = remoteHlc;
+      toUpsert.add(toCompanion(id, row));
     }
-    return applied;
+
+    if (toUpsert.isNotEmpty) {
+      await _db.batch((b) {
+        b.insertAllOnConflictUpdate(table, toUpsert);
+      });
+    }
+    return toUpsert.length;
   }
 
-  /// Children travel with their parent as one unit: replace wholesale. A
-  /// child arriving without its own id gets a positional fallback derived
-  /// from the parent and the running applied count.
-  Future<void> _replaceChildrenOf<T extends Table, R>(
-    String parentId,
-    int applied,
-    Object? items,
+  /// Batched section applier for parent + wholesale-replaced child tables
+  /// (savedMeals + savedMealItems, recipes + recipeIngredients).
+  Future<int> _applySectionWithChildren<T extends Table, R, C extends Table, CR>(
+    Object? section,
     TableInfo<T, R> table,
-    GeneratedColumn<String> parentColumn,
-    Insertable<R> Function(String childId, Map<String, dynamic> item)
-        toCompanion,
-  ) async {
-    await (_db.delete(table)..where((_) => parentColumn.equals(parentId))).go();
-    for (final item in _rows(items)) {
-      await _db.into(table).insert(toCompanion(
-          item['id'] as String? ?? '${parentId}_${applied}_i', item));
+    Insertable<R> Function(String id, Map<String, dynamic> row) toCompanion, {
+    required String childrenKey,
+    required TableInfo<C, CR> childTable,
+    required GeneratedColumn<String> parentColumn,
+    required Insertable<CR> Function(
+      String parentId,
+      String childId,
+      Map<String, dynamic> item,
+    ) toChildCompanion,
+  }) async {
+    final remoteRows = _rows(section).toList();
+    if (remoteRows.isEmpty) return 0;
+
+    final localHlcs = await _prefetchHlcs(table);
+    final toUpsert = <Insertable<R>>[];
+    final winningParentIds = <String>[];
+    final childrenByParent = <String, List<Insertable<CR>>>{};
+    var applied = 0;
+
+    for (final row in remoteRows) {
+      final id = row['id'] as String?;
+      if (id == null) continue;
+      final remoteHlc = row['hlc'] as String?;
+      final localExists = localHlcs.containsKey(id);
+      if (!_wins(remoteHlc, localExists ? localHlcs[id] : null, localExists)) {
+        continue;
+      }
+      localHlcs[id] = remoteHlc;
+      toUpsert.add(toCompanion(id, row));
+      winningParentIds.add(id);
+      childrenByParent[id] = [
+        for (final item in _rows(row[childrenKey]))
+          toChildCompanion(
+            id,
+            item['id'] as String? ?? '${id}_${applied}_i',
+            item,
+          ),
+      ];
+      applied++;
     }
+
+    if (toUpsert.isEmpty) return 0;
+
+    final childrenToInsert = <Insertable<CR>>[
+      for (final list in childrenByParent.values) ...list,
+    ];
+
+    await _db.batch((b) {
+      b.insertAllOnConflictUpdate(table, toUpsert);
+      for (var i = 0; i < winningParentIds.length; i += _sqlInChunkSize) {
+        final end = (i + _sqlInChunkSize < winningParentIds.length)
+            ? i + _sqlInChunkSize
+            : winningParentIds.length;
+        final chunk = winningParentIds.sublist(i, end);
+        b.deleteWhere(childTable, (_) => parentColumn.isIn(chunk));
+      }
+      if (childrenToInsert.isNotEmpty) {
+        b.insertAll(childTable, childrenToInsert);
+      }
+    });
+    return applied;
   }
 
   Future<int> _applyCustomFoods(Object? section) => _applySection(
         section,
         _db.customFoods,
-        (local) => local.hlc,
         (id, row) => CustomFoodsCompanion(
           id: Value(id),
           name: Value(row['name'] as String? ?? ''),
@@ -345,10 +427,9 @@ class SyncEngine {
         ),
       );
 
-  Future<int> _applySavedMeals(Object? section) => _applySection(
+  Future<int> _applySavedMeals(Object? section) => _applySectionWithChildren(
         section,
         _db.savedMeals,
-        (local) => local.hlc,
         (id, row) => SavedMealsCompanion(
           id: Value(id),
           name: Value(row['name'] as String? ?? ''),
@@ -361,37 +442,31 @@ class SyncEngine {
           nodeId: Value(row['nodeId'] as String?),
           isDeleted: Value(row['isDeleted'] as bool? ?? false),
         ),
-        // Items travel with their meal: replace wholesale.
-        replaceChildren: (id, row, applied) => _replaceChildrenOf(
-          id,
-          applied,
-          row['items'],
-          _db.savedMealItems,
-          _db.savedMealItems.mealId,
-          (childId, item) => SavedMealItemsCompanion(
-            id: Value(childId),
-            mealId: Value(id),
-            position: Value(item['position'] as int? ?? 0),
-            foodKind: Value(_enumIndex(
-                FoodKindDb.values, item['foodKind'], FoodKindDb.quick)),
-            usdaFdcId: Value(item['usdaFdcId'] as int?),
-            customFoodId: Value(item['customFoodId'] as String?),
-            label: Value(item['label'] as String? ?? ''),
-            qty: Value(_d(item['qty']) ?? 1),
-            unitLabel: Value(item['unitLabel'] as String? ?? 'serving'),
-            grams: Value(_d(item['grams'])),
-            kcal: Value(_d(item['kcal'])),
-            proteinG: Value(_d(item['proteinG'])),
-            carbG: Value(_d(item['carbG'])),
-            fatG: Value(_d(item['fatG'])),
-          ),
+        childrenKey: 'items',
+        childTable: _db.savedMealItems,
+        parentColumn: _db.savedMealItems.mealId,
+        toChildCompanion: (parentId, childId, item) => SavedMealItemsCompanion(
+          id: Value(childId),
+          mealId: Value(parentId),
+          position: Value(item['position'] as int? ?? 0),
+          foodKind: Value(_enumIndex(
+              FoodKindDb.values, item['foodKind'], FoodKindDb.quick)),
+          usdaFdcId: Value(item['usdaFdcId'] as int?),
+          customFoodId: Value(item['customFoodId'] as String?),
+          label: Value(item['label'] as String? ?? ''),
+          qty: Value(_d(item['qty']) ?? 1),
+          unitLabel: Value(item['unitLabel'] as String? ?? 'serving'),
+          grams: Value(_d(item['grams'])),
+          kcal: Value(_d(item['kcal'])),
+          proteinG: Value(_d(item['proteinG'])),
+          carbG: Value(_d(item['carbG'])),
+          fatG: Value(_d(item['fatG'])),
         ),
       );
 
-  Future<int> _applyRecipes(Object? section) => _applySection(
+  Future<int> _applyRecipes(Object? section) => _applySectionWithChildren(
         section,
         _db.recipes,
-        (local) => local.hlc,
         (id, row) => RecipesCompanion(
           id: Value(id),
           title: Value(row['title'] as String? ?? ''),
@@ -408,37 +483,32 @@ class SyncEngine {
           nodeId: Value(row['nodeId'] as String?),
           isDeleted: Value(row['isDeleted'] as bool? ?? false),
         ),
-        // Ingredients travel with their recipe: replace wholesale.
-        replaceChildren: (id, row, applied) => _replaceChildrenOf(
-          id,
-          applied,
-          row['ingredients'],
-          _db.recipeIngredients,
-          _db.recipeIngredients.recipeId,
-          (childId, item) => RecipeIngredientsCompanion(
-            id: Value(childId),
-            recipeId: Value(id),
-            position: Value(item['position'] as int? ?? 0),
-            line: Value(item['line'] as String? ?? ''),
-            foodKind: Value(item['foodKind'] == null
-                ? null
-                : _enumIndex(
-                    FoodKindDb.values, item['foodKind'], FoodKindDb.quick)),
-            usdaFdcId: Value(item['usdaFdcId'] as int?),
-            customFoodId: Value(item['customFoodId'] as String?),
-            grams: Value(_d(item['grams'])),
-            kcal: Value(_d(item['kcal'])),
-            proteinG: Value(_d(item['proteinG'])),
-            carbG: Value(_d(item['carbG'])),
-            fatG: Value(_d(item['fatG'])),
-          ),
+        childrenKey: 'ingredients',
+        childTable: _db.recipeIngredients,
+        parentColumn: _db.recipeIngredients.recipeId,
+        toChildCompanion: (parentId, childId, item) =>
+            RecipeIngredientsCompanion(
+          id: Value(childId),
+          recipeId: Value(parentId),
+          position: Value(item['position'] as int? ?? 0),
+          line: Value(item['line'] as String? ?? ''),
+          foodKind: Value(item['foodKind'] == null
+              ? null
+              : _enumIndex(
+                  FoodKindDb.values, item['foodKind'], FoodKindDb.quick)),
+          usdaFdcId: Value(item['usdaFdcId'] as int?),
+          customFoodId: Value(item['customFoodId'] as String?),
+          grams: Value(_d(item['grams'])),
+          kcal: Value(_d(item['kcal'])),
+          proteinG: Value(_d(item['proteinG'])),
+          carbG: Value(_d(item['carbG'])),
+          fatG: Value(_d(item['fatG'])),
         ),
       );
 
   Future<int> _applyPlanEntries(Object? section) => _applySection(
         section,
         _db.planEntries,
-        (local) => local.hlc,
         (id, row) => PlanEntriesCompanion(
           id: Value(id),
           day: Value(row['day'] as String? ?? ''),
@@ -457,7 +527,6 @@ class SyncEngine {
   Future<int> _applyGroceryItems(Object? section) => _applySection(
         section,
         _db.groceryItems,
-        (local) => local.hlc,
         (id, row) => GroceryItemsCompanion(
           id: Value(id),
           name: Value(row['name'] as String? ?? ''),
@@ -478,7 +547,11 @@ class SyncEngine {
   static Iterable<Map<String, dynamic>> _rows(Object? section) sync* {
     if (section is! List) return;
     for (final row in section) {
-      if (row is Map) yield Map<String, dynamic>.from(row);
+      if (row is Map<String, dynamic>) {
+        yield row;
+      } else if (row is Map) {
+        yield Map<String, dynamic>.from(row);
+      }
     }
   }
 
@@ -492,7 +565,7 @@ class SyncEngine {
       v is String ? (DateTime.tryParse(v) ?? DateTime(2000)) : DateTime(2000);
 
   /// A foreign enum index (from a hypothetical newer peer that appended a
-  /// value) degrades to [fallback] instead of crashing — the version gate
+  /// value) degrades to [fallback] instead of crashing; the version gate
   /// should catch this first, but defence in depth is cheap.
   static T _enumIndex<T extends Enum>(List<T> values, Object? raw, T fallback) {
     final i = raw is int ? raw : int.tryParse(raw?.toString() ?? '');

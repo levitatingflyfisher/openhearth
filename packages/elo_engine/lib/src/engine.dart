@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:typed_data';
 import 'models.dart';
 import 'elo_math.dart';
 import 'glicko2.dart';
@@ -203,55 +204,100 @@ class EloEngine {
     }
   }
 
+  static final double _ln10Div400 = log(10.0) / 400.0;
+
   /// Suggest the next pair to compare. Returns null when converged or N < 2.
   MatchProposal? nextMatch() {
     final itemsList = _items.values.toList();
     final n = itemsList.length;
     if (n < 2 || _isConverged) return null;
 
-    // Skipped pairs also enter the recency window — intentional: don't re-propose
-    // a pair immediately after the user skipped it (treat skip as "not now").
+    // Precompute flat ratings and uncertainty terms into typed arrays.
+    final ratings = Float64List(n);
+    final invMatch = Float64List(n);
+    final idToIdx = <String, int>{};
+    for (var i = 0; i < n; i++) {
+      final item = itemsList[i];
+      ratings[i] = item.rating;
+      invMatch[i] = 1.0 / (1 + item.matchCount);
+      idToIdx[item.id] = i;
+    }
+
+    // Pack the recent-pair window (<= 10 pairs) into integer keys lo * n + hi,
+    // avoiding O(N^2) string-key allocations inside the pair loop.
     final windowSize = min(10, n);
-    final recentPairs = <String>{};
+    final recentKeys = Int64List(windowSize);
+    final hasRecent = Uint8List(n);
+    var recentCount = 0;
     for (var i = _history.length - 1;
         i >= 0 && (_history.length - 1 - i) < windowSize;
         i--) {
-      recentPairs.add(_pairKey(_history[i].idA, _history[i].idB));
+      final idxA = idToIdx[_history[i].idA];
+      final idxB = idToIdx[_history[i].idB];
+      if (idxA == null || idxB == null) continue;
+      final lo = idxA < idxB ? idxA : idxB;
+      final hi = idxA < idxB ? idxB : idxA;
+      final key = lo * n + hi;
+      var dup = false;
+      for (var r = 0; r < recentCount; r++) {
+        if (recentKeys[r] == key) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        recentKeys[recentCount++] = key;
+        hasRecent[lo] = 1;
+      }
     }
 
     var bestPriority = double.negativeInfinity;
-    EloItem? bestA, bestB;
+    var bestI = -1;
+    var bestJ = -1;
 
     for (var i = 0; i < n - 1; i++) {
+      final ui = invMatch[i];
+      final ri = ratings[i];
+      final rowHasRecent = hasRecent[i] != 0;
+      final rowBase = i * n;
       for (var j = i + 1; j < n; j++) {
-        final a = itemsList[i];
-        final b = itemsList[j];
-        final eA = expectedScore(a.rating, b.rating);
-        final uncertainty =
-            1.0 / (1 + a.matchCount) + 1.0 / (1 + b.matchCount);
-        final adjacency = 1.0 - (eA - 0.5).abs() * 2;
-        final recencyPenalty =
-            recentPairs.contains(_pairKey(a.id, b.id)) ? 0.5 : 0.0;
-        final priority = uncertainty + adjacency - recencyPenalty;
+        final uncertainty = ui + invMatch[j];
+        // Exact upper bound: adjacency <= 1.0 and recencyPenalty >= 0.0, so
+        // skip exp/recency check whenever priority cannot strictly exceed best.
+        if (uncertainty + 1.0 <= bestPriority) continue;
+
+        final diff = (ratings[j] - ri).abs();
+        final adjacency = 2.0 / (1.0 + exp(diff * _ln10Div400));
+        var priority = uncertainty + adjacency;
+        if (priority <= bestPriority) continue;
+
+        if (rowHasRecent) {
+          final key = rowBase + j;
+          for (var r = 0; r < recentCount; r++) {
+            if (recentKeys[r] == key) {
+              priority -= 0.5;
+              break;
+            }
+          }
+        }
 
         if (priority > bestPriority) {
           bestPriority = priority;
-          bestA = a;
-          bestB = b;
+          bestI = i;
+          bestJ = j;
         }
       }
     }
 
-    if (bestA == null) return null;
+    if (bestI < 0) return null;
+    final bestA = itemsList[bestI];
+    final bestB = itemsList[bestJ];
     return MatchProposal(
       itemA: bestA,
-      itemB: bestB!,
+      itemB: bestB,
       expectedA: expectedScore(bestA.rating, bestB.rating),
     );
   }
-
-  String _pairKey(String idA, String idB) =>
-      idA.compareTo(idB) <= 0 ? '$idA|$idB' : '$idB|$idA';
 
   /// Items sorted by Glicko-2 display rating, highest first.
   List<EloItem> _glicko2Ranking() {
@@ -316,14 +362,24 @@ class EloEngine {
   /// Per-item rank spread across all non-null rankings.
   List<AlgorithmDivergence> _divergences(
       Map<AlgorithmId, List<EloItem>> rankingMap) {
+    final rankIndex = <AlgorithmId, Map<String, int>>{};
+    for (final entry in rankingMap.entries) {
+      final list = entry.value;
+      rankIndex[entry.key] = {for (var i = 0; i < list.length; i++) list[i].id: i};
+    }
     return _items.values.map((item) {
       final rankByAlgorithm = <AlgorithmId, int>{};
-      for (final entry in rankingMap.entries) {
-        final rank = entry.value.indexWhere((e) => e.id == item.id);
-        if (rank >= 0) rankByAlgorithm[entry.key] = rank;
+      var minRank = 0x7fffffff;
+      var maxRank = -1;
+      for (final entry in rankIndex.entries) {
+        final rank = entry.value[item.id];
+        if (rank != null) {
+          rankByAlgorithm[entry.key] = rank;
+          if (rank < minRank) minRank = rank;
+          if (rank > maxRank) maxRank = rank;
+        }
       }
-      final ranks = rankByAlgorithm.values.toList();
-      final spread = ranks.isEmpty ? 0 : ranks.reduce(max) - ranks.reduce(min);
+      final spread = rankByAlgorithm.isEmpty ? 0 : maxRank - minRank;
       return AlgorithmDivergence(
         item: item,
         rankByAlgorithm: rankByAlgorithm,
@@ -410,19 +466,18 @@ class EloEngine {
     // synthesis (consensus, tau, divergences) aggregates over this map
     // only — disabled algorithms have zero influence.
     final rankingMap = <AlgorithmId, List<EloItem>>{
-      if (eloOrder != null) AlgorithmId.elo: eloOrder,
-      if (g2Order != null) AlgorithmId.glicko2: g2Order,
-      if (tsOrder != null) AlgorithmId.trueskill: tsOrder,
-      if (bordaOrder != null) AlgorithmId.borda: bordaOrder,
-      if (copelandOrder != null) AlgorithmId.copeland: copelandOrder,
-      if (pageRankOrder != null) AlgorithmId.pageRank: pageRankOrder,
-      if (markovOrder != null) AlgorithmId.markov: markovOrder,
-      if (schulzeOrder != null) AlgorithmId.schulze: schulzeOrder,
-      if (rankedPairsOrder != null)
-        AlgorithmId.rankedPairs: rankedPairsOrder,
-      if (btOrder != null) AlgorithmId.bradleyTerry: btOrder,
-      if (thurstoneOrder != null) AlgorithmId.thurstone: thurstoneOrder,
-      if (springOrder != null) AlgorithmId.springRank: springOrder,
+      AlgorithmId.elo: ?eloOrder,
+      AlgorithmId.glicko2: ?g2Order,
+      AlgorithmId.trueskill: ?tsOrder,
+      AlgorithmId.borda: ?bordaOrder,
+      AlgorithmId.copeland: ?copelandOrder,
+      AlgorithmId.pageRank: ?pageRankOrder,
+      AlgorithmId.markov: ?markovOrder,
+      AlgorithmId.schulze: ?schulzeOrder,
+      AlgorithmId.rankedPairs: ?rankedPairsOrder,
+      AlgorithmId.bradleyTerry: ?btOrder,
+      AlgorithmId.thurstone: ?thurstoneOrder,
+      AlgorithmId.springRank: ?springOrder,
       if (hodgeResult != null)
         AlgorithmId.hodge: hodgeResult.gradientRanking,
       if (serialResult != null)

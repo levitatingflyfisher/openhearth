@@ -36,6 +36,7 @@ import '../study/card_editing.dart' show CardDraft, clozeFromSentence;
 import '../study/card_editor_screen.dart';
 import '../study/card_images.dart' show CardPictures;
 import '../study/card_store.dart' show addToMyCards;
+import '../study/knowledge_notebook_store.dart';
 import 'dictionary_sheet.dart';
 import 'ledger_screen.dart';
 import 'line_paced_view.dart';
@@ -2663,17 +2664,94 @@ class _ReaderScreenState extends State<ReaderScreen>
   /// modal — an un-paused cursor would keep calling `_followAlongScroll`'s
   /// `Scrollable.ensureVisible` on a scrollable sitting under the sheet's
   /// route, racing the sheet for the user's attention.
+  ({String sentence, int segmentIdx})? _sentenceForWord(int wordIdx) {
+    final doc = _doc;
+    final blocks = _blocks;
+    if (doc == null || blocks == null || wordIdx >= doc.words.length) {
+      return null;
+    }
+    final c = cursorAt(doc, wordIdx);
+    final block = blocks[c.segment];
+    var sentence = block.text;
+    for (final s in core.splitSentences(block.text)) {
+      if (s.firstWordIdx <= c.word) sentence = s.text;
+    }
+    return (sentence: sentence.trim(), segmentIdx: block.idx);
+  }
+
   void _openDefinitionSheet(String token, int wordIdx) {
     final cleaned = ledgerWord(token);
     if (cleaned == null) return;
     _pause();
     unawaited(_stopSpeak());
+    final ctx = _sentenceForWord(wordIdx);
+    final notebook = KnowledgeNotebookStore(widget.db);
     unawaited(showDefinitionSheet(
       context,
       word: cleaned,
+      sentenceContext: ctx?.sentence,
       lookupDefinition: widget.lookupDefinition ?? (_) async => null,
       onKeep: () => _keepWord(token),
       onMakeCard: () => _makeCardFrom(wordIdx, cleaned),
+      onKeepNote: ctx == null
+          ? null
+          : () async {
+              await notebook.captureNote(
+                profileId: widget.profileId,
+                text: ctx.sentence,
+                highlight: cleaned,
+                workId: widget.work.id,
+                workTitle: widget.work.title,
+                segmentIdx: ctx.segmentIdx,
+              );
+              if (!mounted) return;
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(content: Text('Saved note to What I Know.')),
+                );
+            },
+      onQuickCard: ctx == null
+          ? null
+          : () async {
+              await notebook.captureQuickCard(
+                profileId: widget.profileId,
+                sentence: ctx.sentence,
+                focusWord: cleaned,
+                workId: widget.work.id,
+                workTitle: widget.work.title,
+                segmentIdx: ctx.segmentIdx,
+              );
+              if (!mounted) return;
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('Created 1-tap recall card in My cards.'),
+                  ),
+                );
+            },
+      onAskSteward: ctx == null
+          ? null
+          : (question) async {
+              await notebook.captureQuestion(
+                profileId: widget.profileId,
+                passage: ctx.sentence,
+                question: question,
+                highlight: cleaned,
+                workId: widget.work.id,
+                workTitle: widget.work.title,
+                segmentIdx: ctx.segmentIdx,
+              );
+              if (!mounted) return;
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text('Flagged open question for Steward.'),
+                  ),
+                );
+            },
     ));
   }
 

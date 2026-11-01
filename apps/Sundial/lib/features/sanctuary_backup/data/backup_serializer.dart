@@ -108,18 +108,23 @@ class SundialBackupSerializer
       // of the whole table would.
       await _db.update(_db.badges).write(const BadgesCompanion(earnedAt: Value(null)));
 
-      // Insert in FK order: profiles first, then sessions, then badges —
-      // matching the existing JSON import's documented restore order.
-      for (final p in payload.profiles) {
-        await _db.into(_db.profiles).insertOnConflictUpdate(p);
-      }
-      for (final s in payload.sessions) {
-        await _db.into(_db.sessions).insertOnConflictUpdate(s);
-      }
-      for (final entry in payload.earnedBadges.entries) {
-        await (_db.update(_db.badges)..where((t) => t.id.equals(entry.key)))
-            .write(BadgesCompanion(earnedAt: Value(entry.value)));
-      }
+      // Insert in FK order: profiles first, then sessions, then badges,
+      // batched inside the restore transaction.
+      await _db.batch((b) {
+        if (payload.profiles.isNotEmpty) {
+          b.insertAllOnConflictUpdate(_db.profiles, payload.profiles);
+        }
+        if (payload.sessions.isNotEmpty) {
+          b.insertAllOnConflictUpdate(_db.sessions, payload.sessions);
+        }
+        for (final entry in payload.earnedBadges.entries) {
+          b.update(
+            _db.badges,
+            BadgesCompanion(earnedAt: Value(entry.value)),
+            where: (t) => t.id.equals(entry.key),
+          );
+        }
+      });
 
       // F10: the annual goal is the single most important setting in a
       // yearly-goal tracker — a destructive restore must bring it back too,

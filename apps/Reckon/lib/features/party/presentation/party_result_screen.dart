@@ -12,6 +12,7 @@ import '../../../shared/widgets/section_header.dart';
 import '../data/party_providers.dart';
 import '../domain/entities/party.dart';
 import '../domain/entities/party_result.dart';
+import '../domain/usecases/build_case_draft_from_party.dart';
 import 'party_host_action.dart';
 import '../sync/party_sync_providers.dart';
 
@@ -266,6 +267,14 @@ class _RankedView extends StatelessWidget {
                   child: Text('Took several rounds: a divided group.',
                       style: textTheme.bodySmall),
                 ),
+              if (result.pairwiseConsensus case final consensus?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    _consensusLine(consensus, labels),
+                    style: textTheme.bodySmall,
+                  ),
+                ),
             ],
           ),
         ),
@@ -385,9 +394,29 @@ class _Actions extends ConsumerWidget {
           label: 'Turn this into a Reckon decision',
           style: OHButtonStyle.text,
           expanded: true,
-          onPressed: () => context.go('/intake'),
+          onPressed: () {
+            final draft = const BuildCaseDraftFromParty().call(party, result);
+            context.go('/case-summary', extra: draft);
+          },
         ),
       ],
     );
   }
+}
+
+String _consensusLine(
+  PairwiseConsensus consensus,
+  Map<String, String> labels,
+) {
+  if (consensus.agreesWithIrv) {
+    return 'Pairwise consensus agrees with the winner.';
+  }
+  final topId = consensus.condorcetWinnerId ??
+      (consensus.rankedPairsOrder.isNotEmpty
+          ? consensus.rankedPairsOrder.first
+          : null);
+  final leader = topId == null ? null : (labels[topId] ?? topId);
+  return leader == null
+      ? 'Pairwise consensus differs from instant-runoff.'
+      : 'Pairwise consensus favors $leader.';
 }

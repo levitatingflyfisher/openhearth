@@ -1,7 +1,7 @@
 // Offline app-shell cache. Parlour is a single self-contained page, so after
 // the first visit every game plays fully offline. Stale-while-revalidate:
 // serve the cached shell instantly, refresh it in the background.
-const CACHE = 'parlour-d47338aca8';
+const CACHE = 'parlour-f087523da6';
 const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'icon.svg'];
 
 self.addEventListener('install', (e) => {

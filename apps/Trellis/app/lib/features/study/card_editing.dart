@@ -35,16 +35,21 @@ class CardDraft {
   /// null for none.
   final String? image;
 
-  const CardDraft.frontBack(this.front, this.back, {this.image})
+  /// Optional provenance citations (book title, passage snippet) written to
+  /// the course item's `sources` array when saved.
+  final List<String> sources;
+
+  const CardDraft.frontBack(this.front, this.back,
+      {this.image, this.sources = const []})
       : kind = CardKind.frontBack;
-  const CardDraft.cloze(this.front, {this.image})
+  const CardDraft.cloze(this.front, {this.image, this.sources = const []})
       : kind = CardKind.cloze,
         back = '';
 
   /// This draft with [image] as its picture, or none.
   CardDraft withImage(String? image) => kind == CardKind.cloze
-      ? CardDraft.cloze(front, image: image)
-      : CardDraft.frontBack(front, back, image: image);
+      ? CardDraft.cloze(front, image: image, sources: sources)
+      : CardDraft.frontBack(front, back, image: image, sources: sources);
 
   @override
   bool operator ==(Object other) =>
@@ -52,13 +57,23 @@ class CardDraft {
       other.kind == kind &&
       other.front == front &&
       other.back == back &&
-      other.image == image;
+      other.image == image &&
+      _listEq(other.sources, sources);
 
   @override
-  int get hashCode => Object.hash(kind, front, back, image);
+  int get hashCode =>
+      Object.hash(kind, front, back, image, Object.hashAll(sources));
 
   @override
-  String toString() => 'CardDraft($kind, $front, $back, $image)';
+  String toString() => 'CardDraft($kind, $front, $back, $image, $sources)';
+}
+
+bool _listEq(List<String> a, List<String> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 /// The same pattern the study session blanks by, so what is written here
@@ -125,10 +140,10 @@ String clozeFromSentence(String sentence, String word) {
 /// The draft an existing item reads back as; null for the kinds that are
 /// not made by hand.
 CardDraft? draftOf(study.RetrievalItem item) => switch (item) {
-      study.QaItem(:final prompt, :final answer, :final image) =>
-        CardDraft.frontBack(prompt, answer, image: image),
-      study.ClozeItem(:final text, :final image) =>
-        CardDraft.cloze(text, image: image),
+      study.QaItem(:final prompt, :final answer, :final image, :final sources) =>
+        CardDraft.frontBack(prompt, answer, image: image, sources: sources),
+      study.ClozeItem(:final text, :final image, :final sources) =>
+        CardDraft.cloze(text, image: image, sources: sources),
       _ => null,
     };
 
@@ -158,6 +173,7 @@ Map<String, dynamic> _itemJson(CardDraft draft, String id,
   }
   out['id'] = id;
   if (draft.image case final image?) out['image'] = image;
+  if (draft.sources.isNotEmpty) out['sources'] = draft.sources;
   switch (draft.kind) {
     case CardKind.frontBack:
       final front = draft.front.trim(), back = draft.back.trim();

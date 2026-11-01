@@ -45,11 +45,15 @@ class LocalNotificationService {
   /// If the app was cold-started by tapping a notification, returns that
   /// notification's payload (for the router's initial deep-link); else null.
   Future<String?> initialLaunchPayload() async {
-    final details = await _plugin.getNotificationAppLaunchDetails();
-    if (details?.didNotificationLaunchApp ?? false) {
-      return details!.notificationResponse?.payload;
+    try {
+      final details = await _plugin.getNotificationAppLaunchDetails();
+      if (details?.didNotificationLaunchApp ?? false) {
+        return details!.notificationResponse?.payload;
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
-    return null;
   }
 
   Future<bool> requestPermissions() async {

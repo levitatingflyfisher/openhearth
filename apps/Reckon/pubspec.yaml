@@ -32,6 +32,8 @@ dependencies:
   wakelock_plus: ^1.2.8
   domovoi:
     path: ../../packages/domovoi
+  elo_engine:
+    path: ../../packages/elo_engine
   sanctuary_auth_core:
     path: ../../packages/sanctuary_auth_core
   sanctuary_backup_ui:

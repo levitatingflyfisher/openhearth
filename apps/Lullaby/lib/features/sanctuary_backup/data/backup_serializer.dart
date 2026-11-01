@@ -197,136 +197,139 @@ class LullabyBackupSerializer
       await _db.delete(_db.feedingLogs).go();
       await _db.delete(_db.babies).go();
 
-      // Insert in FK order: babies first, then child tables.
-      for (final row in _jsonList(tables, 'babies')) {
-        await _db.into(_db.babies).insert(
-              BabiesCompanion.insert(
-                id: row['id'] as String,
-                name: row['name'] as String,
-                dateOfBirth: _dateTime(row['dateOfBirth']),
-                gender: Value(row['gender'] as String?),
-                photoPath: Value(restoredPhotos[row['id']] ??
-                    row['photoPath'] as String?),
-                isActive: Value(row['isActive'] as bool? ?? true),
-                createdAt: _dateTime(row['createdAt']),
-                modifiedAt: _dateTime(row['modifiedAt']),
-              ),
-            );
-      }
+      // Insert in FK order: babies first, then child tables, in one batch.
+      final babyRows = [
+        for (final row in _jsonList(tables, 'babies'))
+          BabiesCompanion.insert(
+            id: row['id'] as String,
+            name: row['name'] as String,
+            dateOfBirth: _dateTime(row['dateOfBirth']),
+            gender: Value(row['gender'] as String?),
+            photoPath: Value(restoredPhotos[row['id']] ??
+                row['photoPath'] as String?),
+            isActive: Value(row['isActive'] as bool? ?? true),
+            createdAt: _dateTime(row['createdAt']),
+            modifiedAt: _dateTime(row['modifiedAt']),
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'feedingLogs')) {
-        await _db.into(_db.feedingLogs).insert(
-              FeedingLogsCompanion.insert(
-                id: row['id'] as String,
-                babyId: row['babyId'] as String,
-                type: row['type'] as String,
-                startTime: _dateTime(row['startTime']),
-                endTime: Value(_dateTimeOrNull(row['endTime'])),
-                durationMinutes: Value(row['durationMinutes'] as int?),
-                side: Value(row['side'] as String?),
-                amountMl: Value((row['amountMl'] as num?)?.toDouble()),
-                amountOz: Value((row['amountOz'] as num?)?.toDouble()),
-                notes: Value(row['notes'] as String?),
-                createdAt: _dateTime(row['createdAt']),
-                modifiedAt: _dateTime(row['modifiedAt']),
-              ),
-            );
-      }
+      final feedingRows = [
+        for (final row in _jsonList(tables, 'feedingLogs'))
+          FeedingLogsCompanion.insert(
+            id: row['id'] as String,
+            babyId: row['babyId'] as String,
+            type: row['type'] as String,
+            startTime: _dateTime(row['startTime']),
+            endTime: Value(_dateTimeOrNull(row['endTime'])),
+            durationMinutes: Value(row['durationMinutes'] as int?),
+            side: Value(row['side'] as String?),
+            amountMl: Value((row['amountMl'] as num?)?.toDouble()),
+            amountOz: Value((row['amountOz'] as num?)?.toDouble()),
+            notes: Value(row['notes'] as String?),
+            createdAt: _dateTime(row['createdAt']),
+            modifiedAt: _dateTime(row['modifiedAt']),
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'sleepLogs')) {
-        await _db.into(_db.sleepLogs).insert(
-              SleepLogsCompanion.insert(
-                id: row['id'] as String,
-                babyId: row['babyId'] as String,
-                startTime: _dateTime(row['startTime']),
-                endTime: Value(_dateTimeOrNull(row['endTime'])),
-                durationMinutes: Value(row['durationMinutes'] as int?),
-                type: row['type'] as String,
-                location: Value(row['location'] as String?),
-                notes: Value(row['notes'] as String?),
-                createdAt: _dateTime(row['createdAt']),
-                modifiedAt: _dateTime(row['modifiedAt']),
-              ),
-            );
-      }
+      final sleepRows = [
+        for (final row in _jsonList(tables, 'sleepLogs'))
+          SleepLogsCompanion.insert(
+            id: row['id'] as String,
+            babyId: row['babyId'] as String,
+            startTime: _dateTime(row['startTime']),
+            endTime: Value(_dateTimeOrNull(row['endTime'])),
+            durationMinutes: Value(row['durationMinutes'] as int?),
+            type: row['type'] as String,
+            location: Value(row['location'] as String?),
+            notes: Value(row['notes'] as String?),
+            createdAt: _dateTime(row['createdAt']),
+            modifiedAt: _dateTime(row['modifiedAt']),
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'diaperLogs')) {
-        await _db.into(_db.diaperLogs).insert(
-              DiaperLogsCompanion.insert(
-                id: row['id'] as String,
-                babyId: row['babyId'] as String,
-                time: _dateTime(row['time']),
-                type: row['type'] as String,
-                color: Value(row['color'] as String?),
-                notes: Value(row['notes'] as String?),
-                createdAt: _dateTime(row['createdAt']),
-                modifiedAt: _dateTime(row['modifiedAt']),
-              ),
-            );
-      }
+      final diaperRows = [
+        for (final row in _jsonList(tables, 'diaperLogs'))
+          DiaperLogsCompanion.insert(
+            id: row['id'] as String,
+            babyId: row['babyId'] as String,
+            time: _dateTime(row['time']),
+            type: row['type'] as String,
+            color: Value(row['color'] as String?),
+            notes: Value(row['notes'] as String?),
+            createdAt: _dateTime(row['createdAt']),
+            modifiedAt: _dateTime(row['modifiedAt']),
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'growthRecords')) {
-        await _db.into(_db.growthRecords).insert(
-              GrowthRecordsCompanion.insert(
-                id: row['id'] as String,
-                babyId: row['babyId'] as String,
-                measuredAt: _dateTime(row['measuredAt']),
-                weightKg: Value((row['weightKg'] as num?)?.toDouble()),
-                heightCm: Value((row['heightCm'] as num?)?.toDouble()),
-                headCircumferenceCm:
-                    Value((row['headCircumferenceCm'] as num?)?.toDouble()),
-                notes: Value(row['notes'] as String?),
-                createdAt: _dateTime(row['createdAt']),
-                modifiedAt: _dateTime(row['modifiedAt']),
-              ),
-            );
-      }
+      final growthRows = [
+        for (final row in _jsonList(tables, 'growthRecords'))
+          GrowthRecordsCompanion.insert(
+            id: row['id'] as String,
+            babyId: row['babyId'] as String,
+            measuredAt: _dateTime(row['measuredAt']),
+            weightKg: Value((row['weightKg'] as num?)?.toDouble()),
+            heightCm: Value((row['heightCm'] as num?)?.toDouble()),
+            headCircumferenceCm:
+                Value((row['headCircumferenceCm'] as num?)?.toDouble()),
+            notes: Value(row['notes'] as String?),
+            createdAt: _dateTime(row['createdAt']),
+            modifiedAt: _dateTime(row['modifiedAt']),
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'medicineLogs')) {
-        await _db.into(_db.medicineLogs).insert(
-              MedicineLogsCompanion.insert(
-                id: row['id'] as String,
-                babyId: row['babyId'] as String,
-                medicineName: row['medicineName'] as String,
-                dosage: Value((row['dosage'] as num?)?.toDouble()),
-                dosageUnit: Value(row['dosageUnit'] as String?),
-                administeredAt: _dateTime(row['administeredAt']),
-                notes: Value(row['notes'] as String?),
-                createdAt: _dateTime(row['createdAt']),
-                modifiedAt: _dateTime(row['modifiedAt']),
-              ),
-            );
-      }
+      final medicineRows = [
+        for (final row in _jsonList(tables, 'medicineLogs'))
+          MedicineLogsCompanion.insert(
+            id: row['id'] as String,
+            babyId: row['babyId'] as String,
+            medicineName: row['medicineName'] as String,
+            dosage: Value((row['dosage'] as num?)?.toDouble()),
+            dosageUnit: Value(row['dosageUnit'] as String?),
+            administeredAt: _dateTime(row['administeredAt']),
+            notes: Value(row['notes'] as String?),
+            createdAt: _dateTime(row['createdAt']),
+            modifiedAt: _dateTime(row['modifiedAt']),
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'vaccineRecords')) {
-        await _db.into(_db.vaccineRecords).insert(
-              VaccineRecordsCompanion.insert(
-                id: row['id'] as String,
-                babyId: row['babyId'] as String,
-                vaccineName: row['vaccineName'] as String,
-                doseNumber: Value(row['doseNumber'] as int?),
-                scheduledDate: Value(_dateTimeOrNull(row['scheduledDate'])),
-                administeredDate:
-                    Value(_dateTimeOrNull(row['administeredDate'])),
-                provider: Value(row['provider'] as String?),
-                notes: Value(row['notes'] as String?),
-                createdAt: _dateTime(row['createdAt']),
-                modifiedAt: _dateTime(row['modifiedAt']),
-              ),
-            );
-      }
+      final vaccineRows = [
+        for (final row in _jsonList(tables, 'vaccineRecords'))
+          VaccineRecordsCompanion.insert(
+            id: row['id'] as String,
+            babyId: row['babyId'] as String,
+            vaccineName: row['vaccineName'] as String,
+            doseNumber: Value(row['doseNumber'] as int?),
+            scheduledDate: Value(_dateTimeOrNull(row['scheduledDate'])),
+            administeredDate:
+                Value(_dateTimeOrNull(row['administeredDate'])),
+            provider: Value(row['provider'] as String?),
+            notes: Value(row['notes'] as String?),
+            createdAt: _dateTime(row['createdAt']),
+            modifiedAt: _dateTime(row['modifiedAt']),
+          ),
+      ];
 
-      for (final row in _jsonList(tables, 'handoffNotes')) {
-        await _db.into(_db.handoffNotes).insert(
-              HandoffNotesCompanion.insert(
-                id: row['id'] as String,
-                babyId: row['babyId'] as String,
-                body: row['body'] as String,
-                author: Value(row['author'] as String?),
-                writtenAt: _dateTime(row['writtenAt']),
-              ),
-            );
-      }
+      final noteRows = [
+        for (final row in _jsonList(tables, 'handoffNotes'))
+          HandoffNotesCompanion.insert(
+            id: row['id'] as String,
+            babyId: row['babyId'] as String,
+            body: row['body'] as String,
+            author: Value(row['author'] as String?),
+            writtenAt: _dateTime(row['writtenAt']),
+          ),
+      ];
+
+      await _db.batch((b) {
+        if (babyRows.isNotEmpty) b.insertAll(_db.babies, babyRows);
+        if (feedingRows.isNotEmpty) b.insertAll(_db.feedingLogs, feedingRows);
+        if (sleepRows.isNotEmpty) b.insertAll(_db.sleepLogs, sleepRows);
+        if (diaperRows.isNotEmpty) b.insertAll(_db.diaperLogs, diaperRows);
+        if (growthRows.isNotEmpty) b.insertAll(_db.growthRecords, growthRows);
+        if (medicineRows.isNotEmpty) b.insertAll(_db.medicineLogs, medicineRows);
+        if (vaccineRows.isNotEmpty) b.insertAll(_db.vaccineRecords, vaccineRows);
+        if (noteRows.isNotEmpty) b.insertAll(_db.handoffNotes, noteRows);
+      });
     });
   }
 

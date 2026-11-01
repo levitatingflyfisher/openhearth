@@ -1,6 +1,7 @@
 import '../entities/ballot.dart';
 import '../entities/party.dart';
 import '../entities/party_result.dart';
+import 'compute_pairwise_consensus.dart';
 
 /// Resolves a ranked party by Instant-Runoff Voting (IRV).
 ///
@@ -87,9 +88,14 @@ class ComputeRankedResult {
       active.remove(eliminated);
     }
 
-    // Contested heuristic: the winner needed eliminations to emerge — i.e. no
-    // single option held an outright majority in round 1.
+    // Contested heuristic: the winner needed eliminations to emerge, with no
+    // single option holding an outright majority in round 1.
     final isContested = winner != null && rounds.length > 1;
+    final consensus = const ComputePairwiseConsensus().call(
+      party,
+      usable,
+      irvWinnerId: winner,
+    );
 
     return RankedResult(
       method: VotingMethod.ranked,
@@ -97,6 +103,7 @@ class ComputeRankedResult {
       winnerId: winner,
       rounds: rounds,
       isContested: isContested,
+      pairwiseConsensus: consensus,
     );
   }
 

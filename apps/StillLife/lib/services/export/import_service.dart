@@ -148,40 +148,71 @@ class ImportService {
       Map<String, dynamic> content) async {
     final out = Map<String, dynamic>.from(content);
     var heldBack = 0;
+    final cutoff = _clock().toUtc().add(maxFutureSkew);
     for (final entry in _lwwTables.entries) {
       final rows = content[entry.key];
-      if (rows is! List) continue;
+      if (rows is! List || rows.isEmpty) continue;
       final (table, keys) = entry.value;
+
+      // Prefetch all local HLC stamps for this table in one query (replaces N+1 SELECTs).
+      final sqlCols = keys.values.toList();
+      final selectCols = [...sqlCols, 'hlc'].join(', ');
+      final localRows = await _db
+          .customSelect('SELECT $selectCols FROM $table')
+          .get();
+      final localHlcs = <String, String?>{};
+      for (final r in localRows) {
+        final compositeKey = sqlCols.length == 1
+            ? r.read<String>(sqlCols.first)
+            : sqlCols.map((c) => r.read<String>(c)).join('\u0000');
+        localHlcs[compositeKey] = r.readNullable<String>('hlc');
+      }
+
       final kept = <dynamic>[];
       for (final row in rows) {
         if (row is! Map) {
           kept.add(row);
           continue;
         }
-        final key = <String, String>{};
+        final keyParts = <String>[];
         for (final k in keys.entries) {
           final v = row[k.key];
-          if (v is String) key[k.value] = v;
+          if (v is String) keyParts.add(v);
         }
         final hlc = row['hlc'] as String? ?? '';
-        if (key.length != keys.length ||
-            await _lwwShouldWrite(table, key, hlc)) {
+        if (keyParts.length != keys.length) {
           kept.add(row);
-        } else if (_isAhead(hlc)) {
+          continue;
+        }
+        final stamp = _parseStamp(hlc);
+        if (stamp != null && stamp.dateTime.isAfter(cutoff)) {
           heldBack++;
+          continue;
+        }
+        final compositeKey =
+            keyParts.length == 1 ? keyParts.first : keyParts.join('\u0000');
+        final bool shouldWrite;
+        if (!localHlcs.containsKey(compositeKey)) {
+          shouldWrite = true;
+        } else if (stamp == null) {
+          shouldWrite = false;
+        } else {
+          final localHlc = localHlcs[compositeKey];
+          if (_parseStamp(localHlc) == null) {
+            shouldWrite = true;
+          } else {
+            shouldWrite = hlc.compareTo(localHlc!) > 0;
+          }
+        }
+        if (shouldWrite) {
+          localHlcs[compositeKey] = hlc;
+          kept.add(row);
         }
       }
       out[entry.key] = kept;
     }
     heldBack += await _holdBackOrphans(out);
     return (out, heldBack);
-  }
-
-  /// True when [incomingHlc] is stamped beyond [maxFutureSkew].
-  bool _isAhead(String incomingHlc) {
-    final stamp = _parseStamp(incomingHlc);
-    return stamp != null &&
-        stamp.dateTime.isAfter(_clock().toUtc().add(maxFutureSkew));
   }
 
   /// Parents before children: the order the upsert below writes in.
@@ -205,11 +236,33 @@ class ImportService {
     var dropped = 0;
     assert(_parentsFirst.toSet().containsAll(_lwwTables.keys));
     final arriving = <String, Set<String>>{}; // SQL table -> kept ids
+    final localParentCache = <String, Set<String>>{}; // "$table.$col" -> existing values
+
+    Future<Set<String>> existingParents(String parent, String col) async {
+      final cacheKey = '$parent.$col';
+      final cached = localParentCache[cacheKey];
+      if (cached != null) return cached;
+      final rows = await _db
+          .customSelect('SELECT $col FROM $parent WHERE $col IS NOT NULL')
+          .get();
+      final ids = <String>{for (final r in rows) r.read<String>(col)};
+      localParentCache[cacheKey] = ids;
+      return ids;
+    }
+
     for (final jsonKey in _parentsFirst) {
       final (table, _) = _lwwTables[jsonKey]!;
       final rows = out[jsonKey];
-      if (rows is! List) continue;
+      if (rows is! List || rows.isEmpty) continue;
       final refs = await _db.customSelect('PRAGMA foreign_key_list($table)').get();
+      final refSpecs = <(String parent, String jsonField, String toCol)>[
+        for (final ref in refs)
+          (
+            ref.read<String>('table'),
+            _camel(ref.read<String>('from')),
+            ref.readNullable<String>('to') ?? 'id',
+          ),
+      ];
       final kept = <dynamic>[];
       for (final row in rows) {
         if (row is! Map) {
@@ -217,17 +270,12 @@ class ImportService {
           continue;
         }
         var parentsPresent = true;
-        for (final ref in refs) {
-          final parent = ref.read<String>('table');
-          final value = row[_camel(ref.read<String>('from'))];
+        for (final (parent, jsonField, toCol) in refSpecs) {
+          final value = row[jsonField];
           if (value is! String) continue; // a null reference points nowhere
           if (arriving[parent]?.contains(value) ?? false) continue;
-          final to = ref.readNullable<String>('to') ?? 'id';
-          final local = await _db.customSelect(
-            'SELECT 1 FROM $parent WHERE $to = ? LIMIT 1',
-            variables: [Variable<String>(value)],
-          ).get();
-          if (local.isEmpty) {
+          final localSet = await existingParents(parent, toCol);
+          if (!localSet.contains(value)) {
             parentsPresent = false;
             break;
           }
@@ -250,38 +298,6 @@ class ImportService {
     final parts = snake.split('_');
     return parts.first +
         parts.skip(1).map((w) => w[0].toUpperCase() + w.substring(1)).join();
-  }
-
-  /// True when the incoming record should be applied under HLC last-writer-wins
-  /// on the SYNC path (Peckish's `_wins`, operator decision 5):
-  /// - a stamp beyond [maxFutureSkew] is held back, even into a hole, or it
-  ///   would win every later edit of that row;
-  /// - no local row: apply (a row without a stamp can only fill a hole);
-  /// - incoming has no usable stamp: keep local, never overwrite;
-  /// - local has no usable stamp: apply the stamped row;
-  /// - otherwise apply only a strictly greater HLC (strings sort as stamps).
-  Future<bool> _lwwShouldWrite(
-    String table,
-    Map<String, String> key,
-    String incomingHlc,
-  ) async {
-    final stamp = _parseStamp(incomingHlc);
-    if (stamp != null &&
-        stamp.dateTime.isAfter(_clock().toUtc().add(maxFutureSkew))) {
-      return false;
-    }
-    final where = key.keys.map((c) => '$c = ?').join(' AND ');
-    final rows = await _db.customSelect(
-      'SELECT hlc FROM $table WHERE $where LIMIT 1',
-      variables: [for (final v in key.values) Variable<String>(v)],
-    ).get();
-    if (rows.isEmpty) return true;
-    if (stamp == null) return false;
-    // An unreadable LOCAL stamp is no stamp either, or a garbage stamp that
-    // once filled a hole would out-sort every real update and freeze the row.
-    final localHlc = rows.first.read<String?>('hlc');
-    if (_parseStamp(localHlc) == null) return true;
-    return incomingHlc.compareTo(localHlc!) > 0;
   }
 
   /// Import data from a JSON string. Inserts or replaces records.
@@ -334,277 +350,246 @@ class ImportService {
         final (content, held) =
             lww ? await _lwwFilter(content0) : (content0, 0);
         heldBack = held;
-        // Import in dependency order:
-        // properties → rooms → storageContainers → categories → tags → items → itemTags → photos → receipts → priceHistory
+        // Import in dependency order inside a single Drift batch:
+        // properties -> rooms -> storageContainers -> categories -> tags ->
+        // profiles -> items -> loans -> itemTags -> photos -> receipts ->
+        // priceHistory -> policies -> maintenanceLogs -> appraisals.
 
-        // Properties
-        final properties = (content['properties'] as List<dynamic>?) ?? [];
-        for (final p in properties) {
-          final map = p as Map<String, dynamic>;
-          await _db
-              .into(_db.properties)
-              .insertOnConflictUpdate(
-                PropertiesCompanion.insert(
-                  id: map['id'] as String,
-                  name: map['name'] as String,
-                  address: Value(map['address'] as String?),
-                  type: Value(map['type'] as String? ?? 'Home'),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
+        final propertyCompanions = [
+          for (final p in (content['properties'] as List<dynamic>?) ?? const [])
+            () {
+              final map = p as Map<String, dynamic>;
+              return PropertiesCompanion.insert(
+                id: map['id'] as String,
+                name: map['name'] as String,
+                address: Value(map['address'] as String?),
+                type: Value(map['type'] as String? ?? 'Home'),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          propertiesCount++;
-        }
+            }(),
+        ];
+        propertiesCount = propertyCompanions.length;
 
-        // Rooms
-        final rooms = (content['rooms'] as List<dynamic>?) ?? [];
-        for (final r in rooms) {
-          final map = r as Map<String, dynamic>;
-          // A room's photoPath is a file that room-delete can unlink, so it must
-          // pass the same media-dir guard as photos/receipts (was unchecked).
-          final rawRoomPhoto = map['photoPath'] as String?;
-          final roomPhoto =
-              _isPathSafe(rawRoomPhoto, photoRoot) ? rawRoomPhoto : null;
-          await _db
-              .into(_db.rooms)
-              .insertOnConflictUpdate(
-                RoomsCompanion.insert(
-                  id: map['id'] as String,
-                  propertyId: map['propertyId'] as String,
-                  parentId: Value(map['parentId'] as String?),
-                  name: map['name'] as String,
-                  floor: Value(map['floor'] as String?),
-                  sortOrder: Value(map['sortOrder'] as int? ?? 0),
-                  photoPath: Value(roomPhoto),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
+        final roomCompanions = [
+          for (final r in (content['rooms'] as List<dynamic>?) ?? const [])
+            () {
+              final map = r as Map<String, dynamic>;
+              final rawRoomPhoto = map['photoPath'] as String?;
+              final roomPhoto =
+                  _isPathSafe(rawRoomPhoto, photoRoot) ? rawRoomPhoto : null;
+              return RoomsCompanion.insert(
+                id: map['id'] as String,
+                propertyId: map['propertyId'] as String,
+                parentId: Value(map['parentId'] as String?),
+                name: map['name'] as String,
+                floor: Value(map['floor'] as String?),
+                sortOrder: Value(map['sortOrder'] as int? ?? 0),
+                photoPath: Value(roomPhoto),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          roomsCount++;
-        }
+            }(),
+        ];
+        roomsCount = roomCompanions.length;
 
-        // StorageContainers (after rooms, before items)
-        final storageContainersRaw =
-            (content['storageContainers'] as List<dynamic>?) ?? [];
-        for (final c in storageContainersRaw) {
-          final map = c as Map<String, dynamic>;
-          await _db
-              .into(_db.storageContainers)
-              .insertOnConflictUpdate(
-                StorageContainersCompanion.insert(
-                  id: map['id'] as String,
-                  roomId: map['roomId'] as String,
-                  name: map['name'] as String,
-                  type: Value(map['type'] as String?),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
+        final containerCompanions = [
+          for (final c
+              in (content['storageContainers'] as List<dynamic>?) ?? const [])
+            () {
+              final map = c as Map<String, dynamic>;
+              return StorageContainersCompanion.insert(
+                id: map['id'] as String,
+                roomId: map['roomId'] as String,
+                name: map['name'] as String,
+                type: Value(map['type'] as String?),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          containersCount++;
-        }
+            }(),
+        ];
+        containersCount = containerCompanions.length;
 
-        // Categories
-        final categories = (content['categories'] as List<dynamic>?) ?? [];
-        for (final c in categories) {
-          final map = c as Map<String, dynamic>;
-          await _db
-              .into(_db.categories)
-              .insertOnConflictUpdate(
-                CategoriesCompanion.insert(
-                  id: map['id'] as String,
-                  name: map['name'] as String,
-                  parentId: Value(map['parentId'] as String?),
-                  iconCodePoint: Value(map['iconCodePoint'] as int?),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
+        final categoryCompanions = [
+          for (final c in (content['categories'] as List<dynamic>?) ?? const [])
+            () {
+              final map = c as Map<String, dynamic>;
+              return CategoriesCompanion.insert(
+                id: map['id'] as String,
+                name: map['name'] as String,
+                parentId: Value(map['parentId'] as String?),
+                iconCodePoint: Value(map['iconCodePoint'] as int?),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          categoriesCount++;
-        }
+            }(),
+        ];
+        categoriesCount = categoryCompanions.length;
 
-        // Tags
-        final tags = (content['tags'] as List<dynamic>?) ?? [];
-        for (final t in tags) {
-          final map = t as Map<String, dynamic>;
-          await _db
-              .into(_db.tags)
-              .insertOnConflictUpdate(
-                TagsCompanion.insert(
-                  id: map['id'] as String,
-                  name: map['name'] as String,
-                  color: Value(map['color'] as int?),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
+        final tagCompanions = [
+          for (final t in (content['tags'] as List<dynamic>?) ?? const [])
+            () {
+              final map = t as Map<String, dynamic>;
+              return TagsCompanion.insert(
+                id: map['id'] as String,
+                name: map['name'] as String,
+                color: Value(map['color'] as int?),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          tagsCount++;
-        }
+            }(),
+        ];
+        tagsCount = tagCompanions.length;
 
-        // Profiles (before Items: Items have FK creatorProfileId/ownerProfileId → Profiles)
-        // backward-compatible: missing key yields empty list
-        final profilesRaw = (content['profiles'] as List<dynamic>?) ?? [];
-        for (final p in profilesRaw) {
-          final map = p as Map<String, dynamic>;
-          await _db.profileDao.upsertProfile(
-            ProfilesCompanion(
-              id: Value(map['id'] as String),
-              name: Value(map['name'] as String),
-              colorHex: Value(map['colorHex'] as String? ?? '#6750A4'),
-              avatarEmoji: Value(map['avatarEmoji'] as String? ?? '👤'), // not-rendered: an avatar id
-              isDefault: Value(map['isDefault'] as bool? ?? false),
-              createdAt: Value(DateTime.parse(map['createdAt'] as String)),
-              modifiedAt: Value(DateTime.parse(map['modifiedAt'] as String)),
-              nodeId: Value(map['nodeId'] as String? ?? ''),
-              hlc: Value(map['hlc'] as String? ?? ''),
-              isDeleted: Value(map['isDeleted'] as bool? ?? false),
-            ),
-          );
-          profilesCount++;
-        }
-
-        // Items
-        final items = (content['items'] as List<dynamic>?) ?? [];
-        for (final i in items) {
-          final map = i as Map<String, dynamic>;
-          await _db
-              .into(_db.items)
-              .insertOnConflictUpdate(
-                ItemsCompanion.insert(
-                  id: map['id'] as String,
-                  name: map['name'] as String,
-                  description: Value(map['description'] as String? ?? ''),
-                  categoryId: map['categoryId'] as String,
-                  roomId: map['roomId'] as String,
-                  containerId: Value(map['containerId'] as String?),
-                  purchaseDate: Value(
-                    map['purchaseDate'] != null
-                        ? DateTime.parse(map['purchaseDate'] as String)
-                        : null,
-                  ),
-                  // The wire speaks dollars; storage is integer cents.
-                  purchasePriceCents: Value(
-                    centsFromDollarsOrNull(
-                      (map['purchasePrice'] as num?)?.toDouble(),
-                    ),
-                  ),
-                  currentValueCents: Value(
-                    centsFromDollarsOrNull(
-                      (map['currentValue'] as num?)?.toDouble(),
-                    ),
-                  ),
-                  replacementCostCents: Value(
-                    centsFromDollarsOrNull(
-                      (map['replacementCost'] as num?)?.toDouble(),
-                    ),
-                  ),
-                  condition: Value(map['condition'] as String?),
-                  serialNumber: Value(map['serialNumber'] as String?),
-                  // Absent in pre-v13 backups → null (backward-compatible).
-                  brand: Value(map['brand'] as String?),
-                  model: Value(map['model'] as String?),
-                  asin: Value(map['asin'] as String?),
-                  // Absent in pre-v14 backups → null (backward-compatible).
-                  receiptId: Value(map['receiptId'] as String?),
-                  warrantyExpiration: Value(
-                    map['warrantyExpiration'] != null
-                        ? DateTime.parse(map['warrantyExpiration'] as String)
-                        : null,
-                  ),
-                  barcode: Value(map['barcode'] as String?),
-                  storeUrl: Value(map['storeUrl'] as String?),
-                  notes: Value(map['notes'] as String?),
-                  isInsured: Value(map['isInsured'] as bool? ?? false),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  quantity: Value((map['quantity'] as num?)?.toDouble()),
-                  quantityUnit: Value(map['quantityUnit'] as String?),
-                  lowStockThreshold: Value(
-                    (map['lowStockThreshold'] as num?)?.toDouble(),
-                  ),
-                  creatorProfileId: Value(map['creatorProfileId'] as String?),
-                  ownerProfileId: Value(map['ownerProfileId'] as String?),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
+        final profileCompanions = [
+          for (final p in (content['profiles'] as List<dynamic>?) ?? const [])
+            () {
+              final map = p as Map<String, dynamic>;
+              return ProfilesCompanion(
+                id: Value(map['id'] as String),
+                name: Value(map['name'] as String),
+                colorHex: Value(map['colorHex'] as String? ?? '#6750A4'),
+                avatarEmoji: Value(map['avatarEmoji'] as String? ?? '👤'),
+                isDefault: Value(map['isDefault'] as bool? ?? false),
+                createdAt: Value(DateTime.parse(map['createdAt'] as String)),
+                modifiedAt: Value(DateTime.parse(map['modifiedAt'] as String)),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          itemsCount++;
-        }
+            }(),
+        ];
+        profilesCount = profileCompanions.length;
 
-        // Loans (after Items: FK loans.itemId → items.id).
-        // Backward-compatible: missing key yields empty list.
-        final loansRaw = (content['loans'] as List<dynamic>?) ?? [];
-        for (final l in loansRaw) {
-          final map = l as Map<String, dynamic>;
-          await _db
-              .into(_db.loans)
-              .insertOnConflictUpdate(
-                LoansCompanion.insert(
-                  id: map['id'] as String,
-                  itemId: map['itemId'] as String,
-                  borrowerName: map['borrowerName'] as String,
-                  expectedReturnDate: Value(
-                    map['expectedReturnDate'] != null
-                        ? DateTime.parse(map['expectedReturnDate'] as String)
-                        : null,
-                  ),
-                  notes: Value(map['notes'] as String?),
-                  returnedAt: Value(
-                    map['returnedAt'] != null
-                        ? DateTime.parse(map['returnedAt'] as String)
-                        : null,
-                  ),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
+        final itemCompanions = [
+          for (final i in (content['items'] as List<dynamic>?) ?? const [])
+            () {
+              final map = i as Map<String, dynamic>;
+              return ItemsCompanion.insert(
+                id: map['id'] as String,
+                name: map['name'] as String,
+                description: Value(map['description'] as String? ?? ''),
+                categoryId: map['categoryId'] as String,
+                roomId: map['roomId'] as String,
+                containerId: Value(map['containerId'] as String?),
+                purchaseDate: Value(
+                  map['purchaseDate'] != null
+                      ? DateTime.parse(map['purchaseDate'] as String)
+                      : null,
                 ),
-              );
-          loansCount++;
-        }
-
-        // ItemTags
-        final itemTags = (content['itemTags'] as List<dynamic>?) ?? [];
-        for (final it in itemTags) {
-          final map = it as Map<String, dynamic>;
-          await _db
-              .into(_db.itemTags)
-              .insertOnConflictUpdate(
-                ItemTagsCompanion.insert(
-                  itemId: map['itemId'] as String,
-                  tagId: map['tagId'] as String,
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                  deletedWithItemAt: Value(
-                    map['deletedWithItemAt'] is String
-                        ? DateTime.parse(map['deletedWithItemAt'] as String)
-                        : null,
+                purchasePriceCents: Value(
+                  centsFromDollarsOrNull(
+                    (map['purchasePrice'] as num?)?.toDouble(),
                   ),
                 ),
+                currentValueCents: Value(
+                  centsFromDollarsOrNull(
+                    (map['currentValue'] as num?)?.toDouble(),
+                  ),
+                ),
+                replacementCostCents: Value(
+                  centsFromDollarsOrNull(
+                    (map['replacementCost'] as num?)?.toDouble(),
+                  ),
+                ),
+                condition: Value(map['condition'] as String?),
+                serialNumber: Value(map['serialNumber'] as String?),
+                brand: Value(map['brand'] as String?),
+                model: Value(map['model'] as String?),
+                asin: Value(map['asin'] as String?),
+                receiptId: Value(map['receiptId'] as String?),
+                warrantyExpiration: Value(
+                  map['warrantyExpiration'] != null
+                      ? DateTime.parse(map['warrantyExpiration'] as String)
+                      : null,
+                ),
+                barcode: Value(map['barcode'] as String?),
+                storeUrl: Value(map['storeUrl'] as String?),
+                notes: Value(map['notes'] as String?),
+                isInsured: Value(map['isInsured'] as bool? ?? false),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                quantity: Value((map['quantity'] as num?)?.toDouble()),
+                quantityUnit: Value(map['quantityUnit'] as String?),
+                lowStockThreshold: Value(
+                  (map['lowStockThreshold'] as num?)?.toDouble(),
+                ),
+                creatorProfileId: Value(map['creatorProfileId'] as String?),
+                ownerProfileId: Value(map['ownerProfileId'] as String?),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-        }
+            }(),
+        ];
+        itemsCount = itemCompanions.length;
 
-        // Photos (metadata only, file paths may not exist on this device)
-        final photos = (content['photos'] as List<dynamic>?) ?? [];
-        for (final ph in photos) {
+        final loanCompanions = [
+          for (final l in (content['loans'] as List<dynamic>?) ?? const [])
+            () {
+              final map = l as Map<String, dynamic>;
+              return LoansCompanion.insert(
+                id: map['id'] as String,
+                itemId: map['itemId'] as String,
+                borrowerName: map['borrowerName'] as String,
+                expectedReturnDate: Value(
+                  map['expectedReturnDate'] != null
+                      ? DateTime.parse(map['expectedReturnDate'] as String)
+                      : null,
+                ),
+                notes: Value(map['notes'] as String?),
+                returnedAt: Value(
+                  map['returnedAt'] != null
+                      ? DateTime.parse(map['returnedAt'] as String)
+                      : null,
+                ),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
+              );
+            }(),
+        ];
+        loansCount = loanCompanions.length;
+
+        final itemTagCompanions = [
+          for (final it in (content['itemTags'] as List<dynamic>?) ?? const [])
+            () {
+              final map = it as Map<String, dynamic>;
+              return ItemTagsCompanion.insert(
+                itemId: map['itemId'] as String,
+                tagId: map['tagId'] as String,
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
+                deletedWithItemAt: Value(
+                  map['deletedWithItemAt'] is String
+                      ? DateTime.parse(map['deletedWithItemAt'] as String)
+                      : null,
+                ),
+              );
+            }(),
+        ];
+
+        final photoCompanions = <PhotosCompanion>[];
+        for (final ph in (content['photos'] as List<dynamic>?) ?? const []) {
           final map = ph as Map<String, dynamic>;
           final rawPath = map['filePath'] as String?;
           if (!_isPathSafe(rawPath, photoRoot)) {
@@ -615,28 +600,25 @@ class ImportService {
             }
             continue;
           }
-          await _db
-              .into(_db.photos)
-              .insertOnConflictUpdate(
-                PhotosCompanion.insert(
-                  id: map['id'] as String,
-                  itemId: map['itemId'] as String,
-                  filePath: map['filePath'] as String,
-                  isPrimary: Value(map['isPrimary'] as bool? ?? false),
-                  source: Value(map['source'] as String? ?? 'camera'),
-                  capturedAt: DateTime.parse(map['capturedAt'] as String),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
-              );
+          photoCompanions.add(
+            PhotosCompanion.insert(
+              id: map['id'] as String,
+              itemId: map['itemId'] as String,
+              filePath: map['filePath'] as String,
+              isPrimary: Value(map['isPrimary'] as bool? ?? false),
+              source: Value(map['source'] as String? ?? 'camera'),
+              capturedAt: DateTime.parse(map['capturedAt'] as String),
+              createdAt: DateTime.parse(map['createdAt'] as String),
+              modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+              nodeId: Value(map['nodeId'] as String? ?? ''),
+              hlc: Value(map['hlc'] as String? ?? ''),
+              isDeleted: Value(map['isDeleted'] as bool? ?? false),
+            ),
+          );
         }
 
-        // Receipts
-        final receiptsRaw = (content['receipts'] as List<dynamic>?) ?? [];
-        for (final r in receiptsRaw) {
+        final receiptCompanions = <ReceiptsCompanion>[];
+        for (final r in (content['receipts'] as List<dynamic>?) ?? const []) {
           final map = r as Map<String, dynamic>;
           final rawPath = map['photoPath'] as String?;
           if (!_isPathSafe(rawPath, photoRoot)) {
@@ -647,159 +629,196 @@ class ImportService {
             }
             continue;
           }
-          await _db
-              .into(_db.receipts)
-              .insertOnConflictUpdate(
-                ReceiptsCompanion.insert(
-                  id: map['id'] as String,
-                  itemId: Value(map['itemId'] as String?),
-                  photoPath: map['photoPath'] as String,
-                  storeName: Value(map['storeName'] as String?),
-                  purchaseDate: Value(
-                    map['purchaseDate'] != null
-                        ? DateTime.parse(map['purchaseDate'] as String)
-                        : null,
-                  ),
-                  totalAmountCents: Value(
-                    centsFromDollarsOrNull(
-                      (map['totalAmount'] as num?)?.toDouble(),
-                    ),
-                  ),
-                  ocrText: Value(map['ocrText'] as String?),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
+          receiptCompanions.add(
+            ReceiptsCompanion.insert(
+              id: map['id'] as String,
+              itemId: Value(map['itemId'] as String?),
+              photoPath: map['photoPath'] as String,
+              storeName: Value(map['storeName'] as String?),
+              purchaseDate: Value(
+                map['purchaseDate'] != null
+                    ? DateTime.parse(map['purchaseDate'] as String)
+                    : null,
+              ),
+              totalAmountCents: Value(
+                centsFromDollarsOrNull(
+                  (map['totalAmount'] as num?)?.toDouble(),
                 ),
-              );
-          receiptsCount++;
+              ),
+              ocrText: Value(map['ocrText'] as String?),
+              createdAt: DateTime.parse(map['createdAt'] as String),
+              nodeId: Value(map['nodeId'] as String? ?? ''),
+              hlc: Value(map['hlc'] as String? ?? ''),
+              isDeleted: Value(map['isDeleted'] as bool? ?? false),
+            ),
+          );
         }
+        receiptsCount = receiptCompanions.length;
 
-        // PriceHistory
-        final priceHistoryRaw =
-            (content['priceHistory'] as List<dynamic>?) ?? [];
-        for (final p in priceHistoryRaw) {
-          final map = p as Map<String, dynamic>;
-          await _db
-              .into(_db.priceHistoryEntries)
-              .insertOnConflictUpdate(
-                PriceHistoryEntriesCompanion.insert(
-                  id: map['id'] as String,
-                  itemId: map['itemId'] as String,
-                  priceCents: centsFromDollars((map['price'] as num).toDouble()),
-                  source: map['source'] as String? ?? 'manual',
-                  recordedAt: DateTime.parse(map['recordedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
-                ),
+        final priceHistoryCompanions = [
+          for (final p
+              in (content['priceHistory'] as List<dynamic>?) ?? const [])
+            () {
+              final map = p as Map<String, dynamic>;
+              return PriceHistoryEntriesCompanion.insert(
+                id: map['id'] as String,
+                itemId: map['itemId'] as String,
+                priceCents: centsFromDollars((map['price'] as num).toDouble()),
+                source: map['source'] as String? ?? 'manual',
+                recordedAt: DateTime.parse(map['recordedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          priceHistoryCount++;
-        }
+            }(),
+        ];
+        priceHistoryCount = priceHistoryCompanions.length;
 
-        // Policies
-        final policies = (content['policies'] as List<dynamic>?) ?? [];
-        for (final p in policies) {
-          final map = p as Map<String, dynamic>;
-          await _db
-              .into(_db.policies)
-              .insertOnConflictUpdate(
-                PoliciesCompanion.insert(
-                  id: map['id'] as String,
-                  propertyId: map['propertyId'] as String,
-                  provider: map['provider'] as String,
-                  policyNumber: Value(map['policyNumber'] as String?),
-                  coverageAmountCents: Value(
-                    centsFromDollarsOrNull(
-                      (map['coverageAmount'] as num?)?.toDouble(),
-                    ),
+        final policyCompanions = [
+          for (final p in (content['policies'] as List<dynamic>?) ?? const [])
+            () {
+              final map = p as Map<String, dynamic>;
+              return PoliciesCompanion.insert(
+                id: map['id'] as String,
+                propertyId: map['propertyId'] as String,
+                provider: map['provider'] as String,
+                policyNumber: Value(map['policyNumber'] as String?),
+                coverageAmountCents: Value(
+                  centsFromDollarsOrNull(
+                    (map['coverageAmount'] as num?)?.toDouble(),
                   ),
-                  deductibleCents: Value(
-                    centsFromDollarsOrNull(
-                      (map['deductible'] as num?)?.toDouble(),
-                    ),
-                  ),
-                  premiumCents: Value(
-                    centsFromDollarsOrNull(
-                      (map['premium'] as num?)?.toDouble(),
-                    ),
-                  ),
-                  expiryDate: Value(
-                    map['expiryDate'] != null
-                        ? DateTime.parse(map['expiryDate'] as String)
-                        : null,
-                  ),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
                 ),
+                deductibleCents: Value(
+                  centsFromDollarsOrNull(
+                    (map['deductible'] as num?)?.toDouble(),
+                  ),
+                ),
+                premiumCents: Value(
+                  centsFromDollarsOrNull(
+                    (map['premium'] as num?)?.toDouble(),
+                  ),
+                ),
+                expiryDate: Value(
+                  map['expiryDate'] != null
+                      ? DateTime.parse(map['expiryDate'] as String)
+                      : null,
+                ),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-        }
+            }(),
+        ];
 
-        // MaintenanceLogs
-        final maintenanceLogs =
-            (content['maintenanceLogs'] as List<dynamic>?) ?? [];
-        for (final ml in maintenanceLogs) {
-          final map = ml as Map<String, dynamic>;
-          await _db
-              .into(_db.maintenanceLogs)
-              .insertOnConflictUpdate(
-                MaintenanceLogsCompanion.insert(
-                  id: map['id'] as String,
-                  itemId: Value(map['itemId'] as String?),
-                  propertyId: Value(map['propertyId'] as String?),
-                  title: map['title'] as String,
-                  description: Value(map['description'] as String?),
-                  costCents: Value(
-                    centsFromDollarsOrNull((map['cost'] as num?)?.toDouble()),
-                  ),
-                  performedAt: DateTime.parse(map['performedAt'] as String),
-                  nextDueAt: Value(
-                    map['nextDueAt'] != null
-                        ? DateTime.parse(map['nextDueAt'] as String)
-                        : null,
-                  ),
-                  servicedBy: Value(map['servicedBy'] as String?),
-                  createdAt: DateTime.parse(map['createdAt'] as String),
-                  modifiedAt: DateTime.parse(map['modifiedAt'] as String),
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
+        final maintenanceLogCompanions = [
+          for (final ml
+              in (content['maintenanceLogs'] as List<dynamic>?) ?? const [])
+            () {
+              final map = ml as Map<String, dynamic>;
+              return MaintenanceLogsCompanion.insert(
+                id: map['id'] as String,
+                itemId: Value(map['itemId'] as String?),
+                propertyId: Value(map['propertyId'] as String?),
+                title: map['title'] as String,
+                description: Value(map['description'] as String?),
+                costCents: Value(
+                  centsFromDollarsOrNull((map['cost'] as num?)?.toDouble()),
                 ),
+                performedAt: DateTime.parse(map['performedAt'] as String),
+                nextDueAt: Value(
+                  map['nextDueAt'] != null
+                      ? DateTime.parse(map['nextDueAt'] as String)
+                      : null,
+                ),
+                servicedBy: Value(map['servicedBy'] as String?),
+                createdAt: DateTime.parse(map['createdAt'] as String),
+                modifiedAt: DateTime.parse(map['modifiedAt'] as String),
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          maintenanceLogsCount++;
-        }
+            }(),
+        ];
+        maintenanceLogsCount = maintenanceLogCompanions.length;
 
-        // Appraisals (after items: FK items.id)
-        final appraisalsRaw = (content['appraisals'] as List<dynamic>?) ?? [];
-        for (final a in appraisalsRaw) {
-          final map = a as Map<String, dynamic>;
-          await _db
-              .into(_db.appraisals)
-              .insertOnConflictUpdate(
-                AppraisalsCompanion.insert(
-                  id: map['id'] as String,
-                  itemId: map['itemId'] as String,
-                  mode: map['mode'] as String,
-                  valueCents: centsFromDollars((map['value'] as num).toDouble()),
-                  currency: Value(map['currency'] as String? ?? 'USD'),
-                  confidence: Value(
-                    (map['confidence'] as num?)?.toDouble() ?? 0.5,
-                  ),
-                  sourceUrls: Value(map['sourceUrls'] as String? ?? '[]'),
-                  itemModelKey: map['itemModelKey'] as String,
-                  countryCode: Value(map['countryCode'] as String? ?? 'US'),
-                  queriedAt: map['queriedAt'] as int,
-                  expiresAt: map['expiresAt'] as int,
-                  nodeId: Value(map['nodeId'] as String? ?? ''),
-                  hlc: Value(map['hlc'] as String? ?? ''),
-                  isDeleted: Value(map['isDeleted'] as bool? ?? false),
+        final appraisalCompanions = [
+          for (final a in (content['appraisals'] as List<dynamic>?) ?? const [])
+            () {
+              final map = a as Map<String, dynamic>;
+              return AppraisalsCompanion.insert(
+                id: map['id'] as String,
+                itemId: map['itemId'] as String,
+                mode: map['mode'] as String,
+                valueCents: centsFromDollars((map['value'] as num).toDouble()),
+                currency: Value(map['currency'] as String? ?? 'USD'),
+                confidence: Value(
+                  (map['confidence'] as num?)?.toDouble() ?? 0.5,
                 ),
+                sourceUrls: Value(map['sourceUrls'] as String? ?? '[]'),
+                itemModelKey: map['itemModelKey'] as String,
+                countryCode: Value(map['countryCode'] as String? ?? 'US'),
+                queriedAt: map['queriedAt'] as int,
+                expiresAt: map['expiresAt'] as int,
+                nodeId: Value(map['nodeId'] as String? ?? ''),
+                hlc: Value(map['hlc'] as String? ?? ''),
+                isDeleted: Value(map['isDeleted'] as bool? ?? false),
               );
-          appraisalsCount++;
-        }
+            }(),
+        ];
+        appraisalsCount = appraisalCompanions.length;
+
+        await _db.batch((b) {
+          if (propertyCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.properties, propertyCompanions);
+          }
+          if (roomCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.rooms, roomCompanions);
+          }
+          if (containerCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(
+                _db.storageContainers, containerCompanions);
+          }
+          if (categoryCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.categories, categoryCompanions);
+          }
+          if (tagCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.tags, tagCompanions);
+          }
+          if (profileCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.profiles, profileCompanions);
+          }
+          if (itemCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.items, itemCompanions);
+          }
+          if (loanCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.loans, loanCompanions);
+          }
+          if (itemTagCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.itemTags, itemTagCompanions);
+          }
+          if (photoCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.photos, photoCompanions);
+          }
+          if (receiptCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.receipts, receiptCompanions);
+          }
+          if (priceHistoryCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(
+                _db.priceHistoryEntries, priceHistoryCompanions);
+          }
+          if (policyCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.policies, policyCompanions);
+          }
+          if (maintenanceLogCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(
+                _db.maintenanceLogs, maintenanceLogCompanions);
+          }
+          if (appraisalCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.appraisals, appraisalCompanions);
+          }
+        });
       });
 
       return Success(

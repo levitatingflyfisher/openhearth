@@ -15,6 +15,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 import '../../app_version.dart';
 import '../../db/database.dart';
 import '../../services/device_services.dart' show SystemVoice;
+import '../../services/reading_digest_exporter.dart';
 import '../brain/brain_settings_screen.dart';
 import '../brain/brain_store.dart';
 import '../episodes/episode_actions.dart';
@@ -28,6 +29,7 @@ import '../reader/speech/read_aloud_voices.dart';
 import '../reader/translation/language_names.dart';
 import '../reader/translation/translation_route.dart' show baseLanguage;
 import '../shared/capped_body.dart';
+import '../study/reading_digest_sheet.dart';
 import 'reading_settings.dart';
 import 'theme_preference.dart';
 
@@ -91,6 +93,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool get _downloadedVoice => _voiceLangs.isNotEmpty;
   bool _dspDefault = false;
   bool _shareClonedVoice = false;
+  bool _stewardDigest = false;
   String _scheduler = 'fsrs';
   bool _loaded = false;
 
@@ -107,14 +110,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final voiceLangs =
         await widget.downloadedVoiceLangs?.call() ?? const <String>{};
     final shareCloned = await clonedVoiceShareAllowed(widget.db);
+    final stewardDigest = await ReadingDigestExporter.isEnabled(widget.db);
     if (!mounted) return;
     setState(() {
       _dspDefault = dsp;
       _shareClonedVoice = shareCloned;
+      _stewardDigest = stewardDigest;
       _scheduler = scheduler;
       _voiceLangs = voiceLangs;
       _loaded = true;
     });
+  }
+
+  Future<void> _setStewardDigest(bool on) async {
+    setState(() => _stewardDigest = on);
+    await ReadingDigestExporter.setEnabled(widget.db, on);
+  }
+
+  void _openReadingDigest() {
+    unawaited(
+      showReadingDigestSheet(
+        context,
+        db: widget.db,
+        profile: widget.profile,
+      ),
+    );
   }
 
   /// The owner's rule: a file in a copy of a real host's voice is a
@@ -398,6 +418,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Icons.psychology_outlined,
                 'Thinking (AI helper)',
                 _openThinking,
+              ),
+              SwitchListTile(
+                key: const Key('steward-digest-toggle'),
+                secondary: const Icon(Icons.auto_stories_outlined),
+                title: const Text('Steward reading digest'),
+                subtitle: const Text(
+                  'Keep a local reading and mastery brief ready for your '
+                  'Steward and Domovoi.',
+                ),
+                value: _stewardDigest,
+                onChanged: _loaded ? _setStewardDigest : null,
+              ),
+              _door(
+                const Key('export-reading-digest'),
+                Icons.summarize_outlined,
+                'Export reading digest',
+                _openReadingDigest,
+                subtitle: 'Domovoi JSONL stream and compact Markdown brief',
               ),
               _heading('Storage and backup'),
               if (widget.onOpenModels case final open?)

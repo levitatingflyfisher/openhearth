@@ -5,28 +5,34 @@ import 'package:study_core/study_core.dart' as study;
 
 import '../../db/database.dart';
 import '../intake/paste_intake.dart' show epochDayUtcNow;
+import '../reader/reader_doors.dart';
 import 'card_editor_screen.dart';
 import 'card_images.dart' show CardPictures;
 import 'card_store.dart';
 import 'course_import.dart';
 import 'course_map_screen.dart';
 import 'daily_review_screen.dart';
+import 'knowledge_notebook_screen.dart';
+import 'recall_choice.dart';
 import '../shared/capped_body.dart';
 
 typedef _Entry = ({CourseRow row, study.Course course});
 
-/// The Courses tab: this reader's imported courses. Every entry parsed here
-/// was validated by the strict parser at import time; the bundled example
-/// course is offered as an example, never auto-imported, and marked as one
-/// once it is here.
+/// The Courses tab: this reader's imported courses, 5-Minute Focus card, and
+/// Knowledge Notebook door. Every entry parsed here was validated by the
+/// strict parser at import time; the bundled example course is offered as an
+/// example, never auto-imported, and marked as one once it is here.
 class CoursesScreen extends StatefulWidget {
   final AppDatabase db;
   final Profile profile;
+  final ReaderDoors? readerDoors;
 
-  const CoursesScreen(
-      {super.key,
-      required this.db,
-      required this.profile});
+  const CoursesScreen({
+    super.key,
+    required this.db,
+    required this.profile,
+    this.readerDoors,
+  });
 
   @override
   State<CoursesScreen> createState() => _CoursesScreenState();
@@ -36,14 +42,13 @@ class _CoursesScreenState extends State<CoursesScreen> {
   List<_Entry>? _entries;
 
   /// The study crown's home surface (Phase 1): daily review's OWN due
-  /// count, separate from any course's — null while loading, 0 hides the
-  /// chip entirely (quiet means quiet, ADR-0003 law 5: no permanent zero).
+  /// count, separate from any course's; null while loading, 0 hides the
+  /// chip entirely (ADR-0003 law 5: no permanent zero).
   int? _dailyReviewDue;
 
-  /// The profile's scheduler choice ('fsrs' the default, or 'classic') —
-  /// the study crown's toggle. Loaded once per [_load]; grading itself
-  /// reads it fresh from the database (study_session_screen.dart), so this
-  /// field only drives the settings menu's own checkmark.
+  /// The profile's scheduler choice ('fsrs' the default, or 'classic'),
+  /// loaded once per [_load]; grading itself reads it fresh from the
+  /// database (study_session_screen.dart).
   @override
   void initState() {
     super.initState();
@@ -72,9 +77,22 @@ class _CoursesScreenState extends State<CoursesScreen> {
 
   Future<void> _openDailyReview() async {
     await Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) =>
-            DailyReviewScreen(db: widget.db, profileId: widget.profile.id)));
+        builder: (_) => DailyReviewScreen(
+              db: widget.db,
+              profileId: widget.profile.id,
+              readerDoors: widget.readerDoors,
+            )));
     await _load(); // the due count moved
+  }
+
+  Future<void> _openNotebook() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => KnowledgeNotebookScreen(
+              db: widget.db,
+              profile: widget.profile,
+              readerDoors: widget.readerDoors,
+            )));
+    await _load();
   }
 
   Future<void> _paste() async {
@@ -176,8 +194,14 @@ class _CoursesScreenState extends State<CoursesScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Courses'),
-        // No ⋮: Thinking, What you’ve built and FSRS are app-wide and
-        // live in Settings (board-0131).
+        actions: [
+          TextButton.icon(
+            key: const Key('open-notebook'),
+            onPressed: _openNotebook,
+            icon: const Icon(Icons.auto_stories_outlined),
+            label: const Text('Notebook'),
+          ),
+        ],
       ),
       floatingActionButton: (entries == null || entries.isEmpty)
           ? null
@@ -208,23 +232,23 @@ class _CoursesScreenState extends State<CoursesScreen> {
     );
   }
 
-  /// The quiet due chip: only rendered at all when there is something due
-  /// (see [_dailyReviewDue]'s doc comment) — never a permanent zero.
-  Widget _dailyReviewChip() => Card(
-        key: const Key('daily-review-chip'),
-        margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-        clipBehavior: Clip.antiAlias,
-        child: ListTile(
-          onTap: _openDailyReview,
-          // Campaign 9 Phase 1: distinct from the Echo door's
-          // auto_awesome_outlined — the two shared a glyph and neither
-          // meaning was legible for it.
-          leading: const Icon(Icons.today_outlined),
-          title: const Text('Daily review'),
-          subtitle: Text('$_dailyReviewDue due'),
-          trailing: const Icon(Icons.chevron_right),
-        ),
-      );
+  /// The Daily Focus card: rendered only when there is something due
+  /// (ADR-0003 law 5: never a permanent zero).
+  Widget _dailyReviewChip() {
+    final due = _dailyReviewDue ?? 0;
+    return Card(
+      key: const Key('daily-review-chip'),
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        onTap: _openDailyReview,
+        leading: const Icon(Icons.today_outlined),
+        title: const Text('5-Minute Focus'),
+        subtitle: Text(dailyFocusSubtitle(due)),
+        trailing: const Icon(Icons.chevron_right),
+      ),
+    );
+  }
 
   Widget _courseTile(_Entry e) {
     final n = e.course.nodes.length;

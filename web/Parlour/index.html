@@ -5,7 +5,7 @@
 <!-- Makes "no network after load" a browser rule. build.mjs fills in the hashes
      of the inline script and style. The service worker has its own context, so
      the page needs worker-src for it and no connect-src. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-g4Sqllz/Cmf4EjhMXyPFF2e3Xvj/thq43yRKm/rvDLw=' 'sha256-GEqVps70rHURdzAFT7+Py7drzqM9bjTW9Dg37BU1b3M='; style-src 'sha256-eNW0zlpbxazFdPk1YgK2W2RGddmIvKPfQB+iJKjl3WI='; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-g4Sqllz/Cmf4EjhMXyPFF2e3Xvj/thq43yRKm/rvDLw=' 'sha256-NHlt0pLyxEYPz6HmdTaQ3F0jstvTjCzLMBKo3cNAbuA='; style-src 'sha256-eNW0zlpbxazFdPk1YgK2W2RGddmIvKPfQB+iJKjl3WI='; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Parlour: pass-and-play games for the family table</title>
 <meta name="description" content="A calm cupboard of classic games for the whole family. Pass-and-play on one device, or play the computer. Local-first, offline, no accounts, no ads.">
@@ -1108,10 +1108,10 @@ function bestMove(board, player, depth = 6) {
 return { SIZE, emptyBoard, legalMoves, applyMove, winner, bestMove };
 })();
 const CHESS = (function(){
-// Chess — full legal-move generation, pure logic (no DOM). The board is a flat
+// Chess: full legal-move generation, pure logic (no DOM). The board is a flat
 // 64-array, index = rank*8 + file, with index 0 = a8 (top-left). White starts at
-// the bottom (rows 6–7) and advances UPWARD toward row 0; Black starts at the top
-// (rows 0–1) and advances DOWNWARD toward row 7. Pieces are single chars: white
+// the bottom (rows 6-7) and advances UPWARD toward row 0; Black starts at the top
+// (rows 0-1) and advances DOWNWARD toward row 7. Pieces are single chars: white
 // PNBRQK (upper-case), black pnbrqk (lower-case), null for an empty square.
 //
 // A `state` carries everything a position needs:
@@ -1139,10 +1139,10 @@ function initialBoard() {
   const b = Array(64).fill(null);
   const back = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
   for (let c = 0; c < 8; c++) {
-    b[c] = back[c]; // row 0 — black back rank
-    b[8 + c] = 'p'; // row 1 — black pawns
-    b[48 + c] = 'P'; // row 6 — white pawns
-    b[56 + c] = back[c].toUpperCase(); // row 7 — white back rank
+    b[c] = back[c]; // row 0: black back rank
+    b[8 + c] = 'p'; // row 1: black pawns
+    b[48 + c] = 'P'; // row 6: white pawns
+    b[56 + c] = back[c].toUpperCase(); // row 7: white back rank
   }
   return b;
 }
@@ -1381,15 +1381,28 @@ function status(state) {
   return chk ? 'check' : 'ongoing';
 }
 
-// ---- evaluation & search -------------------------------------------------
-const VAL = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
-const MATE = 1e7;
+// ---- fast search engine (Int8Array make/unmake, MVV-LVA, Zobrist TT) -----
+// Piece encoding: 0 = empty; 1..6 = White P,N,B,R,Q,K; 9..14 = Black p,n,b,r,q,k.
+// Bit 3 (8) is color (0 = white, 8 = black); bits 0..2 (7) are piece type 1..6.
+const EMPTY = 0;
+const WP = 1, WN = 2, WB = 3, WR = 4, WQ = 5, WK = 6;
+const BP = 9, BN = 10, BB = 11, BR = 12, BQ = 13, BK = 14;
+
+const CHAR_TO_PIECE = {
+  P: WP, N: WN, B: WB, R: WR, Q: WQ, K: WK,
+  p: BP, n: BN, b: BB, r: BR, q: BQ, k: BK,
+};
+
+const VAL = [0, 100, 320, 330, 500, 900, 20000];
+const MATE = 10000000;
+const MATE_BOUND = MATE - 1000;
 
 // Piece-square tables (Michniewski "simplified evaluation"), written rank-8-first
 // so they line up with this board's index 0 = a8. Used directly for white pieces
 // and via vertical mirror for black.
-const PST = {
-  p: [
+const PST_RAW = [
+  null,
+  [ // P
     0, 0, 0, 0, 0, 0, 0, 0,
     50, 50, 50, 50, 50, 50, 50, 50,
     10, 10, 20, 30, 30, 20, 10, 10,
@@ -1399,7 +1412,7 @@ const PST = {
     5, 10, 10, -20, -20, 10, 10, 5,
     0, 0, 0, 0, 0, 0, 0, 0,
   ],
-  n: [
+  [ // N
     -50, -40, -30, -30, -30, -30, -40, -50,
     -40, -20, 0, 0, 0, 0, -20, -40,
     -30, 0, 10, 15, 15, 10, 0, -30,
@@ -1409,7 +1422,7 @@ const PST = {
     -40, -20, 0, 5, 5, 0, -20, -40,
     -50, -40, -30, -30, -30, -30, -40, -50,
   ],
-  b: [
+  [ // B
     -20, -10, -10, -10, -10, -10, -10, -20,
     -10, 0, 0, 0, 0, 0, 0, -10,
     -10, 0, 5, 10, 10, 5, 0, -10,
@@ -1419,7 +1432,7 @@ const PST = {
     -10, 5, 0, 0, 0, 0, 5, -10,
     -20, -10, -10, -10, -10, -10, -10, -20,
   ],
-  r: [
+  [ // R
     0, 0, 0, 0, 0, 0, 0, 0,
     5, 10, 10, 10, 10, 10, 10, 5,
     -5, 0, 0, 0, 0, 0, 0, -5,
@@ -1429,7 +1442,7 @@ const PST = {
     -5, 0, 0, 0, 0, 0, 0, -5,
     0, 0, 0, 5, 5, 0, 0, 0,
   ],
-  q: [
+  [ // Q
     -20, -10, -10, -5, -5, -10, -10, -20,
     -10, 0, 0, 0, 0, 0, 0, -10,
     -10, 0, 5, 5, 5, 5, 0, -10,
@@ -1439,7 +1452,7 @@ const PST = {
     -10, 0, 5, 0, 0, 0, 0, -10,
     -20, -10, -10, -5, -5, -10, -10, -20,
   ],
-  k: [
+  [ // K
     -30, -40, -40, -50, -50, -40, -40, -30,
     -30, -40, -40, -50, -50, -40, -40, -30,
     -30, -40, -40, -50, -50, -40, -40, -30,
@@ -1449,68 +1462,761 @@ const PST = {
     20, 20, 0, 0, 0, 0, 20, 20,
     20, 30, 10, 0, 0, 10, 30, 20,
   ],
-};
+];
 
-// Static evaluation from WHITE's perspective: material + piece-square bonus.
-function evaluate(board) {
-  let s = 0;
-  for (let i = 0; i < 64; i++) {
-    const p = board[i];
-    if (!p) continue;
-    const t = p.toLowerCase();
-    if (isUpper(p)) s += VAL[t] + PST[t][i];
-    else s -= VAL[t] + PST[t][mirror(i)];
+// Flat signed evaluation table indexed by (piece << 6) | sq, White perspective.
+const PST_FLAT = new Int32Array(16 * 64);
+for (let t = 1; t <= 6; t++) {
+  const tbl = PST_RAW[t];
+  const v = VAL[t];
+  for (let sq = 0; sq < 64; sq++) {
+    PST_FLAT[(t << 6) | sq] = v + tbl[sq];
+    PST_FLAT[((t | 8) << 6) | sq] = -(v + tbl[mirror(sq)]);
   }
-  return s;
 }
 
-// Captures (high-value victims) and promotions first — cheap move ordering that
-// makes alpha-beta prune far harder.
-function orderMoves(board, moves) {
-  const score = (m) => {
-    const v = board[m.to];
-    let s = v ? VAL[v.toLowerCase()] : 0;
-    if (m.promo) s += 800;
-    return s;
+// Precomputed step tables: knight jumps, king steps, and slider ray lengths.
+const KNIGHT_DEST = new Int8Array(64 * 8);
+const KNIGHT_CNT = new Uint8Array(64);
+const KING_DEST = new Int8Array(64 * 8);
+const KING_CNT = new Uint8Array(64);
+// 8 ray directions: 0..3 orthogonal (N, S, W, E), 4..7 diagonal (NW, NE, SW, SE).
+const RAY_DELTA = new Int8Array([-8, 8, -1, 1, -9, -7, 7, 9]);
+const RAY_LEN = new Uint8Array(64 * 8);
+
+for (let sq = 0; sq < 64; sq++) {
+  const r = sq >> 3;
+  const c = sq & 7;
+  let kCnt = 0;
+  for (let i = 0; i < 8; i++) {
+    const nr = r + KNIGHT[i][0];
+    const nc = c + KNIGHT[i][1];
+    if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+      KNIGHT_DEST[(sq << 3) | kCnt++] = (nr << 3) | nc;
+    }
+  }
+  KNIGHT_CNT[sq] = kCnt;
+
+  let gCnt = 0;
+  for (let i = 0; i < 8; i++) {
+    const gr = r + KING_D[i][0];
+    const gc = c + KING_D[i][1];
+    if (gr >= 0 && gr < 8 && gc >= 0 && gc < 8) {
+      KING_DEST[(sq << 3) | gCnt++] = (gr << 3) | gc;
+    }
+  }
+  KING_CNT[sq] = gCnt;
+
+  const base = sq << 3;
+  RAY_LEN[base + 0] = r;                   // N (-8)
+  RAY_LEN[base + 1] = 7 - r;               // S (+8)
+  RAY_LEN[base + 2] = c;                   // W (-1)
+  RAY_LEN[base + 3] = 7 - c;               // E (+1)
+  RAY_LEN[base + 4] = r < c ? r : c;       // NW (-9)
+  RAY_LEN[base + 5] = r < 7 - c ? r : 7 - c; // NE (-7)
+  RAY_LEN[base + 6] = 7 - r < c ? 7 - r : c; // SW (+7)
+  RAY_LEN[base + 7] = 7 - r < 7 - c ? 7 - r : 7 - c; // SE (+9)
+}
+
+// Castling rights mask per square (1=K, 2=Q, 4=k, 8=q).
+const CASTLE_MASK = new Uint8Array(64).fill(15);
+CASTLE_MASK[60] &= ~3;
+CASTLE_MASK[63] &= ~1;
+CASTLE_MASK[56] &= ~2;
+CASTLE_MASK[4] &= ~12;
+CASTLE_MASK[7] &= ~4;
+CASTLE_MASK[0] &= ~8;
+
+// Deterministic 64-bit (split lo/hi 32-bit) Zobrist tables (zero BigInt allocs).
+const Z_PIECE_LO = new Uint32Array(16 * 64);
+const Z_PIECE_HI = new Uint32Array(16 * 64);
+const Z_CASTLE_LO = new Uint32Array(16);
+const Z_CASTLE_HI = new Uint32Array(16);
+const Z_EP_LO = new Uint32Array(65); // index = ep + 1 (0 => no ep => 0)
+const Z_EP_HI = new Uint32Array(65);
+let Z_TURN_LO = 0;
+let Z_TURN_HI = 0;
+{
+  let seed = 0x9e3779b9;
+  const next32 = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return seed >>> 0;
   };
-  moves.sort((a, b) => score(b) - score(a));
+  for (let p = 1; p < 16; p++) {
+    if ((p & 7) === 0 || (p & 7) > 6) continue;
+    for (let sq = 0; sq < 64; sq++) {
+      Z_PIECE_LO[(p << 6) | sq] = next32();
+      Z_PIECE_HI[(p << 6) | sq] = next32();
+    }
+  }
+  for (let i = 0; i < 16; i++) {
+    Z_CASTLE_LO[i] = next32();
+    Z_CASTLE_HI[i] = next32();
+  }
+  for (let i = 1; i < 65; i++) {
+    Z_EP_LO[i] = next32();
+    Z_EP_HI[i] = next32();
+  }
+  Z_TURN_LO = next32();
+  Z_TURN_HI = next32();
 }
 
-// Negamax with alpha-beta; returns the value from the side-to-move's perspective.
-function search(state, depth, alpha, beta) {
-  const moves = allMoves(state);
-  if (moves.length === 0) {
-    return inCheck(state, state.turn) ? -(MATE + depth) : 0; // mate (sooner = worse) / stalemate
+// Move flags packed into bits 12..14 of 32-bit move integer:
+// move = from | (to << 6) | (flag << 12)
+const FL_NONE = 0;
+const FL_PROMO = 1;
+const FL_EP = 2;
+const FL_DOUBLE = 3;
+const FL_CASTLE_K = 4;
+const FL_CASTLE_Q = 5;
+
+// Transposition table (65536 slots, generation-tagged so every bestMove starts fresh).
+const TT_BITS = 16;
+const TT_SIZE = 1 << TT_BITS;
+const TT_MASK = TT_SIZE - 1;
+const TT_EXACT = 1;
+const TT_LOWER = 2;
+const TT_UPPER = 3;
+
+const ttKeyLo = new Uint32Array(TT_SIZE);
+const ttKeyHi = new Uint32Array(TT_SIZE);
+const ttMove = new Int32Array(TT_SIZE);
+const ttScore = new Int32Array(TT_SIZE);
+const ttDepth = new Int8Array(TT_SIZE);
+const ttFlag = new Uint8Array(TT_SIZE);
+const ttGen = new Uint8Array(TT_SIZE);
+let curGen = 0;
+
+// Reusable search workspace (zero per-node heap allocations).
+const MAX_PLY = 64;
+const MAX_MOVES_PER_PLY = 256;
+const sBoard = new Int8Array(64);
+const moveBuf = new Int32Array(MAX_PLY * MAX_MOVES_PER_PLY);
+const scoreBuf = new Int32Array(MAX_PLY * MAX_MOVES_PER_PLY);
+const undoCap = new Int8Array(MAX_PLY);
+const undoCastle = new Uint8Array(MAX_PLY);
+const undoEp = new Int8Array(MAX_PLY);
+const undoEval = new Int32Array(MAX_PLY);
+const undoHLo = new Uint32Array(MAX_PLY);
+const undoHHi = new Uint32Array(MAX_PLY);
+const undoWKing = new Int8Array(MAX_PLY);
+const undoBKing = new Int8Array(MAX_PLY);
+const killer1 = new Int32Array(MAX_PLY);
+const killer2 = new Int32Array(MAX_PLY);
+const history = new Int32Array(16 * 64);
+
+let sTurn = 0; // 0 = white, 8 = black
+let sCastle = 0;
+let sEp = -1;
+let sEval = 0;
+let sHLo = 0;
+let sHHi = 0;
+let sWKing = -1;
+let sBKing = -1;
+
+// Fast attack check on Int8Array `sBoard`. `byBit` is 0 (white) or 8 (black).
+function isAttackedFast(sq, byBit) {
+  const nPiece = WN | byBit;
+  const kBase = sq << 3;
+  for (let i = 0, cnt = KNIGHT_CNT[sq]; i < cnt; i++) {
+    if (sBoard[KNIGHT_DEST[kBase + i]] === nPiece) return true;
   }
-  if (depth === 0) return state.turn === 'w' ? evaluate(state.board) : -evaluate(state.board);
-  orderMoves(state.board, moves);
-  let best = -Infinity;
-  for (const m of moves) {
-    const ns = applyMove(state, m.from, m.to, m.promo);
-    const val = -search(ns, depth - 1, -beta, -alpha);
-    if (val > best) best = val;
-    if (best > alpha) alpha = best;
-    if (alpha >= beta) break;
+  const kPiece = WK | byBit;
+  for (let i = 0, cnt = KING_CNT[sq]; i < cnt; i++) {
+    if (sBoard[KING_DEST[kBase + i]] === kPiece) return true;
   }
+  // Pawn attacks
+  const r = sq >> 3;
+  const c = sq & 7;
+  if (byBit === 0) {
+    if (r < 7) {
+      const pr = (r + 1) << 3;
+      if (c > 0 && sBoard[pr + c - 1] === WP) return true;
+      if (c < 7 && sBoard[pr + c + 1] === WP) return true;
+    }
+  } else if (r > 0) {
+    const pr = (r - 1) << 3;
+    if (c > 0 && sBoard[pr + c - 1] === BP) return true;
+    if (c < 7 && sBoard[pr + c + 1] === BP) return true;
+  }
+  // Orthogonal sliders (R, Q)
+  const rPiece = WR | byBit;
+  const qPiece = WQ | byBit;
+  for (let d = 0; d < 4; d++) {
+    let steps = RAY_LEN[kBase + d];
+    const delta = RAY_DELTA[d];
+    let t = sq;
+    while (steps-- > 0) {
+      t += delta;
+      const p = sBoard[t];
+      if (p !== 0) {
+        if (p === rPiece || p === qPiece) return true;
+        break;
+      }
+    }
+  }
+  // Diagonal sliders (B, Q)
+  const bPiece = WB | byBit;
+  for (let d = 4; d < 8; d++) {
+    let steps = RAY_LEN[kBase + d];
+    const delta = RAY_DELTA[d];
+    let t = sq;
+    while (steps-- > 0) {
+      t += delta;
+      const p = sBoard[t];
+      if (p !== 0) {
+        if (p === bPiece || p === qPiece) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+function loadPosition(state) {
+  sEval = 0;
+  sHLo = 0;
+  sHHi = 0;
+  sWKing = -1;
+  sBKing = -1;
+  const board = state.board;
+  for (let sq = 0; sq < 64; sq++) {
+    const ch = board[sq];
+    const p = ch ? CHAR_TO_PIECE[ch] : EMPTY;
+    sBoard[sq] = p;
+    if (p !== EMPTY) {
+      const idxP = (p << 6) | sq;
+      sEval += PST_FLAT[idxP];
+      sHLo = (sHLo ^ Z_PIECE_LO[idxP]) >>> 0;
+      sHHi = (sHHi ^ Z_PIECE_HI[idxP]) >>> 0;
+      if (p === WK) sWKing = sq;
+      else if (p === BK) sBKing = sq;
+    }
+  }
+  sTurn = state.turn === 'w' ? 0 : 8;
+  if (sTurn === 8) {
+    sHLo = (sHLo ^ Z_TURN_LO) >>> 0;
+    sHHi = (sHHi ^ Z_TURN_HI) >>> 0;
+  }
+  const cst = state.castling;
+  sCastle = (cst.K ? 1 : 0) | (cst.Q ? 2 : 0) | (cst.k ? 4 : 0) | (cst.q ? 8 : 0);
+  sHLo = (sHLo ^ Z_CASTLE_LO[sCastle]) >>> 0;
+  sHHi = (sHHi ^ Z_CASTLE_HI[sCastle]) >>> 0;
+  sEp = state.ep == null ? -1 : state.ep;
+  if (sEp >= 0) {
+    sHLo = (sHLo ^ Z_EP_LO[sEp + 1]) >>> 0;
+    sHHi = (sHHi ^ Z_EP_HI[sEp + 1]) >>> 0;
+  }
+}
+
+// Generate all pseudo-legal moves for `sTurn` into moveBuf[base..end]. Returns end index.
+function genPseudoFast(base) {
+  let n = base;
+  const side = sTurn;
+  const opp = side ^ 8;
+  const ep = sEp;
+
+  for (let sq = 0; sq < 64; sq++) {
+    const p = sBoard[sq];
+    if (p === EMPTY || (p & 8) !== side) continue;
+    const type = p & 7;
+
+    if (type === 1) { // Pawn
+      const r = sq >> 3;
+      const c = sq & 7;
+      if (side === 0) {
+        const one = sq - 8;
+        if (one >= 0 && sBoard[one] === EMPTY) {
+          if (r === 1) {
+            moveBuf[n++] = sq | (one << 6) | (FL_PROMO << 12);
+          } else {
+            moveBuf[n++] = sq | (one << 6);
+            if (r === 6 && sBoard[sq - 16] === EMPTY) {
+              moveBuf[n++] = sq | ((sq - 16) << 6) | (FL_DOUBLE << 12);
+            }
+          }
+        }
+        if (r > 0) {
+          if (c > 0) {
+            const t = sq - 9;
+            const tp = sBoard[t];
+            if (tp !== EMPTY && (tp & 8) === 8) {
+              moveBuf[n++] = sq | (t << 6) | ((r === 1 ? FL_PROMO : FL_NONE) << 12);
+            } else if (t === ep && tp === EMPTY) {
+              moveBuf[n++] = sq | (t << 6) | (FL_EP << 12);
+            }
+          }
+          if (c < 7) {
+            const t = sq - 7;
+            const tp = sBoard[t];
+            if (tp !== EMPTY && (tp & 8) === 8) {
+              moveBuf[n++] = sq | (t << 6) | ((r === 1 ? FL_PROMO : FL_NONE) << 12);
+            } else if (t === ep && tp === EMPTY) {
+              moveBuf[n++] = sq | (t << 6) | (FL_EP << 12);
+            }
+          }
+        }
+      } else {
+        const one = sq + 8;
+        if (one < 64 && sBoard[one] === EMPTY) {
+          if (r === 6) {
+            moveBuf[n++] = sq | (one << 6) | (FL_PROMO << 12);
+          } else {
+            moveBuf[n++] = sq | (one << 6);
+            if (r === 1 && sBoard[sq + 16] === EMPTY) {
+              moveBuf[n++] = sq | ((sq + 16) << 6) | (FL_DOUBLE << 12);
+            }
+          }
+        }
+        if (r < 7) {
+          if (c > 0) {
+            const t = sq + 7;
+            const tp = sBoard[t];
+            if (tp !== EMPTY && (tp & 8) === 0) {
+              moveBuf[n++] = sq | (t << 6) | ((r === 6 ? FL_PROMO : FL_NONE) << 12);
+            } else if (t === ep && tp === EMPTY) {
+              moveBuf[n++] = sq | (t << 6) | (FL_EP << 12);
+            }
+          }
+          if (c < 7) {
+            const t = sq + 9;
+            const tp = sBoard[t];
+            if (tp !== EMPTY && (tp & 8) === 0) {
+              moveBuf[n++] = sq | (t << 6) | ((r === 6 ? FL_PROMO : FL_NONE) << 12);
+            } else if (t === ep && tp === EMPTY) {
+              moveBuf[n++] = sq | (t << 6) | (FL_EP << 12);
+            }
+          }
+        }
+      }
+    } else if (type === 2) { // Knight
+      const kBase = sq << 3;
+      for (let i = 0, cnt = KNIGHT_CNT[sq]; i < cnt; i++) {
+        const t = KNIGHT_DEST[kBase + i];
+        const tp = sBoard[t];
+        if (tp === EMPTY || (tp & 8) === opp) moveBuf[n++] = sq | (t << 6);
+      }
+    } else if (type === 6) { // King
+      const kBase = sq << 3;
+      for (let i = 0, cnt = KING_CNT[sq]; i < cnt; i++) {
+        const t = KING_DEST[kBase + i];
+        const tp = sBoard[t];
+        if (tp === EMPTY || (tp & 8) === opp) moveBuf[n++] = sq | (t << 6);
+      }
+      if (side === 0) {
+        if (sq === 60) {
+          if ((sCastle & 1) && sBoard[61] === EMPTY && sBoard[62] === EMPTY && sBoard[63] === WR
+            && !isAttackedFast(60, 8) && !isAttackedFast(61, 8) && !isAttackedFast(62, 8)) {
+            moveBuf[n++] = 60 | (62 << 6) | (FL_CASTLE_K << 12);
+          }
+          if ((sCastle & 2) && sBoard[59] === EMPTY && sBoard[58] === EMPTY && sBoard[57] === EMPTY && sBoard[56] === WR
+            && !isAttackedFast(60, 8) && !isAttackedFast(59, 8) && !isAttackedFast(58, 8)) {
+            moveBuf[n++] = 60 | (58 << 6) | (FL_CASTLE_Q << 12);
+          }
+        }
+      } else if (sq === 4) {
+        if ((sCastle & 4) && sBoard[5] === EMPTY && sBoard[6] === EMPTY && sBoard[7] === BR
+          && !isAttackedFast(4, 0) && !isAttackedFast(5, 0) && !isAttackedFast(6, 0)) {
+          moveBuf[n++] = 4 | (6 << 6) | (FL_CASTLE_K << 12);
+        }
+        if ((sCastle & 8) && sBoard[3] === EMPTY && sBoard[2] === EMPTY && sBoard[1] === EMPTY && sBoard[0] === BR
+          && !isAttackedFast(4, 0) && !isAttackedFast(3, 0) && !isAttackedFast(2, 0)) {
+          moveBuf[n++] = 4 | (2 << 6) | (FL_CASTLE_Q << 12);
+        }
+      }
+    } else { // Sliders: B (3), R (4), Q (5)
+      const dStart = type === 3 ? 4 : 0;
+      const dEnd = type === 4 ? 4 : 8;
+      const rBase = sq << 3;
+      for (let d = dStart; d < dEnd; d++) {
+        let steps = RAY_LEN[rBase + d];
+        const delta = RAY_DELTA[d];
+        let t = sq;
+        while (steps-- > 0) {
+          t += delta;
+          const tp = sBoard[t];
+          if (tp === EMPTY) {
+            moveBuf[n++] = sq | (t << 6);
+          } else {
+            if ((tp & 8) === opp) moveBuf[n++] = sq | (t << 6);
+            break;
+          }
+        }
+      }
+    }
+  }
+  return n;
+}
+
+// Make move in-place. Returns true if legal (own king not left in check).
+// If illegal, caller MUST NOT call unmakeMove (this function rolls back itself).
+function makeMoveFast(move, ply) {
+  const from = move & 63;
+  const to = (move >> 6) & 63;
+  const flag = (move >> 12) & 7;
+  const piece = sBoard[from];
+  const captured = sBoard[to];
+  const side = sTurn;
+
+  undoCap[ply] = captured;
+  undoCastle[ply] = sCastle;
+  undoEp[ply] = sEp;
+  undoEval[ply] = sEval;
+  undoHLo[ply] = sHLo;
+  undoHHi[ply] = sHHi;
+  undoWKing[ply] = sWKing;
+  undoBKing[ply] = sBKing;
+
+  let hLo = sHLo;
+  let hHi = sHHi;
+  let ev = sEval;
+
+  if (sEp >= 0) {
+    hLo = (hLo ^ Z_EP_LO[sEp + 1]) >>> 0;
+    hHi = (hHi ^ Z_EP_HI[sEp + 1]) >>> 0;
+  }
+
+  // Remove moving piece from `from`
+  sBoard[from] = EMPTY;
+  const fromIdx = (piece << 6) | from;
+  ev -= PST_FLAT[fromIdx];
+  hLo = (hLo ^ Z_PIECE_LO[fromIdx]) >>> 0;
+  hHi = (hHi ^ Z_PIECE_HI[fromIdx]) >>> 0;
+
+  // Remove captured piece at `to` (if any)
+  if (captured !== EMPTY) {
+    const capIdx = (captured << 6) | to;
+    ev -= PST_FLAT[capIdx];
+    hLo = (hLo ^ Z_PIECE_LO[capIdx]) >>> 0;
+    hHi = (hHi ^ Z_PIECE_HI[capIdx]) >>> 0;
+  }
+
+  // En passant removes the pawn beside `from`
+  if (flag === FL_EP) {
+    const epCapSq = (from & 56) | (to & 7);
+    const epPawn = sBoard[epCapSq];
+    sBoard[epCapSq] = EMPTY;
+    const epIdx = (epPawn << 6) | epCapSq;
+    ev -= PST_FLAT[epIdx];
+    hLo = (hLo ^ Z_PIECE_LO[epIdx]) >>> 0;
+    hHi = (hHi ^ Z_PIECE_HI[epIdx]) >>> 0;
+  }
+
+  // Place moving (or promoted) piece at `to`
+  const placed = flag === FL_PROMO ? (WQ | side) : piece;
+  sBoard[to] = placed;
+  const toIdx = (placed << 6) | to;
+  ev += PST_FLAT[toIdx];
+  hLo = (hLo ^ Z_PIECE_LO[toIdx]) >>> 0;
+  hHi = (hHi ^ Z_PIECE_HI[toIdx]) >>> 0;
+
+  // Update king square & castling rook
+  if (piece === WK) sWKing = to;
+  else if (piece === BK) sBKing = to;
+
+  if (flag === FL_CASTLE_K) {
+    const rFrom = from + 3;
+    const rTo = from + 1;
+    const rook = sBoard[rFrom];
+    sBoard[rFrom] = EMPTY;
+    sBoard[rTo] = rook;
+    const rfIdx = (rook << 6) | rFrom;
+    const rtIdx = (rook << 6) | rTo;
+    ev += PST_FLAT[rtIdx] - PST_FLAT[rfIdx];
+    hLo = (hLo ^ Z_PIECE_LO[rfIdx] ^ Z_PIECE_LO[rtIdx]) >>> 0;
+    hHi = (hHi ^ Z_PIECE_HI[rfIdx] ^ Z_PIECE_HI[rtIdx]) >>> 0;
+  } else if (flag === FL_CASTLE_Q) {
+    const rFrom = from - 4;
+    const rTo = from - 1;
+    const rook = sBoard[rFrom];
+    sBoard[rFrom] = EMPTY;
+    sBoard[rTo] = rook;
+    const rfIdx = (rook << 6) | rFrom;
+    const rtIdx = (rook << 6) | rTo;
+    ev += PST_FLAT[rtIdx] - PST_FLAT[rfIdx];
+    hLo = (hLo ^ Z_PIECE_LO[rfIdx] ^ Z_PIECE_LO[rtIdx]) >>> 0;
+    hHi = (hHi ^ Z_PIECE_HI[rfIdx] ^ Z_PIECE_HI[rtIdx]) >>> 0;
+  }
+
+  // Check legality: mover's own king must not be under attack.
+  const ownKing = side === 0 ? sWKing : sBKing;
+  if (ownKing >= 0 && isAttackedFast(ownKing, side ^ 8)) {
+    // Roll back board mutations quickly
+    sBoard[from] = piece;
+    sBoard[to] = captured;
+    if (flag === FL_EP) {
+      sBoard[(from & 56) | (to & 7)] = WP | (side ^ 8);
+    } else if (flag === FL_CASTLE_K) {
+      sBoard[from + 3] = WR | side;
+      sBoard[from + 1] = EMPTY;
+    } else if (flag === FL_CASTLE_Q) {
+      sBoard[from - 4] = WR | side;
+      sBoard[from - 1] = EMPTY;
+    }
+    sWKing = undoWKing[ply];
+    sBKing = undoBKing[ply];
+    return false;
+  }
+
+  // Update castling rights
+  let newCastle = sCastle & CASTLE_MASK[from] & CASTLE_MASK[to];
+  if (piece === WK) newCastle &= ~3;
+  else if (piece === BK) newCastle &= ~12;
+  if (newCastle !== sCastle) {
+    hLo = (hLo ^ Z_CASTLE_LO[sCastle] ^ Z_CASTLE_LO[newCastle]) >>> 0;
+    hHi = (hHi ^ Z_CASTLE_HI[sCastle] ^ Z_CASTLE_HI[newCastle]) >>> 0;
+    sCastle = newCastle;
+  }
+
+  // Update en passant square
+  const newEp = flag === FL_DOUBLE ? ((from + to) >> 1) : -1;
+  sEp = newEp;
+  if (newEp >= 0) {
+    hLo = (hLo ^ Z_EP_LO[newEp + 1]) >>> 0;
+    hHi = (hHi ^ Z_EP_HI[newEp + 1]) >>> 0;
+  }
+
+  // Flip side to move
+  sTurn = side ^ 8;
+  sEval = ev;
+  sHLo = (hLo ^ Z_TURN_LO) >>> 0;
+  sHHi = (hHi ^ Z_TURN_HI) >>> 0;
+  return true;
+}
+
+function unmakeMoveFast(move, ply) {
+  const from = move & 63;
+  const to = (move >> 6) & 63;
+  const flag = (move >> 12) & 7;
+  const prevSide = sTurn ^ 8;
+  const placed = sBoard[to];
+  const origPiece = flag === FL_PROMO ? (WP | prevSide) : placed;
+
+  sBoard[from] = origPiece;
+  sBoard[to] = undoCap[ply];
+  if (flag === FL_EP) {
+    sBoard[(from & 56) | (to & 7)] = WP | sTurn;
+  } else if (flag === FL_CASTLE_K) {
+    sBoard[from + 3] = WR | prevSide;
+    sBoard[from + 1] = EMPTY;
+  } else if (flag === FL_CASTLE_Q) {
+    sBoard[from - 4] = WR | prevSide;
+    sBoard[from - 1] = EMPTY;
+  }
+
+  sTurn = prevSide;
+  sCastle = undoCastle[ply];
+  sEp = undoEp[ply];
+  sEval = undoEval[ply];
+  sHLo = undoHLo[ply];
+  sHHi = undoHHi[ply];
+  sWKing = undoWKing[ply];
+  sBKing = undoBKing[ply];
+}
+
+// Score moves for ordering: TT move first, then MVV-LVA captures & promotions, then killers.
+function scoreMoves(base, end, ttBest, ply) {
+  const k1 = killer1[ply];
+  const k2 = killer2[ply];
+  for (let i = base; i < end; i++) {
+    const m = moveBuf[i];
+    if (m === ttBest) {
+      scoreBuf[i] = 1000000;
+      continue;
+    }
+    const from = m & 63;
+    const to = (m >> 6) & 63;
+    const flag = (m >> 12) & 7;
+    const victim = sBoard[to];
+    let s = 0;
+    if (victim !== EMPTY) {
+      s = 10000 + VAL[victim & 7] * 10 - VAL[sBoard[from] & 7];
+    } else if (flag === FL_EP) {
+      s = 10000 + 1000 - 100;
+    }
+    if (flag === FL_PROMO) s += 9000;
+    if (s === 0) {
+      if (m === k1) s = 5000;
+      else if (m === k2) s = 4000;
+      else s = history[(sBoard[from] << 6) | to];
+    }
+    scoreBuf[i] = s;
+  }
+}
+
+// Selection-sort step: swap highest-scoring move in [idx..end) into idx.
+function pickBestMove(idx, end) {
+  let bestI = idx;
+  let bestS = scoreBuf[idx];
+  for (let j = idx + 1; j < end; j++) {
+    const sc = scoreBuf[j];
+    if (sc > bestS) {
+      bestS = sc;
+      bestI = j;
+    }
+  }
+  if (bestI !== idx) {
+    const tm = moveBuf[idx]; moveBuf[idx] = moveBuf[bestI]; moveBuf[bestI] = tm;
+    const ts = scoreBuf[idx]; scoreBuf[idx] = scoreBuf[bestI]; scoreBuf[bestI] = ts;
+  }
+}
+
+// Negamax with alpha-beta, TT, and incremental O(1) leaf evaluation.
+function searchFast(depth, ply, alpha, beta) {
+  if (depth === 0) {
+    return sTurn === 0 ? sEval : -sEval;
+  }
+
+  const origAlpha = alpha;
+  const ttIdx = sHLo & TT_MASK;
+  let ttBest = 0;
+  if (ttGen[ttIdx] === curGen && ttKeyLo[ttIdx] === sHLo && ttKeyHi[ttIdx] === sHHi) {
+    ttBest = ttMove[ttIdx];
+    if (ttDepth[ttIdx] >= depth) {
+      let sc = ttScore[ttIdx];
+      if (sc > MATE_BOUND) sc -= ply;
+      else if (sc < -MATE_BOUND) sc += ply;
+      const fl = ttFlag[ttIdx];
+      if (fl === TT_EXACT) return sc;
+      if (fl === TT_LOWER && sc > alpha) alpha = sc;
+      else if (fl === TT_UPPER && sc < beta) beta = sc;
+      if (alpha >= beta) return sc;
+    }
+  }
+
+  const base = ply * MAX_MOVES_PER_PLY;
+  const end = genPseudoFast(base);
+  scoreMoves(base, end, ttBest, ply);
+
+  let best = -20000000;
+  let bestMoveFound = 0;
+  let legalCount = 0;
+
+  for (let i = base; i < end; i++) {
+    pickBestMove(i, end);
+    const m = moveBuf[i];
+    if (!makeMoveFast(m, ply)) continue;
+    legalCount++;
+    let val;
+    if (legalCount === 1) {
+      val = -searchFast(depth - 1, ply + 1, -beta, -alpha);
+    } else {
+      val = -searchFast(depth - 1, ply + 1, -alpha - 1, -alpha);
+      if (val > alpha && val < beta) {
+        val = -searchFast(depth - 1, ply + 1, -beta, -alpha);
+      }
+    }
+    unmakeMoveFast(m, ply);
+
+    if (val > best) {
+      best = val;
+      bestMoveFound = m;
+    }
+    if (val > alpha) {
+      alpha = val;
+      if (alpha >= beta) {
+        // Record non-capture killer and history heuristic
+        const toSq = (m >> 6) & 63;
+        if (sBoard[toSq] === EMPTY && ((m >> 12) & 7) !== FL_EP) {
+          if (killer1[ply] !== m) {
+            killer2[ply] = killer1[ply];
+            killer1[ply] = m;
+          }
+          const hIdx = (sBoard[m & 63] << 6) | toSq;
+          const nv = history[hIdx] + depth * depth;
+          history[hIdx] = nv > 3500 ? 3500 : nv;
+        }
+        break;
+      }
+    }
+  }
+
+  if (legalCount === 0) {
+    const ownKing = sTurn === 0 ? sWKing : sBKing;
+    const checked = ownKing >= 0 && isAttackedFast(ownKing, sTurn ^ 8);
+    return checked ? -(MATE - ply) : 0;
+  }
+
+  // Store in transposition table
+  let storeScore = best;
+  if (storeScore > MATE_BOUND) storeScore += ply;
+  else if (storeScore < -MATE_BOUND) storeScore -= ply;
+
+  ttKeyLo[ttIdx] = sHLo;
+  ttKeyHi[ttIdx] = sHHi;
+  ttMove[ttIdx] = bestMoveFound;
+  ttScore[ttIdx] = storeScore;
+  ttDepth[ttIdx] = depth;
+  ttFlag[ttIdx] = best <= origAlpha ? TT_UPPER : best >= beta ? TT_LOWER : TT_EXACT;
+  ttGen[ttIdx] = curGen;
+
   return best;
+}
+
+function decodeMove(m) {
+  const from = m & 63;
+  const to = (m >> 6) & 63;
+  const flag = (m >> 12) & 7;
+  return flag === FL_PROMO ? { from, to, promo: 'q' } : { from, to };
 }
 
 /// Best move for the side to move via alpha-beta (default depth 3), as
 /// { from, to, promo? }, or null when there is no legal move.
 function bestMove(state, depth = 3) {
-  const moves = allMoves(state);
-  if (moves.length === 0) return null;
-  orderMoves(state.board, moves);
-  let best = moves[0];
-  let bestV = -Infinity;
-  let alpha = -Infinity;
-  for (const m of moves) {
-    const ns = applyMove(state, m.from, m.to, m.promo);
-    const v = -search(ns, depth - 1, -Infinity, -alpha);
-    if (v > bestV) { bestV = v; best = m; }
-    if (v > alpha) alpha = v;
+  loadPosition(state);
+
+  curGen = (curGen + 1) & 0xff;
+  if (curGen === 0) {
+    ttGen.fill(0);
+    curGen = 1;
   }
-  return best;
+  killer1.fill(0);
+  killer2.fill(0);
+  history.fill(0);
+
+  const end = genPseudoFast(0);
+  // Filter to legal root moves once
+  let nLegal = 0;
+  for (let i = 0; i < end; i++) {
+    const m = moveBuf[i];
+    if (makeMoveFast(m, 0)) {
+      unmakeMoveFast(m, 0);
+      moveBuf[nLegal++] = m;
+    }
+  }
+  if (nLegal === 0) return null;
+  if (nLegal === 1) return decodeMove(moveBuf[0]);
+
+  const maxDepth = depth < 1 ? 1 : depth > MAX_PLY - 2 ? MAX_PLY - 2 : depth;
+  let bestRootMove = moveBuf[0];
+
+  // Iterative deepening populates the TT so deeper plies search the PV first.
+  for (let d = 1; d <= maxDepth; d++) {
+    scoreMoves(0, nLegal, bestRootMove, 0);
+    let alpha = -20000000;
+    let bestV = -20000000;
+    let iterBest = moveBuf[0];
+
+    for (let i = 0; i < nLegal; i++) {
+      pickBestMove(i, nLegal);
+      const m = moveBuf[i];
+      makeMoveFast(m, 0);
+      const v = -searchFast(d - 1, 1, -20000000, -alpha);
+      unmakeMoveFast(m, 0);
+
+      if (v > bestV) {
+        bestV = v;
+        iterBest = m;
+      }
+      if (v > alpha) alpha = v;
+    }
+    bestRootMove = iterBest;
+    if (bestV > MATE_BOUND) break; // forced mate found
+  }
+
+  return decodeMove(bestRootMove);
 }
 
 return { initialBoard, newGame, inCheck, legalMoves, applyMove, allMoves, status, bestMove };

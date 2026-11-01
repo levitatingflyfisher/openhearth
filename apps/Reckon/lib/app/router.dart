@@ -15,6 +15,7 @@ import '../features/onboarding/presentation/model_onboarding_screen.dart';
 import '../features/predictions/presentation/forecasters_screen.dart';
 import '../features/outside_view/presentation/outside_view_screen.dart';
 import '../features/outside_view/presentation/stratification_screen.dart';
+import '../features/party/domain/entities/party_draft.dart';
 import '../features/party/presentation/group_create_screen.dart';
 import '../features/party/presentation/group_home_screen.dart';
 import '../features/party/presentation/groups_screen.dart';
@@ -131,9 +132,17 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/party/create',
-        // ?groupId=<id> scopes the new decision to a persistent group.
-        builder: (_, state) =>
-            PartyCreateScreen(groupId: state.uri.queryParameters['groupId']),
+        // ?groupId=<id> scopes the new decision to a persistent group; an
+        // optional PartyDraft in extra pre-fills the question and options.
+        builder: (_, state) {
+          final draft = state.extra is PartyDraft
+              ? state.extra! as PartyDraft
+              : null;
+          return PartyCreateScreen(
+            groupId: state.uri.queryParameters['groupId'] ?? draft?.groupId,
+            initialDraft: draft,
+          );
+        },
       ),
       GoRoute(
         path: '/groups',

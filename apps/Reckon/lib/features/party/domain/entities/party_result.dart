@@ -86,6 +86,30 @@ class RankedRound {
   final String? winnerOptionId;
 }
 
+/// Pairwise consensus analysis over ranked ballots via `elo_engine`
+/// (Tideman Ranked Pairs, Bradley-Terry, and strict Condorcet check).
+class PairwiseConsensus {
+  const PairwiseConsensus({
+    required this.rankedPairsOrder,
+    required this.bradleyTerryOrder,
+    required this.condorcetWinnerId,
+    required this.agreesWithIrv,
+    required this.pairwiseComparisonCount,
+  });
+
+  final List<String> rankedPairsOrder;
+  final List<String> bradleyTerryOrder;
+
+  /// Option id that beats every other option head-to-head, or null if none.
+  final String? condorcetWinnerId;
+
+  /// True when the pairwise consensus leader matches the instant-runoff winner.
+  final bool agreesWithIrv;
+
+  /// Total head-to-head comparisons extracted from the submitted ballots.
+  final int pairwiseComparisonCount;
+}
+
 /// The outcome of a ranked (IRV) [Party].
 class RankedResult {
   const RankedResult({
@@ -94,6 +118,7 @@ class RankedResult {
     required this.winnerId,
     required this.rounds,
     required this.isContested,
+    this.pairwiseConsensus,
   });
 
   final VotingMethod method;
@@ -107,8 +132,11 @@ class RankedResult {
   /// Round-by-round elimination history, in order.
   final List<RankedRound> rounds;
 
-  /// Heuristic flag: the contest went the distance — the winner only emerged
-  /// after eliminations (more than one round) and never held an outright
-  /// first-round majority, signalling a split/bimodal electorate.
+  /// Heuristic flag: the contest went the distance (the winner only emerged
+  /// after eliminations and never held an outright first-round majority).
   final bool isContested;
+
+  /// Optional pairwise Condorcet / Ranked Pairs analysis computed by
+  /// `elo_engine`. Null when fewer than two options or no ballots exist.
+  final PairwiseConsensus? pairwiseConsensus;
 }
