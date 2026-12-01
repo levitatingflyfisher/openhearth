@@ -4,7 +4,7 @@ lastUpdated: "2026-04-09"
 ---
 
 Lilt stores your name rankings on your device. Comparing with a
-partner uses an opt-in end-to-end encrypted pairing — nothing is
+partner uses an opt-in end-to-end encrypted pairing; nothing is
 ever exposed in plaintext.
 
 ## What Lilt collects

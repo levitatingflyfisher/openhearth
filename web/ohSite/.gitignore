@@ -30,10 +30,10 @@ pnpm-debug.log*
 # Brainstorm session artifacts
 .superpowers/
 
-# Local working artifacts — never shipped (org convention)
+# Local working artifacts: never shipped (org convention)
 docs/superpowers/
 CLAUDE.md
 
-# Design prototypes (reference only, kept local — bundled/large)
+# Design prototypes (reference only, kept local; bundled/large)
 OpenHearth _standalone_.html
 openHearthLandingView.html

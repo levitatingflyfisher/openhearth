@@ -38,7 +38,7 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
       </span>
     )}
     {a.pwa && <a class="btn btn-web" href={a.pwa}>{a.pwaLabel ?? 'Open web app →'}</a>}
-    {!a.apk && !a.desktopBuilds && a.pwa && <span class="btn btn-na">Web only</span>}
+    {!a.apk && !a.desktopBuilds && a.pwa && <span class="btn btn-na">{a.platformTag ?? 'Web only'}</span>}
     {a.apk && !a.pwa && <span class="btn btn-na">Android only</span>}
     {a.desktopBuilds && <span class="btn btn-na" data-desktop-only hidden>Desktop only</span>}
   </div>

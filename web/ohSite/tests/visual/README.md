@@ -1,13 +1,13 @@
 # Visual coverage
 
 First layer of **visual** test coverage for ohSite. The site is a static Astro
-marketing site with no logic to unit-test — the thing worth verifying is that
+marketing site with no logic to unit-test; the thing worth verifying is that
 the pages **lay out** correctly across screen sizes. This harness renders every
 route at mobile / tablet / desktop, screenshots each, and stitches a per-route
 contact sheet so you can read one image and judge responsiveness at a glance.
 
 This is the [`visual-loop`](https://) Pillar A (Playwright) approach: don't
-guess layout from the source — render it and read the screenshot.
+guess layout from the source; render it and read the screenshot.
 
 ## Run it
 
@@ -22,7 +22,7 @@ npm run dev            # http://localhost:4321
 node tests/visual/screenshots.mjs
 ```
 
-Output lands in `/tmp/ohsite-visual/<route>/` — open each `montage.png` and
+Output lands in `/tmp/ohsite-visual/<route>/`. Open each `montage.png` and
 look for: overflow/clipping at 360px, grid reflow at the right breakpoints,
 text wrapping/contrast, wasted desktop space, and touch-target sizing.
 
@@ -36,7 +36,7 @@ text wrapping/contrast, wasted desktop space, and touch-target sizing.
 
 ### Breakpoints
 
-`360` (mobile), `768` (tablet), `1440` (desktop) — matching the responsive
+`360` (mobile), `768` (tablet), `1440` (desktop), matching the responsive
 breakpoints used across the components (Hero, AppsGrid, Nav).
 
 ### Caveat: scroll-reveal sections on the home page
@@ -49,7 +49,7 @@ pages are not reveal-gated and render fully in either mode.
 
 ## What this is not
 
-This is a manual, read-the-pixels loop — not an automated pixel-regression
+This is a manual, read-the-pixels loop, not an automated pixel-regression
 gate. For CI regression you would pin a Dockerized Linux + fonts and use
 Playwright's `toHaveScreenshot()`; that is a deliberate future step, not this
 first layer.

@@ -27,7 +27,7 @@ body {
     color 0.4s var(--ease-std);
 }
 
-/* Subtle fixed noise overlay — multiply on light, screen on dark */
+/* Subtle fixed noise overlay (multiply on light, screen on dark) */
 body::before {
   content: '';
   position: fixed;

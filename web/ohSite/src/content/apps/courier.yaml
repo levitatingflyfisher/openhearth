@@ -1,0 +1,11 @@
+name: "OpenHearth Courier"
+kind: "Encrypted sync"
+order: 19
+c1: "#245743"
+c2: "#183A2D"
+line: "End-to-end encrypted household sync with SPAKE2 pairing, Direct LAN Drop, and blind mailboxes."
+desc: "Pairs family devices with RFC 9382 SPAKE2 and transfers directly over home Wi-Fi with Direct LAN Drop or through blind store-and-forward mailboxes when phones sleep. Adds ente-style 4 MiB seekable streaming chunks, per-album capability keys, and durable browser OPFS storage."
+pwa: "https://github.com/levitatingflyfisher/openhearth/tree/master/packages/oh_courier"
+pwaLabel: "Inspect oh_courier →"
+platformTag: "Dart + WebCrypto"
+icon: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='118' fill='#245743' opacity='.16'/><rect x='118' y='162' width='276' height='196' rx='28' fill='#245743'/><path d='M138 184 L256 272 L374 184' fill='none' stroke='#FBF8F4' stroke-width='24' stroke-linecap='round' stroke-linejoin='round'/><circle cx='356' cy='324' r='48' fill='#183A2D' stroke='#FBF8F4' stroke-width='14'/><rect x='340' y='318' width='32' height='24' rx='6' fill='#FBF8F4'/><path d='M346 318 V308 A10 10 0 0 1 366 308 V318' fill='none' stroke='#FBF8F4' stroke-width='7' stroke-linecap='round'/></svg>"

@@ -1,0 +1,11 @@
+name: "OpenHearth Slow TV"
+kind: "Offline rail & nature"
+order: 21
+c1: "#3E6B52"
+c2: "#264735"
+line: "25 verified CC-BY and public-domain rail and nature journeys with a FAT32 USB flash-drive maker."
+desc: "Collects 25 verified Creative Commons and public-domain train rides, waterways, and nature journeys for calm family evenings. Ships with a one-command FAT32 USB flash-drive maker so any living-room TV plays offline without accounts or algorithms."
+pwa: "https://github.com/levitatingflyfisher/openhearth"
+pwaLabel: "OpenHearth repo →"
+platformTag: "Web + FAT32 USB"
+icon: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='118' fill='#3E6B52' opacity='.16'/><rect x='110' y='150' width='292' height='200' rx='28' fill='#264735'/><rect x='134' y='174' width='244' height='152' rx='16' fill='#3E6B52'/><path d='M134 294 L208 228 L266 278 L314 238 L378 294 L378 326 L134 326 Z' fill='#E0EFEA'/><circle cx='326' cy='212' r='18' fill='#F5E9C8'/><rect x='196' y='364' width='120' height='20' rx='10' fill='#264735'/></svg>"

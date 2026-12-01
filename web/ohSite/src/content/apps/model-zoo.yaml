@@ -1,0 +1,11 @@
+name: "OpenHearth Model Zoo (v0-models)"
+kind: "ONNX model catalog"
+order: 20
+c1: "#4E6382"
+c2: "#33435C"
+line: "100% Western and clean-room local ONNX catalog with signed SHA-256 verification."
+desc: "Publishes audited on-device ONNX models for speech, audio cleanup, OCR, and household AI under release v0-models. Every model carries verified SHA-256 checksums, explicit licenses, reproducible CPU benchmarks, and zero Chinese-origin defaults."
+pwa: "https://github.com/levitatingflyfisher/openhearth/releases/tag/v0-models"
+pwaLabel: "Open v0-models →"
+platformTag: "ONNX + SHA-256"
+icon: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='118' fill='#4E6382' opacity='.16'/><g stroke='#4E6382' stroke-width='20' stroke-linecap='round'><line x1='176' y1='176' x2='336' y2='176'/><line x1='176' y1='336' x2='336' y2='336'/><line x1='176' y1='176' x2='176' y2='336'/><line x1='336' y1='176' x2='336' y2='336'/><line x1='176' y1='176' x2='336' y2='336'/><line x1='336' y1='176' x2='176' y2='336'/></g><circle cx='176' cy='176' r='34' fill='#33435C'/><circle cx='336' cy='176' r='34' fill='#33435C'/><circle cx='176' cy='336' r='34' fill='#33435C'/><circle cx='336' cy='336' r='34' fill='#33435C'/><circle cx='256' cy='256' r='40' fill='#9E4D2C'/></svg>"

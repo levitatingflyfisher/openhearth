@@ -1,4 +1,4 @@
-// Visual coverage — responsive screenshot sweep for ohSite.
+// Visual coverage: responsive screenshot sweep for ohSite.
 //
 // First layer of VISUAL test coverage (visual-loop, Pillar A / Playwright).
 // ohSite is a static Astro marketing site with no logic tests; the thing most
@@ -13,7 +13,7 @@
 // Prereqs:
 //   - `playwright` + chromium available (e.g. via the shared visual-loop
 //     harness in ~/.cache/oh-visual-loop, or `npx playwright install chromium`).
-//   - ImageMagick (`magick`) on PATH for the montage (optional — the per-size
+//   - ImageMagick (`magick`) on PATH for the montage (optional; the per-size
 //     PNGs are still written if it is missing).
 //
 // Usage:
@@ -146,14 +146,14 @@ for (const route of ROUTES) {
     );
     console.log(`montage -> ${montage}   (Read this image)`);
   } catch {
-    console.log(`(montage skipped — is ImageMagick installed? read the per-size PNGs in ${dir}/)`);
+    console.log(`(montage skipped; is ImageMagick installed? read the per-size PNGs in ${dir}/)`);
   }
 }
 
 await browser.close();
 
 if (failures > 0) {
-  console.error(`\n${failures} route(s) did not return 200 — see errors above.`);
+  console.error(`\n${failures} route(s) did not return 200; see errors above.`);
   process.exit(1);
 }
-console.log(`\nDone. Output under ${OUT}/<route>/ — read each montage.png.`);
+console.log(`\nDone. Output under ${OUT}/<route>/; read each montage.png.`);

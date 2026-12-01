@@ -57,7 +57,7 @@ npm run landing
 src/
 ├── pages/        # Route files (index.astro, about/, privacy/, terms/)
 ├── components/   # Reusable Astro components
-├── content/      # Content collections — apps/ (YAML), privacy/ (Markdown)
+├── content/      # Content collections: apps/ (YAML), privacy/ (Markdown)
 └── styles/       # tokens.css (design tokens), global.css
 ```
 
@@ -71,5 +71,5 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
 

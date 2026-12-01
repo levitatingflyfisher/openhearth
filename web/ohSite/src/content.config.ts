@@ -21,7 +21,10 @@ const apps = defineCollection({
   loader: glob({ pattern: '*.yaml', base: './src/content/apps' }),
   schema: z
     .object({
-      name: z.string().min(1),
+      name: z
+        .string()
+        .min(1)
+        .refine((s) => !s.includes(':'), 'an app name has no colon'),
       // The small label above the name, for example "Baby tracker".
       kind: z.string().min(1),
       // Card order on the page, from 1.
@@ -35,12 +38,13 @@ const apps = defineCollection({
       line: z
         .string()
         .min(1)
-        .refine((s) => !s.includes('—'), 'a card line has no em dash'),
+        .refine((s) => !s.includes('\u2014'), 'a card line has no em dash'),
       // The longer description, shown under "More".
       desc: z.string().min(1),
       // The installable web build, and the label on its button.
       pwa: z.url(),
       pwaLabel: z.string().min(1).optional(),
+      platformTag: z.string().min(1).optional(),
       // The Android APK. The owner: "sideloading is FOSS freedom."
       apk: z.url().optional(),
       // A desktop app's builds by OS, and the page that lists them all.

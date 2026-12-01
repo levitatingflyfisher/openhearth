@@ -4,8 +4,8 @@
 
    The src urls are bare filenames on purpose: a url() in a stylesheet
    resolves against the stylesheet, not the page. Writing fonts/X.woff2
-   here asks for /fonts/fonts/X.woff2 — a 404 that fails silently, and
-   the whole site quietly falls back to system type. */
+   here asks for /fonts/fonts/X.woff2, a 404 that fails silently, and
+   the whole site falls back to system type. */
 
 @font-face {
   font-family: 'Fraunces';

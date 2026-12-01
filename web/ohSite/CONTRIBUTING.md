@@ -20,7 +20,7 @@ When filing a bug report, please include:
 
 ## Suggesting Features
 
-Open an issue with the `enhancement` label. Describe the problem you are trying to solve rather than jumping straight to a solution — this helps discussion stay focused.
+Open an issue with the `enhancement` label. Describe the problem you are trying to solve rather than jumping straight to a solution; this helps discussion stay focused.
 
 ---
 
@@ -55,7 +55,7 @@ npm run check:links
 npm run verify
 ```
 
-Keep components scoped: each `.astro` file carries its own `<style>` block. Use only the semantic CSS tokens defined in `src/styles/tokens.css` (`--bg`, `--text`, `--accent`, etc.) — never hard-code colour literals. Honour `@media (prefers-reduced-motion: reduce)` in any new transition or animation.
+Keep components scoped: each `.astro` file carries its own `<style>` block. Use only the semantic CSS tokens defined in `src/styles/tokens.css` (`--bg`, `--text`, `--accent`, etc.) and never hard-code colour literals. Honour `@media (prefers-reduced-motion: reduce)` in any new transition or animation.
 
 ---
 
@@ -85,8 +85,8 @@ PRs that fail `npm run build` or `npm run check:links` will not be merged.
 
 ohSite is a static Astro site. The content layer uses Astro content collections:
 
-- `src/content/apps/` — one YAML file per app (slug, name, status, tagline, description, meta, focus, and githubUrl — optional: leave it out until the repo is public at that address, and the card renders without a link)
-- `src/content/privacy/` — one Markdown file per app
+- `src/content/apps/` (one YAML file per app: slug, name, kind, order, colors, icon, line, desc, and links)
+- `src/content/privacy/` (one Markdown file per app)
 
 When adding a new app:
 1. Add a YAML file to `src/content/apps/<slug>.yaml`.

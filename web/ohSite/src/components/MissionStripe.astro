@@ -58,7 +58,7 @@
     isolation: isolate;
   }
 
-  /* Grain overlay — sits above the gradient, below the text */
+  /* Grain overlay: sits above the gradient, below the text */
   .m-grain {
     position: absolute;
     inset: 0;
@@ -209,11 +209,11 @@
 
   /* ── Dark-theme parity ───────────────────────────────────────── */
   /*
-   * In light mode: dark-on-dark by design — terracotta hearth gradient,
-   *   linen-50 headings, semi-transparent body text.
+   * In light mode: dark-on-dark by design (terracotta hearth gradient,
+   *   linen-50 headings, semi-transparent body text).
    * In dark mode: the gradient deepens slightly but stays dark; text keeps
    *   the same linen-50 / rgba(251,248,244) palette since it's always on
-   *   the dark gradient surface — no semantic token flips needed here.
+   *   the dark gradient surface, so no semantic token flips are needed here.
    *   We do nudge the gradient slightly to read against the dark chrome.
    */
   :global(body[data-theme='dark']) .mission {

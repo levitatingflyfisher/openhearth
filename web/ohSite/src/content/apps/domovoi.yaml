@@ -1,0 +1,11 @@
+name: "Domovoi"
+kind: "Local model vault"
+order: 18
+c1: "#9E4D2C"
+c2: "#6E2F22"
+line: "Shared local model vault and honest On-Device Only or opt-in Cloud Assist companion."
+desc: "Runs shared non-Chinese local models in an isolated Android process with 0 MB idle unload and signature-locked IPC so Ghost-tier apps keep zero network permission. Defaults to On-Device Only with opt-in Cloud Assist review and Home Stove LAN pairing. Ships as a 17.9 MB Android APK paired with stove-linux-x64."
+pwa: "https://github.com/levitatingflyfisher/openhearth/tree/master/apps/Domovoi"
+pwaLabel: "Source & Stove →"
+platformTag: "17.9 MB APK + stove-linux-x64"
+icon: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='118' fill='#9E4D2C' opacity='.16'/><path d='M256 116 L382 212 L382 376 Q382 396 362 396 L150 396 Q130 396 130 376 L130 212 Z' fill='#9E4D2C'/><path d='M196 396 L196 276 Q196 218 256 218 Q316 218 316 276 L316 396 Z' fill='#6E2F22'/><path d='M256 254 C282 288 286 322 256 350 C226 322 230 288 256 254 Z' fill='#F5E9C8'/></svg>"

@@ -45,10 +45,11 @@ test('no built file points at a3f.org', () => {
   assert.deepEqual(hits, []);
 });
 
-test('the About page says a3f is not a tax-exempt 501(c)(3)', () => {
+test('the About page renders the OpenHearth manifesto cleanly with no tax claims', () => {
   const about = readTextFiles(DIST).find(({ path }) => path.endsWith('/about/index.html'));
   assert.ok(about, 'dist/about/index.html is missing');
-  assert.match(toPlainText(about.text), /a3f is not a tax-exempt 501\(c\)\(3\) yet\./);
-  assert.match(toPlainText(about.text), /Gifts to a3f are not tax-deductible\./);
-  assert.doesNotMatch(toPlainText(about.text), /filing is planned/);
+  const plain = toPlainText(about.text);
+  assert.match(plain, /What OpenHearth stands for/);
+  assert.deepEqual(unnegatedTaxClaims(plain), []);
+  assert.doesNotMatch(plain, /filing is planned/);
 });

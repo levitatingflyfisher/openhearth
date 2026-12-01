@@ -3,8 +3,8 @@ app: Lullaby
 lastUpdated: "2026-04-09"
 ---
 
-Lullaby stores every entry you make — feedings, sleeps, diapers,
-milestones — on your device only. There is no account, no server
+Lullaby stores every entry you make (feedings, sleeps, diapers,
+milestones) on your device only. There is no account, no server
 call, and no analytics.
 
 ## What Lullaby collects

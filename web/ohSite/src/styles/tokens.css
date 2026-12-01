@@ -6,7 +6,7 @@
  * plus a light/dark semantic layer driven by [data-theme] on <body>.
  */
 :root {
-  /* Hearth — primary brand (terracotta) */
+  /* Hearth: primary brand (terracotta) */
   --oh-hearth-50:  #FDF5F3;
   --oh-hearth-100: #F8E8E3;
   --oh-hearth-200: #EDCDC5;
@@ -18,7 +18,7 @@
   --oh-hearth-800: #511F15;
   --oh-hearth-900: #370F09;
 
-  /* Linen — warm neutrals */
+  /* Linen: warm neutrals */
   --oh-linen-50:  #FBF8F4;
   --oh-linen-100: #F5EFE6;
   --oh-linen-200: #EAE1D4;
@@ -30,14 +30,14 @@
   --oh-linen-800: #35281C;
   --oh-linen-900: #2C1810;
 
-  /* Sage — nature, success, live status */
+  /* Sage: nature, success, live status */
   --oh-sage-100: #E0EFEA;
   --oh-sage-200: #BED8CE;
   --oh-sage-400: #7BAF96;
   --oh-sage-500: #5E9478;
   --oh-sage-600: #4A7B65;
 
-  /* Slate — informational secondary */
+  /* Slate: informational secondary */
   --oh-slate-100: #DDE5F1;
   --oh-slate-300: #97ACCA;
   --oh-slate-500: #5C7599;
@@ -57,7 +57,7 @@
   --oh-dark-border:     #6B4A34;
   --oh-dark-border-sub: #5A3A28;
 
-  /* Elevation — warm-tinted */
+  /* Elevation (warm-tinted) */
   --oh-shadow-xs: 0 1px 2px rgba(44, 24, 16, 0.06);
   --oh-shadow-sm: 0 1px 4px rgba(44, 24, 16, 0.09);
   --oh-shadow-md: 0 4px 14px rgba(44, 24, 16, 0.10);
@@ -82,7 +82,7 @@
   --font-ui:      'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono:    ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Semantic — light theme (default) */
+  /* Semantic: light theme (default) */
   --bg:           var(--oh-linen-50);
   --bg-card:      #FFFFFF;
   --bg-tinted:    var(--oh-linen-100);
