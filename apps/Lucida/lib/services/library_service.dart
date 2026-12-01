@@ -236,6 +236,7 @@ class LucidaLibraryService {
   final Map<String, PhotoAsset> _assets = {};
   final List<SmartAlbum> _customSmartAlbums = [];
   final List<MemoryReel> _customOpenReels = [];
+  final Set<String> _dismissedOpenReelIds = {};
   final Set<String> _indexedFolders = {};
   final Set<String> _importedPunctumDays = {};
   MemoryMuteConfig _memoryMutes = const MemoryMuteConfig();
@@ -264,6 +265,8 @@ class LucidaLibraryService {
       List.unmodifiable(_indexedFolders.toList()..sort());
 
   Set<String> get importedPunctumDays => Set.unmodifiable(_importedPunctumDays);
+  Set<String> get dismissedOpenReelIds =>
+      Set.unmodifiable(_dismissedOpenReelIds);
 
   /// Main Library assets (excludes deleted, archived, and locked items).
   List<PhotoAsset> get activeAssets {
@@ -336,7 +339,7 @@ class LucidaLibraryService {
       eligible,
       now: _clock.now().toUtc(),
       isLocked: false,
-    );
+    ).where((r) => !_dismissedOpenReelIds.contains(r.id)).toList();
     return List<MemoryReel>.unmodifiable([...sanitizedCustom, ...autoReels]);
   }
 
@@ -385,6 +388,7 @@ class LucidaLibraryService {
             .where((r) => !r.isLocked)
             .map((r) => r.toJson())
             .toList(),
+        'dismissedOpenReelIds': _dismissedOpenReelIds.toList()..sort(),
         'assets': _assets.values
             .where((a) => !a.isLocked)
             .map((a) => a.toJson())
@@ -395,6 +399,7 @@ class LucidaLibraryService {
     _assets.clear();
     _customSmartAlbums.clear();
     _customOpenReels.clear();
+    _dismissedOpenReelIds.clear();
     _indexedFolders.clear();
     _importedPunctumDays.clear();
     _memoryMutes = const MemoryMuteConfig();
@@ -434,6 +439,10 @@ class LucidaLibraryService {
         }
       }
     }
+
+    final dismissedReels =
+        (map['dismissedOpenReelIds'] as List?)?.cast<String>() ?? const [];
+    _dismissedOpenReelIds.addAll(dismissedReels);
 
     final list = (map['assets'] as List?) ?? const [];
     for (final rawAsset in list) {
@@ -1094,7 +1103,17 @@ class LucidaLibraryService {
   }
 
   Future<void> deleteOpenReel(String reelId) async {
+    final before = _customOpenReels.length;
     _customOpenReels.removeWhere((r) => r.id == reelId);
+    if (_customOpenReels.length == before) {
+      _dismissedOpenReelIds.add(reelId);
+    }
+    await _persist();
+  }
+
+  Future<void> restoreDismissedOpenReels() async {
+    if (_dismissedOpenReelIds.isEmpty) return;
+    _dismissedOpenReelIds.clear();
     await _persist();
   }
 

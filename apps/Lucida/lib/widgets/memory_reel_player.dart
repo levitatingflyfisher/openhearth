@@ -5,6 +5,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 
 import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
+import 'local_video_player.dart';
 import 'photo_thumbnail_card.dart';
 
 /// Animated short memory reel player with Ken Burns pan/zoom motion, story
@@ -39,13 +40,25 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
   late final AnimationController _controller;
   int _index = 0;
   bool _playing = true;
+  bool _muted = false;
+
+  Duration _durationForIndex(int idx) {
+    if (widget.assets.isEmpty) return widget.slideDuration;
+    final asset = widget.assets[idx.clamp(0, widget.assets.length - 1)];
+    if (!asset.isVideo) return widget.slideDuration;
+    final rawMs = asset.durationMs;
+    if (rawMs != null && rawMs > 0) {
+      return Duration(milliseconds: rawMs.clamp(4000, 15000));
+    }
+    return const Duration(seconds: 8);
+  }
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: widget.slideDuration,
+      duration: _durationForIndex(0),
     )..addStatusListener((status) {
         if (status == AnimationStatus.completed && mounted) {
           _advanceSlide();
@@ -64,17 +77,21 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
 
   void _advanceSlide() {
     if (widget.assets.isEmpty) return;
+    final next = (_index + 1) % widget.assets.length;
     setState(() {
-      _index = (_index + 1) % widget.assets.length;
+      _index = next;
     });
+    _controller.duration = _durationForIndex(next);
     _controller.forward(from: 0.0);
   }
 
   void _prevSlide() {
     if (widget.assets.isEmpty) return;
+    final prev = (_index - 1 + widget.assets.length) % widget.assets.length;
     setState(() {
-      _index = (_index - 1 + widget.assets.length) % widget.assets.length;
+      _index = prev;
     });
+    _controller.duration = _durationForIndex(prev);
     if (_playing) {
       _controller.forward(from: 0.0);
     } else {
@@ -84,9 +101,11 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
 
   void _nextSlide() {
     if (widget.assets.isEmpty) return;
+    final next = (_index + 1) % widget.assets.length;
     setState(() {
-      _index = (_index + 1) % widget.assets.length;
+      _index = next;
     });
+    _controller.duration = _durationForIndex(next);
     if (_playing) {
       _controller.forward(from: 0.0);
     } else {
@@ -106,6 +125,12 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
     });
   }
 
+  void _toggleMuted() {
+    setState(() {
+      _muted = !_muted;
+    });
+  }
+
   void _scrubTo(double totalFraction) {
     if (widget.assets.isEmpty) return;
     final total = widget.assets.length;
@@ -114,6 +139,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
     final withinSlide = (scaled - nextIdx).clamp(0.0, 1.0);
     setState(() {
       _index = nextIdx;
+      _controller.duration = _durationForIndex(nextIdx);
       _controller.value = withinSlide;
       if (_playing) {
         _controller.forward();
@@ -158,37 +184,52 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Smooth Ken Burns animated photo stage
-            AnimatedBuilder(
-              animation: _controller,
-              builder: (context, child) {
-                final t = Curves.easeInOut.transform(_controller.value);
-                final scale = 1.0 + (0.12 * t);
-                final dx = panDirection * 14.0 * (t - 0.5);
-                final dy = -8.0 * (t - 0.5);
-                return ClipRect(
-                  child: Transform.translate(
-                    offset: Offset(dx, dy),
-                    child: Transform.scale(
-                      scale: scale,
-                      child: child,
+            // Live hardware-decoded video stage for videos; Ken Burns pan/zoom for still photos.
+            if (current.isVideo)
+              SizedBox.expand(
+                key: ValueKey('reel_video_stage_${current.id}'),
+                child: LocalVideoPlayerWidget(
+                  key: ValueKey('reel_video_player_${current.id}'),
+                  asset: current,
+                  decryptedBytes: bytes,
+                  autoPlay: _playing,
+                  startMuted: _muted,
+                  externalPlaying: _playing,
+                  externalMuted: _muted,
+                  showControls: false,
+                ),
+              )
+            else
+              AnimatedBuilder(
+                animation: _controller,
+                builder: (context, child) {
+                  final t = Curves.easeInOut.transform(_controller.value);
+                  final scale = 1.0 + (0.12 * t);
+                  final dx = panDirection * 14.0 * (t - 0.5);
+                  final dy = -8.0 * (t - 0.5);
+                  return ClipRect(
+                    child: Transform.translate(
+                      offset: Offset(dx, dy),
+                      child: Transform.scale(
+                        scale: scale,
+                        child: child,
+                      ),
                     ),
-                  ),
-                );
-              },
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 350),
-                child: SizedBox.expand(
-                  key: ValueKey(current.id),
-                  child: PhotoCanvasView(
-                    asset: current,
-                    imageBytes: bytes,
-                    fit: BoxFit.cover,
-                    compact: false,
+                  );
+                },
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 350),
+                  child: SizedBox.expand(
+                    key: ValueKey(current.id),
+                    child: PhotoCanvasView(
+                      asset: current,
+                      imageBytes: bytes,
+                      fit: BoxFit.cover,
+                      compact: false,
+                    ),
                   ),
                 ),
               ),
-            ),
 
             // Subtle top & bottom contrast scrims for crisp legibility
             IgnorePointer(
@@ -289,6 +330,22 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
                           color: Colors.white70,
                         ),
                       ),
+                      if (current.isVideo) ...[
+                        const SizedBox(width: OhSpacing.xs),
+                        IconButton(
+                          key: const Key('reel_mute_button'),
+                          tooltip: _muted ? 'Unmute video' : 'Mute video',
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          onPressed: _toggleMuted,
+                          icon: Icon(
+                            _muted ? Icons.volume_off : Icons.volume_up,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: OhSpacing.xs),
                       IconButton(
                         key: const Key('reel_close_button'),

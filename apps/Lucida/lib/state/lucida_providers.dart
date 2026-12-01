@@ -145,6 +145,8 @@ class LucidaState {
     this.lockedDecryptedBytes = const {},
     this.lockedReels = const [],
     this.openReels = const [],
+    this.dismissedOpenReelIds = const {},
+    this.dismissedLockedReelIds = const {},
     this.smartAlbums = const [],
     this.burstStacks = const [],
     this.throwbacks = const [],
@@ -191,6 +193,8 @@ class LucidaState {
   final Map<String, Uint8List> lockedDecryptedBytes;
   final List<MemoryReel> lockedReels;
   final List<MemoryReel> openReels;
+  final Set<String> dismissedOpenReelIds;
+  final Set<String> dismissedLockedReelIds;
   final List<SmartAlbum> smartAlbums;
   final List<BurstStack> burstStacks;
   final List<ThrowbackMemory> throwbacks;
@@ -310,6 +314,8 @@ class LucidaState {
     Map<String, Uint8List>? lockedDecryptedBytes,
     List<MemoryReel>? lockedReels,
     List<MemoryReel>? openReels,
+    Set<String>? dismissedOpenReelIds,
+    Set<String>? dismissedLockedReelIds,
     List<SmartAlbum>? smartAlbums,
     List<BurstStack>? burstStacks,
     List<ThrowbackMemory>? throwbacks,
@@ -351,6 +357,9 @@ class LucidaState {
       lockedDecryptedBytes: lockedDecryptedBytes ?? this.lockedDecryptedBytes,
       lockedReels: lockedReels ?? this.lockedReels,
       openReels: openReels ?? this.openReels,
+      dismissedOpenReelIds: dismissedOpenReelIds ?? this.dismissedOpenReelIds,
+      dismissedLockedReelIds:
+          dismissedLockedReelIds ?? this.dismissedLockedReelIds,
       smartAlbums: smartAlbums ?? this.smartAlbums,
       burstStacks: burstStacks ?? this.burstStacks,
       throwbacks: throwbacks ?? this.throwbacks,
@@ -832,6 +841,13 @@ class LucidaNotifier extends Notifier<LucidaState> {
     _sync(clearError: true);
   }
 
+  Future<void> restoreDismissedLockedReels() async {
+    await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .restoreDismissedLockedReels();
+    _sync(clearError: true);
+  }
+
   Future<MemoryReel> addOpenReel({
     required String title,
     required List<String> assetIds,
@@ -845,6 +861,11 @@ class LucidaNotifier extends Notifier<LucidaState> {
 
   Future<void> deleteOpenReel(String reelId) async {
     await ref.read(lucidaLibraryServiceProvider).deleteOpenReel(reelId);
+    _sync(clearError: true);
+  }
+
+  Future<void> restoreDismissedOpenReels() async {
+    await ref.read(lucidaLibraryServiceProvider).restoreDismissedOpenReels();
     _sync(clearError: true);
   }
 
@@ -1000,7 +1021,9 @@ class LucidaNotifier extends Notifier<LucidaState> {
       active,
       now,
       muteConfig: svc.memoryMutes,
-    );
+    )
+        .where((m) => !svc.dismissedOpenReelIds.contains('throwback_${m.id}'))
+        .toList();
     final people = MemorySearchService.buildPeopleClusters(active);
     final places = MemorySearchService.buildPlaceClusters(active);
     final dupes = svc.findDuplicates();
@@ -1024,6 +1047,8 @@ class LucidaNotifier extends Notifier<LucidaState> {
       lockedDecryptedBytes: lockedSvc.decryptedBytesSnapshot,
       lockedReels: lockedSvc.lockedReels,
       openReels: svc.openReels,
+      dismissedOpenReelIds: svc.dismissedOpenReelIds,
+      dismissedLockedReelIds: lockedSvc.dismissedLockedReelIds,
       smartAlbums: svc.smartAlbums,
       burstStacks: stacks,
       throwbacks: throwbacks,

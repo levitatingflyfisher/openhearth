@@ -6,11 +6,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucida/app.dart';
+import 'package:lucida/models/memory_reel.dart';
+import 'package:lucida/models/photo_asset.dart';
 import 'package:lucida/screens/locked_folder_screen.dart';
+import 'package:lucida/screens/memories_screen.dart';
 import 'package:lucida/services/library_service.dart';
 import 'package:lucida/services/library_storage.dart';
 import 'package:lucida/services/locked_folder_service.dart';
 import 'package:lucida/state/lucida_providers.dart';
+import 'package:lucida/widgets/local_video_player.dart';
+import 'package:lucida/widgets/memory_reel_player.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
@@ -356,6 +361,153 @@ void main() {
         utf8.decode(rawLockedIndex!, allowMalformed: true),
         isNot(contains('Secret Weekend')),
       );
+    },
+  );
+
+  testWidgets(
+    'Every auto-generated memory (throwbacks, open reels, locked reels) can be deleted, persists across reload, and can be restored',
+    (tester) async {
+      final setup = await buildVaultWithLockedPhotos();
+
+      await tester.pumpWidget(
+        wrapScope(storage: setup.storage, child: const MemoriesScreen()),
+      );
+      await tester.pumpAndSettle();
+
+      // Auto-generated throwback + auto-generated reels all show delete icons!
+      expect(find.byIcon(Icons.delete_outline), findsWidgets);
+
+      // Delete every memory card (ListView is lazy, so loop until empty).
+      var deletedCount = 0;
+      while (find.byIcon(Icons.delete_outline).evaluate().isNotEmpty &&
+          deletedCount < 20) {
+        await tester.tap(find.byIcon(Icons.delete_outline).first);
+        await tester.pumpAndSettle();
+        deletedCount++;
+      }
+      expect(deletedCount, greaterThanOrEqualTo(3));
+      expect(find.text('No memories yet'), findsOneWidget);
+      expect(
+        find.byKey(const Key('restore_dismissed_open_reels_button')),
+        findsOneWidget,
+      );
+
+      // Verify dismissal persisted across a fresh LucidaLibraryService reload.
+      final reloadedLib = LucidaLibraryService(
+        storage: setup.storage,
+        libraryClock: fixedClock,
+      );
+      await reloadedLib.load();
+      expect(reloadedLib.openReels, isEmpty);
+      expect(reloadedLib.dismissedOpenReelIds.length, deletedCount);
+
+      // Restore dismissed memories brings them back cleanly.
+      await tester.tap(
+        find.byKey(const Key('restore_dismissed_open_reels_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.delete_outline), findsWidgets);
+      expect(find.text('No memories yet'), findsNothing);
+
+      // Verify auto-generated locked reels can also be deleted and persist!
+      final lockedSvc = LockedFolderService(
+        storage: setup.storage,
+        lockedClock: fixedClock,
+      );
+      expect(await lockedSvc.unlock('4321'), isTrue);
+      expect(lockedSvc.lockedReels, isNotEmpty);
+      final autoLockedId = lockedSvc.lockedReels.first.id;
+      await lockedSvc.deleteLockedReel(autoLockedId);
+      expect(
+        lockedSvc.lockedReels.any((r) => r.id == autoLockedId),
+        isFalse,
+      );
+      lockedSvc.lock();
+
+      final reloadedLocked = LockedFolderService(
+        storage: setup.storage,
+        lockedClock: fixedClock,
+      );
+      expect(await reloadedLocked.unlock('4321'), isTrue);
+      expect(
+        reloadedLocked.lockedReels.any((r) => r.id == autoLockedId),
+        isFalse,
+      );
+      await reloadedLocked.restoreDismissedLockedReels();
+      expect(
+        reloadedLocked.lockedReels.any((r) => r.id == autoLockedId),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'MemoryReelPlayerScreen plays video slides via LocalVideoPlayerWidget with mute toggle and switches cleanly to still photos',
+    (tester) async {
+      final videoAsset = PhotoAsset(
+        id: 'vid_1',
+        sourcePath: '/storage/emulated/0/DCIM/clip.mp4',
+        folderName: 'DCIM',
+        fileName: 'clip.mp4',
+        byteSize: 4096,
+        sha256Hex: 'abc123',
+        capturedAt: DateTime.utc(2026, 6, 14, 12, 0),
+        importedAt: DateTime.utc(2026, 6, 14, 12, 0),
+        dayKey: '2026-06-14',
+        title: 'Backyard Swing Clip',
+        mediaType: MediaType.video,
+        durationMs: 7000,
+      );
+      final photoAsset = PhotoAsset(
+        id: 'img_1',
+        sourcePath: '/storage/emulated/0/DCIM/still.jpg',
+        folderName: 'DCIM',
+        fileName: 'still.jpg',
+        byteSize: 2048,
+        sha256Hex: 'def456',
+        capturedAt: DateTime.utc(2026, 6, 14, 12, 5),
+        importedAt: DateTime.utc(2026, 6, 14, 12, 5),
+        dayKey: '2026-06-14',
+        title: 'Porch Sunset',
+        mediaType: MediaType.photo,
+      );
+      final reel = MemoryReel(
+        id: 'mixed_reel_1',
+        title: 'Mixed Reel',
+        subtitle: '2 items',
+        assetIds: const ['vid_1', 'img_1'],
+        createdAt: DateTime.utc(2026, 6, 15, 10, 0),
+        isLocked: false,
+        isAutoGenerated: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: OhTheme.light(),
+          home: MemoryReelPlayerScreen(
+            reel: reel,
+            assets: [videoAsset, photoAsset],
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // First slide is video -> renders LocalVideoPlayerWidget + mute toggle!
+      expect(find.byType(LocalVideoPlayerWidget), findsOneWidget);
+      expect(find.byKey(const Key('reel_mute_button')), findsOneWidget);
+      expect(find.byIcon(Icons.volume_up), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reel_mute_button')));
+      await tester.pump();
+      expect(find.byIcon(Icons.volume_off), findsOneWidget);
+
+      // Advance to second slide (still photo) -> LocalVideoPlayerWidget unmounts!
+      await tester.tap(find.byKey(const Key('reel_next_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(LocalVideoPlayerWidget), findsNothing);
+      expect(find.byKey(const Key('reel_mute_button')), findsNothing);
     },
   );
 }

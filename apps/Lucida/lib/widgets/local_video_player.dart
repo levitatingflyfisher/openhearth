@@ -25,6 +25,8 @@ class LocalVideoPlayerWidget extends StatefulWidget {
     this.autoPlay = true,
     this.startMuted = true,
     this.showControls = true,
+    this.externalPlaying,
+    this.externalMuted,
     this.onTapSurface,
   });
 
@@ -33,6 +35,8 @@ class LocalVideoPlayerWidget extends StatefulWidget {
   final bool autoPlay;
   final bool startMuted;
   final bool showControls;
+  final bool? externalPlaying;
+  final bool? externalMuted;
   final VoidCallback? onTapSurface;
 
   @override
@@ -71,8 +75,8 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
   @override
   void initState() {
     super.initState();
-    _isPlaying = widget.autoPlay;
-    _isMuted = widget.startMuted;
+    _isPlaying = widget.externalPlaying ?? widget.autoPlay;
+    _isMuted = widget.externalMuted ?? widget.startMuted;
     _durationMs = widget.asset.durationMs ?? 0;
     if (_hasNativePlayableSource) {
       unawaited(_initNativeTexture());
@@ -86,8 +90,8 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
         oldWidget.asset.sourcePath != widget.asset.sourcePath ||
         oldWidget.decryptedBytes != widget.decryptedBytes) {
       unawaited(_disposeNativeTexture());
-      _isPlaying = widget.autoPlay;
-      _isMuted = widget.startMuted;
+      _isPlaying = widget.externalPlaying ?? widget.autoPlay;
+      _isMuted = widget.externalMuted ?? widget.startMuted;
       _positionMs = 0;
       _durationMs = widget.asset.durationMs ?? 0;
       _videoWidth = 0;
@@ -95,6 +99,14 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
       if (_hasNativePlayableSource) {
         unawaited(_initNativeTexture());
       }
+      return;
+    }
+    if (widget.externalPlaying != null &&
+        widget.externalPlaying != _isPlaying) {
+      unawaited(_setPlaying(widget.externalPlaying!));
+    }
+    if (widget.externalMuted != null && widget.externalMuted != _isMuted) {
+      unawaited(_setMuted(widget.externalMuted!));
     }
   }
 
@@ -113,8 +125,8 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
           'sourcePath':
               widget.decryptedBytes == null ? widget.asset.sourcePath : null,
           'videoBytes': widget.decryptedBytes,
-          'autoPlay': widget.autoPlay,
-          'muted': widget.startMuted,
+          'autoPlay': widget.externalPlaying ?? widget.autoPlay,
+          'muted': widget.externalMuted ?? widget.startMuted,
           'looping': true,
         },
       );
@@ -134,6 +146,12 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
           _videoHeight = h;
         }
       });
+      if (widget.externalPlaying != null) {
+        unawaited(_setPlaying(widget.externalPlaying!));
+      }
+      if (widget.externalMuted != null) {
+        unawaited(_setMuted(widget.externalMuted!));
+      }
       _pollTimer?.cancel();
       _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
         _syncFromNative();
@@ -197,9 +215,12 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
     }
   }
 
-  Future<void> _toggleMute() async {
-    final next = !_isMuted;
-    setState(() => _isMuted = next);
+  Future<void> _setMuted(bool next) async {
+    if (mounted) {
+      setState(() => _isMuted = next);
+    } else {
+      _isMuted = next;
+    }
     final id = _textureId;
     if (id == null) return;
     try {
@@ -212,9 +233,14 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
     }
   }
 
-  Future<void> _togglePlayPause() async {
-    final next = !_isPlaying;
-    setState(() => _isPlaying = next);
+  Future<void> _toggleMute() => _setMuted(!_isMuted);
+
+  Future<void> _setPlaying(bool next) async {
+    if (mounted) {
+      setState(() => _isPlaying = next);
+    } else {
+      _isPlaying = next;
+    }
     final id = _textureId;
     if (id == null) return;
     try {
@@ -226,6 +252,8 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
       // Keep UI state in sync in test/non-Android hosts.
     }
   }
+
+  Future<void> _togglePlayPause() => _setPlaying(!_isPlaying);
 
   Future<void> _seekTo(double fraction) async {
     final total = _durationMs > 0 ? _durationMs : 10000;

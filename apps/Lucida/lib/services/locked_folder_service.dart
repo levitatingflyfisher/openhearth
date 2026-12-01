@@ -190,6 +190,7 @@ class LockedFolderService {
   final Map<String, LockedFolderEntry> _entries = <String, LockedFolderEntry>{};
   final Map<String, Uint8List> _decryptedBytesCache = <String, Uint8List>{};
   final List<MemoryReel> _customLockedReels = <MemoryReel>[];
+  final Set<String> _dismissedLockedReelIds = <String>{};
 
   bool get isConfigured => _isConfigured;
   bool get isUnlocked => _blobKey != null && _indexKey != null;
@@ -229,6 +230,13 @@ class LockedFolderService {
     return List<MemoryReel>.unmodifiable(_customLockedReels);
   }
 
+  /// Auto-generated locked memory IDs explicitly dismissed by the user.
+  /// Always empty when locked.
+  Set<String> get dismissedLockedReelIds {
+    if (!isUnlocked) return const {};
+    return Set<String>.unmodifiable(_dismissedLockedReelIds);
+  }
+
   /// All playable Locked Memories (custom locked reels + auto-generated reels
   /// from locked photos). Strictly empty when locked; never leaks to open UI.
   List<MemoryReel> get lockedReels {
@@ -248,7 +256,7 @@ class LockedFolderService {
       [for (final e in lockedEntries) e.asset],
       now: _clock.now().toUtc(),
       isLocked: true,
-    );
+    ).where((r) => !_dismissedLockedReelIds.contains(r.id)).toList();
     return List<MemoryReel>.unmodifiable([...sanitizedCustom, ...autoReels]);
   }
 
@@ -321,6 +329,7 @@ class LockedFolderService {
       _indexKey = indexKey;
       _entries.clear();
       _customLockedReels.clear();
+      _dismissedLockedReelIds.clear();
       _isConfigured = true;
       _lockedItemCount = 0;
 
@@ -385,6 +394,7 @@ class LockedFolderService {
 
       final loaded = <String, LockedFolderEntry>{};
       final loadedReels = <MemoryReel>[];
+      final loadedDismissedReels = <String>{};
       final rawIndex = await _storage.readLockedBlob(indexBlobKey);
       if (rawIndex != null) {
         final plain = await _decryptBlob(
@@ -418,6 +428,9 @@ class LockedFolderService {
             );
           }
         }
+        final rawDismissedReels =
+            (idxMap['dismissedReelIds'] as List?)?.cast<String>() ?? const [];
+        loadedDismissedReels.addAll(rawDismissedReels);
       }
 
       _zeroize(_blobKey);
@@ -431,6 +444,9 @@ class LockedFolderService {
       _customLockedReels
         ..clear()
         ..addAll(loadedReels);
+      _dismissedLockedReelIds
+        ..clear()
+        ..addAll(loadedDismissedReels);
       _isConfigured = true;
       _lockedItemCount = _entries.length;
       await _preloadDecryptedBytes();
@@ -451,6 +467,7 @@ class LockedFolderService {
     _lockedItemCount = _entries.isNotEmpty ? _entries.length : _lockedItemCount;
     _entries.clear();
     _customLockedReels.clear();
+    _dismissedLockedReelIds.clear();
   }
 
   void _clearDecryptedBytesCache() {
@@ -757,10 +774,23 @@ class LockedFolderService {
     return reel;
   }
 
-  /// Deletes a custom Locked Memory Reel while unlocked.
+  /// Deletes a custom Locked Memory Reel or dismisses an auto-generated locked
+  /// reel while unlocked.
   Future<void> deleteLockedReel(String reelId) async {
     _requireUnlocked();
+    final before = _customLockedReels.length;
     _customLockedReels.removeWhere((r) => r.id == reelId);
+    if (_customLockedReels.length == before) {
+      _dismissedLockedReelIds.add(reelId);
+    }
+    await _persistEncryptedIndex();
+  }
+
+  /// Restores any previously dismissed auto-generated locked memory reels.
+  Future<void> restoreDismissedLockedReels() async {
+    _requireUnlocked();
+    if (_dismissedLockedReelIds.isEmpty) return;
+    _dismissedLockedReelIds.clear();
     await _persistEncryptedIndex();
   }
 
@@ -913,6 +943,7 @@ class LockedFolderService {
       'version': 2,
       'entries': [for (final e in _entries.values) e.toJson()],
       'reels': [for (final r in _customLockedReels) r.toJson()],
+      'dismissedReelIds': _dismissedLockedReelIds.toList()..sort(),
     };
     final bytes = Uint8List.fromList(utf8.encode(jsonEncode(map)));
     final sealed = await _encryptBlob(

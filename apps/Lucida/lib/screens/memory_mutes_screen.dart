@@ -314,6 +314,31 @@ class _MemoryMutesScreenState extends ConsumerState<MemoryMutesScreen> {
                     ),
                   ),
                 ),
+            if (state.dismissedOpenReelIds.isNotEmpty) ...[
+              const SizedBox(height: OhSpacing.md),
+              Text(
+                'Dismissed Memories (${state.dismissedOpenReelIds.length})',
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              Card(
+                child: Padding(
+                  padding: OhSpacing.insetSm,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      key: const Key('mutes_restore_dismissed_reels_button'),
+                      onPressed: notifier.restoreDismissedOpenReels,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      icon: const Icon(Icons.restore),
+                      label: const Text('Restore dismissed memories'),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
