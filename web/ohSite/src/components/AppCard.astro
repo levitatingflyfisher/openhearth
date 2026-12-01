@@ -2,8 +2,9 @@
 // One app on the landing page: the icon, the name, one plain line, the
 // buttons, and the longer description under "More".
 //
-// Button colour says the platform: copper is the web app, pine is the
-// Android APK, slate is the desktop download. All three carry equal weight.
+// Button hierarchy is consistent across every card:
+//   Button 1 (Primary accent): native download (Android APK or desktop build).
+//   Button 2 (Secondary outline): Open web app (or muted platform tag when web/APK is absent).
 import type { CollectionEntry } from 'astro:content';
 
 interface Props {
@@ -24,8 +25,7 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
   </div>
   <p class="line">{a.line}</p>
   <div class="actions">
-    <a class="btn btn-web" href={a.pwa}>{a.pwaLabel ?? 'Open web app →'}</a>
-    {a.apk && <a class="btn btn-apk" href={a.apk}>Android app ↓</a>}
+    {a.apk && <a class="btn btn-apk" href={a.apk}>Android APK ↓</a>}
     {a.desktopBuilds && (
       <span class="desktop" data-desktop>
         <a
@@ -35,14 +35,19 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
           data-mac={a.desktopBuilds.mac}
           data-linux={a.desktopBuilds.linux}
         >Download for Linux ↓</a>
-        <a class="btn btn-ghost" href={a.desktopAll}>All platforms</a>
       </span>
     )}
-    {a.desktopBuilds && <span class="btn btn-na" data-desktop-only hidden>Desktop app</span>}
+    {a.pwa && <a class="btn btn-web" href={a.pwa}>{a.pwaLabel ?? 'Open web app →'}</a>}
+    {!a.apk && !a.desktopBuilds && a.pwa && <span class="btn btn-na">Web only</span>}
+    {a.apk && !a.pwa && <span class="btn btn-na">Android only</span>}
+    {a.desktopBuilds && <span class="btn btn-na" data-desktop-only hidden>Desktop only</span>}
   </div>
   <details class="more">
     <summary>More about {a.name}</summary>
     <p>{a.desc}</p>
+    {a.desktopAll && (
+      <p class="more-meta"><a href={a.desktopAll}>All desktop platforms →</a></p>
+    )}
   </details>
 </article>
 
@@ -92,7 +97,7 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
     font-size: 1.05rem;
     line-height: 1.5;
     margin: 14px 0 18px;
-    flex: 1;
+    min-height: 3.15rem;
   }
   .actions {
     display: flex;
@@ -126,25 +131,26 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
     outline-offset: 2px;
   }
   .btn-web {
+    background: transparent;
+    color: var(--text);
+    border-color: var(--border-str);
+  }
+  .btn-web:hover {
+    background: var(--border);
+  }
+  .btn-apk {
     background: var(--oh-hearth-500);
     color: #fff;
   }
-  .btn-web:hover {
+  .btn-apk:hover {
     background: var(--oh-hearth-700);
   }
-  .btn-apk {
-    background: #356b4e;
-    color: #fff;
-  }
-  .btn-apk:hover {
-    background: #284f3a;
-  }
   .btn-desktop {
-    background: #3c615c;
+    background: var(--oh-hearth-500);
     color: #fff;
   }
   .btn-desktop:hover {
-    background: #2c4945;
+    background: var(--oh-hearth-700);
   }
   .btn-ghost {
     background: transparent;
@@ -169,6 +175,7 @@ const icon = `data:image/svg+xml,${encodeURIComponent(a.icon)}`;
     font-weight: 600;
     color: var(--text-sec);
     padding: 6px 0;
+    list-style-position: inside;
   }
   .more p {
     font-size: 0.95rem;

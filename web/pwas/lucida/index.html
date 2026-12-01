@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Lucida">
+  <meta name="theme-color" content="#f6f2ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141715" media="(prefers-color-scheme: dark)">
+  <title>Lucida: Private Offline Photo Vault &middot; OpenHearth</title>
+  <meta name="description" content="Private family photo vault right in your browser. Zero cloud uploads, offline IndexedDB storage, albums, search, memories, and AES-GCM Locked Folder.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <img src="icon.svg" alt="Lucida icon" width="34" height="34">
+      <div class="brand-text">
+        <h1>Lucida</h1>
+        <p>Photo Vault</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="pill-offline" id="offline-pill">Local only</span>
+      <a class="back-link" href="../../">OpenHearth</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- LIBRARY TAB -->
+    <section id="tab-library" class="tab-panel active" aria-label="Photo Library">
+      <div class="search-row">
+        <label class="sr-only" for="search-input">Search photos</label>
+        <input id="search-input" class="input" type="search" placeholder="Search albums, people, tags, 2026-05...">
+      </div>
+
+      <div class="action-strip">
+        <span class="count-label" id="library-count">0 photos stored locally</span>
+        <label class="btn btn-primary" for="photo-input">+ Add Photos</label>
+        <input id="photo-input" type="file" multiple accept="image/*" hidden>
+      </div>
+
+      <div class="chip-row" id="filter-chips" role="group" aria-label="Filter photos"></div>
+
+      <div id="library-empty" class="card empty-card">
+        <h2>Your family photo vault</h2>
+        <p class="muted">Import photos from your Camera Roll to browse, tag people and albums, and search offline. Every photo stays inside this device's local IndexedDB vault with zero cloud upload.</p>
+        <label class="btn btn-primary" for="photo-input">Import from Camera Roll</label>
+      </div>
+
+      <div id="photo-grid" class="photo-grid" aria-live="polite"></div>
+    </section>
+
+    <!-- MEMORIES TAB -->
+    <section id="tab-memories" class="tab-panel" aria-label="Memories and Muted Filters">
+      <div class="card">
+        <h2>Local Memories</h2>
+        <p class="muted">Highlights drawn only from your local library. Anything tagged or dated in your muted list below is hidden automatically.</p>
+        <div id="memories-list"></div>
+      </div>
+
+      <div class="card">
+        <h3>Mute Tags or People</h3>
+        <p class="muted">Photos with any muted tag or person will never appear in Memories.</p>
+        <div class="inline-add">
+          <label class="sr-only" for="mute-tag-input">Tag or person to mute</label>
+          <input id="mute-tag-input" class="input" type="text" placeholder="e.g. hospital, receipt, receipts">
+          <button type="button" class="btn btn-pine" id="add-mute-tag-btn">Mute</button>
+        </div>
+        <div id="muted-tags-list" class="tag-list"></div>
+      </div>
+
+      <div class="card">
+        <h3>Mute Specific Dates</h3>
+        <p class="muted">Keep hard dates out of throwbacks and highlights.</p>
+        <div class="inline-add">
+          <label class="sr-only" for="mute-date-input">Date to mute</label>
+          <input id="mute-date-input" class="input" type="date">
+          <button type="button" class="btn btn-pine" id="add-mute-date-btn">Mute Date</button>
+        </div>
+        <div id="muted-dates-list" class="tag-list"></div>
+      </div>
+    </section>
+
+    <!-- LOCKED FOLDER TAB -->
+    <section id="tab-locked" class="tab-panel" aria-label="Encrypted Locked Folder">
+      <div id="locked-setup" class="card" hidden>
+        <h2>Set Up Encrypted Locked Folder</h2>
+        <p class="muted">Create a passphrase to protect sensitive photos with real WebCrypto PBKDF2 + AES-GCM-256 encryption. Your passphrase is never stored on disk.</p>
+        <form id="locked-setup-form">
+          <div class="field">
+            <label for="setup-pass">Passphrase (min 4 characters)</label>
+            <input id="setup-pass" class="input" type="password" autocomplete="new-password" required minlength="4">
+          </div>
+          <div class="field">
+            <label for="setup-pass-confirm">Confirm Passphrase</label>
+            <input id="setup-pass-confirm" class="input" type="password" autocomplete="new-password" required minlength="4">
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">Create Encrypted Folder</button>
+        </form>
+      </div>
+
+      <div id="locked-unlock" class="card" hidden>
+        <h2>Locked Folder</h2>
+        <p class="muted" id="locked-summary">Encrypted photos are stored as AES-GCM ciphertext inside IndexedDB.</p>
+        <form id="locked-unlock-form">
+          <div class="field">
+            <label for="unlock-pass">Enter Passphrase</label>
+            <input id="unlock-pass" class="input" type="password" autocomplete="current-password" required>
+          </div>
+          <button type="submit" class="btn btn-pine btn-block">Unlock Folder</button>
+        </form>
+      </div>
+
+      <div id="locked-open" hidden>
+        <div class="action-strip">
+          <span class="count-label" id="locked-count">0 locked photos</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <label class="btn btn-primary btn-sm" for="locked-photo-input">+ Add Locked</label>
+            <input id="locked-photo-input" type="file" multiple accept="image/*" hidden>
+            <button type="button" class="btn btn-sm" id="lock-now-btn">Lock Now</button>
+          </div>
+        </div>
+        <div id="locked-empty" class="card empty-card">
+          <h3>Locked Folder is unlocked</h3>
+          <p class="muted">Import private photos directly here or move photos from your Library. Every thumbnail and original is encrypted with AES-GCM-256 before saving.</p>
+        </div>
+        <div id="locked-grid" class="photo-grid"></div>
+      </div>
+    </section>
+
+    <!-- BACKUP & STORAGE TAB -->
+    <section id="tab-backup" class="tab-panel" aria-label="Storage and Backup">
+      <div class="card">
+        <h2>Local Storage &amp; Persistence</h2>
+        <p class="muted">Your photos stay in this browser's IndexedDB vault. On iPhone Safari, add Lucida to your Home Screen and export a backup copy periodically so iOS never evicts old tabs.</p>
+        <dl class="stat-grid">
+          <div class="stat-box"><dt>Library Photos</dt><dd id="stat-lib">0</dd></div>
+          <div class="stat-box"><dt>Locked Photos</dt><dd id="stat-locked">0</dd></div>
+          <div class="stat-box"><dt>Vault Size</dt><dd id="stat-size">0 KB</dd></div>
+          <div class="stat-box"><dt>Persistence</dt><dd id="stat-persist">Checking</dd></div>
+        </dl>
+        <button type="button" class="btn btn-pine btn-block" id="request-persist-btn">Request Persistent Storage</button>
+      </div>
+
+      <div class="card">
+        <h2>Offline Backup &amp; Export</h2>
+        <p class="muted">Save your whole vault (including albums, tags, muted filters, and AES-GCM ciphertext for locked items) into one portable file, or export all unlocked originals as a standard ZIP.</p>
+        <div class="btn-stack">
+          <button type="button" class="btn btn-primary btn-block" id="export-ohbk-btn">Export Vault Backup (.ohbk.json)</button>
+          <button type="button" class="btn btn-block" id="export-zip-btn">Export Unlocked Photos (.zip)</button>
+          <label class="btn btn-block" for="restore-input">Restore Vault Backup (.ohbk.json)</label>
+          <input id="restore-input" type="file" accept=".json,.ohbk,application/json" hidden>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Add to iPhone Home Screen</h3>
+        <p class="muted" style="margin-bottom:0;">In Safari on iPhone, tap the Share button at the bottom of the screen, then tap <strong>Add to Home Screen</strong>. Lucida opens full-screen, remembers your photos locally, and works in airplane mode.</p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Main navigation">
+    <div class="tabbar-in">
+      <button type="button" class="tab-btn active" data-tab="library">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+        <span>Library</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="memories">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>Memories</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="locked">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span>Locked</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="backup">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>Backup</span>
+      </button>
+    </div>
+  </nav>
+</div>
+
+<!-- Photo Detail Modal -->
+<div id="photo-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <h2 id="modal-title">Photo Details</h2>
+      <button type="button" class="btn btn-sm" id="close-modal-btn">Close</button>
+    </div>
+    <div class="modal-img-wrap">
+      <img id="modal-img" alt="Selected photo">
+    </div>
+    <form id="photo-meta-form">
+      <div class="field">
+        <label for="meta-caption">Caption / Title</label>
+        <input id="meta-caption" class="input" type="text" placeholder="Sunday picnic at the creek">
+      </div>
+      <div class="field">
+        <label for="meta-date">Date</label>
+        <input id="meta-date" class="input" type="date">
+      </div>
+      <div class="field">
+        <label for="meta-album">Album</label>
+        <input id="meta-album" class="input" type="text" placeholder="Summer 2026">
+      </div>
+      <div class="field">
+        <label for="meta-people">People (comma separated)</label>
+        <input id="meta-people" class="input" type="text" placeholder="Clara, Thomas">
+      </div>
+      <div class="field">
+        <label for="meta-tags">Tags (comma separated)</label>
+        <input id="meta-tags" class="input" type="text" placeholder="garden, birthday, outdoors">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Save Details</button>
+    </form>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="modal-fav-btn">Favorite</button>
+      <button type="button" class="btn" id="modal-lock-btn">Move to Locked</button>
+      <button type="button" class="btn" id="modal-dl-btn">Download Original</button>
+      <button type="button" class="btn btn-danger" id="modal-del-btn">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

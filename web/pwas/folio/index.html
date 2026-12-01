@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folio">
+  <meta name="theme-color" content="#f6f2ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141715" media="(prefers-color-scheme: dark)">
+  <title>Folio: Document Vault &amp; Offline Signer &middot; OpenHearth</title>
+  <meta name="description" content="Encrypted family document vault and offline signature stamp tool in your browser. Organize Insurance, Medical, Tax, IDs, and Home files with zero cloud upload.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <img src="icon.svg" alt="Folio icon" width="34" height="34">
+      <div class="brand-text">
+        <h1>Folio</h1>
+        <p>Vault &amp; Signer</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <button type="button" class="btn btn-sm" id="header-lock-btn" hidden>Lock</button>
+      <span class="pill-offline">Local only</span>
+      <a class="back-link" href="../../">OpenHearth</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- VAULT LOCK GATE -->
+    <section id="vault-gate" class="card" hidden aria-label="Unlock Folio Vault">
+      <h2>Folio Vault is Locked</h2>
+      <p class="muted">Your documents are encrypted at rest with WebCrypto PBKDF2 + AES-GCM-256. Enter your passphrase to unlock.</p>
+      <form id="gate-unlock-form">
+        <div class="field">
+          <label for="gate-pass">Vault Passphrase</label>
+          <input id="gate-pass" class="input" type="password" autocomplete="current-password" required>
+        </div>
+        <button type="submit" class="btn btn-pine btn-block">Unlock Vault</button>
+      </form>
+    </section>
+
+    <div id="vault-unlocked-area">
+      <!-- VAULT TAB -->
+      <section id="tab-vault" class="tab-panel active" aria-label="Document Vault">
+        <div class="field">
+          <label class="sr-only" for="doc-search">Search documents</label>
+          <input id="doc-search" class="input" type="search" placeholder="Search passports, insurance, tax, signed forms...">
+        </div>
+
+        <div class="action-strip">
+          <span class="count-label" id="doc-count">0 documents saved locally</span>
+          <button type="button" class="btn btn-primary" id="open-add-doc-btn">+ Add Document</button>
+        </div>
+
+        <div class="chip-row" id="folder-chips" role="group" aria-label="Family folders"></div>
+
+        <div id="expiry-banner" class="card" hidden style="border-left: 4px solid var(--accent);">
+          <h3 style="margin-bottom:4px;">Renewal Reminders</h3>
+          <p class="muted" id="expiry-text" style="margin:0;"></p>
+        </div>
+
+        <div id="vault-empty" class="card empty-card">
+          <h2>Family documents, stored locally</h2>
+          <p class="muted">Import PDFs or snap photos of passports, medical cards, tax filings, and school slips. Everything stays in IndexedDB on this device with zero cloud upload.</p>
+          <div class="btn-grid-2" style="max-width:420px;margin:0 auto;">
+            <button type="button" class="btn btn-primary" id="empty-add-btn">+ Add Document</button>
+            <button type="button" class="btn" id="empty-sign-btn">Sign a Form</button>
+          </div>
+        </div>
+
+        <div id="doc-list" class="doc-list" aria-live="polite"></div>
+      </section>
+
+      <!-- SIGN TAB -->
+      <section id="tab-sign" class="tab-panel" aria-label="Offline Document Signer">
+        <div class="card">
+          <h2>1. Choose Document Page</h2>
+          <p class="muted">Load an image or PDF to stamp your signature locally. Nothing is ever uploaded.</p>
+          <div class="btn-grid-2" style="margin-bottom:10px;">
+            <label class="btn btn-primary" for="sign-file-input">Upload Image / PDF</label>
+            <input id="sign-file-input" type="file" accept="image/*,application/pdf" hidden>
+            <button type="button" class="btn" id="load-sample-page-btn">Blank Form Page</button>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="sign-vault-select">Or pick a saved document from your Vault</label>
+            <select id="sign-vault-select">
+              <option value="">Select from Vault...</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>2. Draw or Type Signature</h2>
+          <div class="mode-tabs" role="tablist">
+            <button type="button" class="btn btn-sm btn-pine" id="sig-mode-draw" role="tab" aria-selected="true">Draw Signature</button>
+            <button type="button" class="btn btn-sm" id="sig-mode-type" role="tab" aria-selected="false">Type Cursive</button>
+          </div>
+
+          <div class="ink-row" role="group" aria-label="Ink color">
+            <button type="button" class="ink-btn active" data-ink="#1f2937"><span class="ink-dot" style="background:#1f2937"></span>Charcoal</button>
+            <button type="button" class="ink-btn" data-ink="#1e3a5f"><span class="ink-dot" style="background:#1e3a5f"></span>Navy</button>
+            <button type="button" class="ink-btn" data-ink="#9e472a"><span class="ink-dot" style="background:#9e472a"></span>Hearth</button>
+          </div>
+
+          <div id="draw-pane">
+            <div class="sig-pad-wrap">
+              <canvas id="sig-canvas" width="520" height="160" aria-label="Signature drawing pad"></canvas>
+            </div>
+            <div class="btn-grid-2" style="margin-bottom:8px;">
+              <button type="button" class="btn btn-sm" id="sig-undo-btn">Undo Stroke</button>
+              <button type="button" class="btn btn-sm" id="sig-clear-btn">Clear Pad</button>
+            </div>
+          </div>
+
+          <div id="type-pane" hidden>
+            <div class="field">
+              <label for="sig-type-input">Full Name</label>
+              <input id="sig-type-input" class="input" type="text" placeholder="Jane Doe">
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="sig-date-check" checked>
+            <span>Stamp today's date beneath signature</span>
+          </label>
+
+          <div class="btn-grid-2">
+            <button type="button" class="btn btn-sm" id="save-sig-btn">Save Signature for Reuse</button>
+            <select id="reuse-sig-select" aria-label="Use saved signature" style="min-height:40px;font-size:0.86rem;">
+              <option value="">Use saved signature...</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>3. Place, Resize &amp; Save Locally</h2>
+          <p class="muted">Drag your signature right on the page below, or use the snap buttons and size slider.</p>
+          <div class="stage-wrap">
+            <canvas id="stage-canvas" width="680" height="880" aria-label="Document signing preview"></canvas>
+          </div>
+          <div class="range-row">
+            <label for="sig-scale" style="font-size:0.84rem;font-weight:600;white-space:nowrap;">Size</label>
+            <input id="sig-scale" type="range" min="15" max="65" value="32">
+            <span class="count-label" id="sig-scale-label">32%</span>
+          </div>
+          <div class="chip-row">
+            <button type="button" class="chip" data-snap="bl">Bottom Left</button>
+            <button type="button" class="chip" data-snap="bc">Bottom Center</button>
+            <button type="button" class="chip" data-snap="br">Bottom Right</button>
+          </div>
+          <div class="field">
+            <label for="signed-doc-title">Signed Document Title</label>
+            <input id="signed-doc-title" class="input" type="text" value="Signed Document">
+          </div>
+          <div class="btn-stack">
+            <button type="button" class="btn btn-primary btn-block" id="save-signed-vault-btn">Save Signed Copy to Vault</button>
+            <div class="btn-grid-2">
+              <button type="button" class="btn btn-pine" id="download-signed-pdf-btn">Download PDF</button>
+              <button type="button" class="btn" id="download-signed-png-btn">Download PNG</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SIGNATURES TAB -->
+      <section id="tab-signatures" class="tab-panel" aria-label="Saved Signatures">
+        <div class="card">
+          <h2>Saved Family Signatures</h2>
+          <p class="muted">Reusable transparent signature stamps saved locally in IndexedDB so you can sign forms in seconds.</p>
+          <div id="saved-sigs-list"></div>
+        </div>
+      </section>
+
+      <!-- BACKUP & LOCK TAB -->
+      <section id="tab-backup" class="tab-panel" aria-label="Encryption and Backup">
+        <div class="card">
+          <h2>Passphrase Vault Lock (AES-GCM)</h2>
+          <p class="muted" id="lock-status-copy">Optional encryption at rest. When enabled, all document blobs in IndexedDB are encrypted with PBKDF2 + AES-GCM-256.</p>
+          <form id="enable-lock-form">
+            <div class="field">
+              <label for="new-lock-pass">Vault Passphrase (min 4 characters)</label>
+              <input id="new-lock-pass" class="input" type="password" autocomplete="new-password" minlength="4" required>
+            </div>
+            <button type="submit" class="btn btn-pine btn-block">Enable AES-GCM Vault Lock</button>
+          </form>
+          <div id="lock-active-controls" class="btn-stack" hidden>
+            <button type="button" class="btn btn-pine btn-block" id="lock-vault-now-btn">Lock Vault Now</button>
+            <button type="button" class="btn btn-danger btn-block" id="disable-lock-btn">Remove Passphrase Lock</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Local Storage &amp; Persistence</h2>
+          <dl class="stat-grid">
+            <div class="stat-box"><dt>Documents</dt><dd id="stat-docs">0</dd></div>
+            <div class="stat-box"><dt>Signed Docs</dt><dd id="stat-signed">0</dd></div>
+            <div class="stat-box"><dt>Vault Size</dt><dd id="stat-size">0 KB</dd></div>
+            <div class="stat-box"><dt>Persistence</dt><dd id="stat-persist">Checking</dd></div>
+          </dl>
+          <button type="button" class="btn btn-pine btn-block" id="request-persist-btn">Request Persistent Storage</button>
+        </div>
+
+        <div class="card">
+          <h2>Offline Backup &amp; Restore</h2>
+          <p class="muted">Export your entire Folio document vault and saved signatures to a single portable `.ohbk.json` file.</p>
+          <div class="btn-stack">
+            <button type="button" class="btn btn-primary btn-block" id="export-ohbk-btn">Export Vault Backup (.ohbk.json)</button>
+            <label class="btn btn-block" for="restore-input">Restore Vault Backup (.ohbk.json)</label>
+            <input id="restore-input" type="file" accept=".json,.ohbk,application/json" hidden>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <nav class="tabbar" aria-label="Main navigation">
+    <div class="tabbar-in">
+      <button type="button" class="tab-btn active" data-tab="vault">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>Vault</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="sign">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>Sign</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="signatures">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c2-3 4-7 6-7s1 5 3 5 3-3 5-3 2 2 4 2"/><path d="M3 20h18"/></svg>
+        <span>Stamps</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="backup">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span>Backup</span>
+      </button>
+    </div>
+  </nav>
+</div>
+
+<!-- Add Document Modal -->
+<div id="add-doc-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="add-doc-heading">
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <h2 id="add-doc-heading">Add Document to Vault</h2>
+      <button type="button" class="btn btn-sm" id="close-add-doc-btn">Close</button>
+    </div>
+    <form id="add-doc-form">
+      <div class="field">
+        <label for="doc-file-input">Document File (PDF or Photo)</label>
+        <input id="doc-file-input" class="input" type="file" accept="application/pdf,image/*" required>
+      </div>
+      <div class="field">
+        <label for="doc-title-input">Title</label>
+        <input id="doc-title-input" class="input" type="text" placeholder="Family Health Insurance Card" required>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="doc-folder-input">Family Folder</label>
+          <select id="doc-folder-input">
+            <option value="Insurance">Insurance</option>
+            <option value="Medical">Medical</option>
+            <option value="Tax">Tax</option>
+            <option value="IDs">IDs</option>
+            <option value="Home">Home</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="doc-expiry-input">Expires On (optional)</label>
+          <input id="doc-expiry-input" class="input" type="date">
+        </div>
+      </div>
+      <div class="field">
+        <label for="doc-notes-input">Notes (searchable offline)</label>
+        <input id="doc-notes-input" class="input" type="text" placeholder="Policy #4821, BlueCross">
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="doc-pin-input">
+        <span>Pin to top of Vault</span>
+      </label>
+      <button type="submit" class="btn btn-primary btn-block">Save to Local Vault</button>
+    </form>
+  </div>
+</div>
+
+<!-- Document Detail Modal -->
+<div id="doc-detail-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title">
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <h2 id="detail-title">Document</h2>
+      <button type="button" class="btn btn-sm" id="close-detail-btn">Close</button>
+    </div>
+    <div id="detail-preview" class="doc-preview-box"></div>
+    <p class="muted" id="detail-meta"></p>
+    <div class="btn-grid-2">
+      <button type="button" class="btn btn-primary" id="detail-sign-btn">Sign This</button>
+      <button type="button" class="btn btn-pine" id="detail-dl-btn">Download</button>
+      <button type="button" class="btn" id="detail-pin-btn">Toggle Pin</button>
+      <button type="button" class="btn btn-danger" id="detail-del-btn">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="lucida-arch">
+      <path d="M36,51 A18,18 0 0,1 72,51 L72,71.5 Q72,75 68.5,75 L39.5,75 Q36,75 36,71.5 Z"/>
+    </clipPath>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="#F2EADE"/>
+  <g transform="translate(-89.6 -89.6) scale(6.4)">
+    <g fill="none" stroke="#24483A" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M26,37 L26,30 Q26,26 30,26 L37,26"/>
+      <path d="M71,26 L78,26 Q82,26 82,30 L82,37"/>
+      <path d="M82,71 L82,78 Q82,82 78,82 L71,82"/>
+      <path d="M37,82 L30,82 Q26,82 26,78 L26,71"/>
+    </g>
+    <g clip-path="url(#lucida-arch)">
+      <rect x="34" y="30" width="40" height="47" fill="#FAF7F1"/>
+      <circle cx="60.5" cy="47" r="4.8" fill="#A84A2A"/>
+      <path d="M34,62 C42,53.5 52,53.5 60,61.5 C65,66 69,64.5 74,62.5 L74,77 L34,77 Z" fill="#4A7B65"/>
+      <path d="M34,68 C44,67 54,60 64,59 C68,58.5 71,59.5 74,60.5 L74,77 L34,77 Z" fill="#24483A"/>
+    </g>
+    <path d="M35.75,51 A18.25,18.25 0 0,1 72.25,51 L72.25,71.5 Q72.25,75.25 68.5,75.25 L39.5,75.25 Q35.75,75.25 35.75,71.5 Z" fill="none" stroke="#24483A" stroke-width="3.6" stroke-linejoin="round"/>
+  </g>
+</svg>

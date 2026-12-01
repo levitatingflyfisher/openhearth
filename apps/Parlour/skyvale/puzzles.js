@@ -11,9 +11,9 @@
       // 2 Brazier Shrines (P1 Sunmeadow, P4 Sapphire Falls)
       this.braziers = [
         // P1: Sunmeadow Brazier Shrine (one pre-lit so Wind Swirl OR Ember Bolt solves!)
-        { id: 'b1a', puzzle: 'p1_sun_braziers', x: -135, y: 78, z: 0, lit: true },
+        { id: 'b1a', puzzle: 'p1_sun_braziers', x: -130, y: 76, z: 0, lit: true },
         { id: 'b1b', puzzle: 'p1_sun_braziers', x: -82, y: 108, z: 0, lit: this.solved.has('p1_sun_braziers') },
-        { id: 'b1c', puzzle: 'p1_sun_braziers', x: -130, y: 145, z: 0, lit: this.solved.has('p1_sun_braziers') },
+        { id: 'b1c', puzzle: 'p1_sun_braziers', x: -106, y: 148, z: 0, lit: this.solved.has('p1_sun_braziers') },
         // P4: Sapphire Falls Brazier Shrine
         { id: 'b4a', puzzle: 'p4_falls_braziers', x: -575, y: 410, z: -12, lit: this.solved.has('p4_falls_braziers') },
         { id: 'b4b', puzzle: 'p4_falls_braziers', x: -645, y: 380, z: -12, lit: this.solved.has('p4_falls_braziers') },
@@ -68,7 +68,7 @@
       // 12 Treasure Chests (Moonberries + Starlight Shards!)
       this.chests = [
         { id: 'ch_1', x: -45, y: -110, z: 0, berries: 3, shards: 1 },
-        { id: 'ch_2', x: 255, y: 15, z: 0, berries: 3, shards: 2 },
+        { id: 'ch_2', x: 196, y: 34, z: 0, berries: 3, shards: 2 },
         { id: 'ch_3', x: -330, y: -265, z: 12, berries: 2, shards: 1 },
         { id: 'ch_4', x: -755, y: -450, z: 22, berries: 3, shards: 2 },
         { id: 'ch_5', x: -555, y: -460, z: 22, berries: 2, shards: 1 },

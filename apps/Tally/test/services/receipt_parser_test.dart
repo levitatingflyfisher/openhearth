@@ -229,6 +229,90 @@ TOTAL                            16.49
       expect(decoded.exportedAt, original.exportedAt);
       expect(decoded.imagePath, original.imagePath);
     });
+
+    test('repairs crumpled thermal OCR glyph swaps (O/0, l/1, S/5, B/8) and reconciles exact cents', () {
+      const raw = '''
+SAFEWAY MARKET #0812
+2026-11-18
+ORGANIC EGGS DOZEN                4.O9 F
+OLIVE OIL EXTRA VIRGIN           l2.50 F
+DISH SOAP LEMON                   3.S0 T
+WOOD GLUE 16OZ                    B.99 T
+SUBT0TAL                         29.O8
+SALES TAX (8.25%):                1.03
+T0TAL:                           30.11
+''';
+      final parser = ReceiptParser(clock: fixedClock, idGenerator: () => 'rcpt-ocr');
+      final receipt = parser.parse(raw);
+
+      expect(receipt.lineItems.length, 4);
+      expect(receipt.lineItems.map((e) => e.totalCents), [409, 1250, 350, 899]);
+      expect(receipt.subtotalCents, 2908);
+      expect(receipt.taxCents, 103);
+      expect(receipt.totalCents, 3011);
+      expect(receipt.hasMathDiscrepancy, isFalse, reason: receipt.warnings.join('; '));
+    });
+
+    test('ignores SUGGESTED TIP footer traps and handles CR credits, Euro commas, and split decimals', () {
+      const restaurantRaw = '''
+CEDAR STREET BISTRO
+Nov 18, 2026
+2 OAT LATTE                      11.00 T
+SOURDOUGH PANINI                 13.50 T
+SUBTOTAL:                        24.50
+SALES TAX:                        2.20
+ADDL TIP:                         4.90
+GRAND TOTAL:                     31.60
+SUGGESTED TIP 15%: 3.68
+SUGGESTED TIP 18%: 4.41
+SUGGESTED TIP 20%: 4.90
+''';
+      final parser = ReceiptParser(clock: fixedClock, idGenerator: () => 'rcpt-tip');
+      final dining = parser.parse(restaurantRaw);
+      expect(dining.tipCents, 490);
+      expect(dining.totalCents, 3160);
+      expect(dining.hasMathDiscrepancy, isFalse);
+
+      const euroCreditRaw = '''
+BOULANGERIE NORD
+24/11/2026
+ORGANIC OATS .......             €4, 99
+CROISSANT BEURRE                 €2,40
+RETURN BONUS                     1,50CR
+SUBTOTAL:                        €5,89
+VAT                              €0,59
+TOTAL:                           €6,48
+''';
+      final euro = parser.parse(euroCreditRaw);
+      expect(euro.currency, '€');
+      expect(euro.lineItems.map((e) => e.totalCents), [499, 240, -150]);
+      expect(euro.subtotalCents, 589);
+      expect(euro.taxCents, 59);
+      expect(euro.totalCents, 648);
+      expect(euro.hasMathDiscrepancy, isFalse);
+    });
+
+    test('parses 3-decimal fuel pump rates and split food/non-food taxes', () {
+      const fuelRaw = '''
+SHELL STATION #442
+11/17/2026
+UNLEADED 87
+3.502 gal @ \$3.899/gal           13.65
+TRAIL MIX PACK                    2.99 F
+BOTTLED WATER                     1.79 T
+SUBTOTAL:                        18.43
+FOOD TAX                          0.05
+NON-FOOD TAX                      0.14
+TOTAL SALE:                      18.62
+''';
+      final parser = ReceiptParser(clock: fixedClock, idGenerator: () => 'rcpt-fuel');
+      final fuel = parser.parse(fuelRaw);
+      expect(fuel.lineItems.length, 3);
+      expect(fuel.lineItems[0].totalCents, 1365);
+      expect(fuel.taxCents, 19);
+      expect(fuel.totalCents, 1862);
+      expect(fuel.hasMathDiscrepancy, isFalse);
+    });
   });
 
   group('ReceiptOcrEngine', () {

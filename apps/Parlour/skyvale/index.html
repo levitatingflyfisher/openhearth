@@ -6,8 +6,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Skyvale 2.0">
-  <meta name="theme-color" content="#3A7FB8">
-  <meta name="description" content="Skyvale 2.0: Isles of the Wind - A stacked-voxel 2.5D pixel-art open-world sky island action-adventure PWA.">
+  <meta name="theme-color" content="#3273B4">
+  <meta name="description" content="Skyvale 2.0: Isles of the Wind - A hand-painted isometric diorama open-world sky island action-adventure PWA.">
   <title>Skyvale 2.0: Isles of the Wind</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./apple-touch-icon.png">
@@ -16,17 +16,17 @@
 </head>
 <body>
   <div id="app">
-    <canvas id="game-canvas" aria-label="Skyvale 2.0 3D Stacked-Voxel World"></canvas>
+    <canvas id="game-canvas" aria-label="Skyvale 2.0 Painted Isometric Diorama World"></canvas>
 
     <!-- TITLE OVERLAY -->
     <section id="title-screen" class="overlay active" aria-label="Title Screen">
       <div class="title-card">
-        <div class="title-badge">STACKED-VOXEL 3D EDITION</div>
+        <div class="title-badge">PAINTED DIORAMA EDITION</div>
         <h1 class="title-heading">SKYVALE <span>2.0</span></h1>
         <p class="title-sub">Isles of the Wind</p>
         <p class="title-blurb">
-          Soar across floating islands, master Wind, Ember &amp; Frost combos,
-          topple three ancient guardians, and befriend 12 voxel companions.
+          Soar across sunlit floating islands, weave Wind, Ember &amp; Frost combos,
+          topple three ancient guardians, and befriend 12 sky companions.
         </p>
         <div class="title-actions">
           <button id="btn-play" class="btn-primary" type="button">Set Sail into the Sky</button>
@@ -34,8 +34,8 @@
         </div>
         <div class="title-meta">
           <span class="meta-pill">100% Offline PWA</span>
-          <span class="meta-pill">3D Rotatable World</span>
-          <span class="meta-pill">12 Voxel Pets</span>
+          <span class="meta-pill">3D Rotatable Diorama</span>
+          <span class="meta-pill">12 Sky Companions</span>
         </div>
       </div>
     </section>
@@ -103,7 +103,7 @@
 
       <!-- ACTIVE COMPANION CHIP (Bottom-Left above joystick / desktop corner) -->
       <div id="companion-chip" class="companion-chip" role="button" tabindex="0" title="Open Sky Sanctuary Vivarium">
-        <canvas id="companion-mini-canvas" width="36" height="36"></canvas>
+        <canvas id="companion-mini-canvas" width="76" height="76"></canvas>
         <div class="companion-chip-text">
           <div id="companion-chip-name" class="comp-name">Cloud Fox</div>
           <div id="companion-chip-perk" class="comp-perk">Gale Boost + Swirl</div>
@@ -174,7 +174,7 @@
         <div class="viv-header">
           <div>
             <h2 class="viv-title">Sky Sanctuary Vivarium</h2>
-            <p class="viv-sub">Befriended <span id="viv-count">1</span> / 12 Stacked-Voxel Companions</p>
+            <p class="viv-sub">Befriended <span id="viv-count">1</span> / 12 Sky Companions</p>
           </div>
           <button id="btn-close-vivarium" class="icon-btn close-btn" type="button" aria-label="Close Sanctuary">&#10005;</button>
         </div>

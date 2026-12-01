@@ -1,0 +1,220 @@
+{
+  "cottage": {
+    "file": "cottage.webp",
+    "w": 258,
+    "h": 260,
+    "ax": 0.5078,
+    "ay": 0.933,
+    "bytes": 18370
+  },
+  "shrine_arch": {
+    "file": "shrine_arch.webp",
+    "w": 162,
+    "h": 240,
+    "ax": 0.4815,
+    "ay": 0.9327,
+    "bytes": 13308
+  },
+  "windmill_tower": {
+    "file": "windmill_tower.webp",
+    "w": 161,
+    "h": 260,
+    "ax": 0.4969,
+    "ay": 0.9296,
+    "bytes": 13166
+  },
+  "observatory_dome": {
+    "file": "observatory_dome.webp",
+    "w": 186,
+    "h": 260,
+    "ax": 0.4973,
+    "ay": 0.9296,
+    "bytes": 16054
+  },
+  "shrine_pillar": {
+    "file": "shrine_pillar.webp",
+    "w": 87,
+    "h": 180,
+    "ax": 0.4943,
+    "ay": 0.9299,
+    "bytes": 6990
+  },
+  "hero": {
+    "file": "hero.webp",
+    "w": 114,
+    "h": 170,
+    "ax": 0.3026,
+    "ay": 0.9293,
+    "bytes": 8128
+  },
+  "pet_cloud_fox": {
+    "file": "pet_cloud_fox.webp",
+    "w": 128,
+    "h": 130,
+    "ax": 0.4805,
+    "ay": 0.926,
+    "bytes": 7872
+  },
+  "pet_gale_corgi": {
+    "file": "pet_gale_corgi.webp",
+    "w": 116,
+    "h": 130,
+    "ax": 0.444,
+    "ay": 0.926,
+    "bytes": 7378
+  },
+  "glider_wing": {
+    "file": "glider_wing.webp",
+    "w": 180,
+    "h": 128,
+    "ax": 0.3306,
+    "ay": 0.9258,
+    "bytes": 11974
+  },
+  "boss_golem": {
+    "file": "boss_golem.webp",
+    "w": 244,
+    "h": 260,
+    "ax": 0.6148,
+    "ay": 0.9296,
+    "bytes": 20244
+  },
+  "slime_dew": {
+    "file": "slime_dew.webp",
+    "w": 109,
+    "h": 120,
+    "ax": 0.4954,
+    "ay": 0.9248,
+    "bytes": 4658
+  },
+  "slime_ember": {
+    "file": "slime_ember.webp",
+    "w": 102,
+    "h": 120,
+    "ax": 0.4951,
+    "ay": 0.9248,
+    "bytes": 4588
+  },
+  "bramble_imp": {
+    "file": "bramble_imp.webp",
+    "w": 104,
+    "h": 140,
+    "ax": 0.4183,
+    "ay": 0.927,
+    "bytes": 6886
+  },
+  "chest_closed": {
+    "file": "chest_closed.webp",
+    "w": 129,
+    "h": 130,
+    "ax": 0.4651,
+    "ay": 0.926,
+    "bytes": 8062
+  },
+  "chest_open": {
+    "file": "chest_open.webp",
+    "w": 129,
+    "h": 130,
+    "ax": 0.4651,
+    "ay": 0.926,
+    "bytes": 8592
+  },
+  "brazier_lit": {
+    "file": "brazier_lit.webp",
+    "w": 136,
+    "h": 140,
+    "ax": 0.4963,
+    "ay": 0.927,
+    "bytes": 6364
+  },
+  "brazier_unlit": {
+    "file": "brazier_unlit.webp",
+    "w": 140,
+    "h": 118,
+    "ax": 0.4964,
+    "ay": 0.9246,
+    "bytes": 5476
+  },
+  "berry_bush": {
+    "file": "berry_bush.webp",
+    "w": 140,
+    "h": 125,
+    "ax": 0.4929,
+    "ay": 0.9254,
+    "bytes": 11742
+  },
+  "pine_tree": {
+    "file": "pine_tree.webp",
+    "w": 159,
+    "h": 240,
+    "ax": 0.5157,
+    "ay": 0.9288,
+    "bytes": 12022
+  },
+  "sakura_tree": {
+    "file": "sakura_tree.webp",
+    "w": 217,
+    "h": 240,
+    "ax": 0.523,
+    "ay": 0.9288,
+    "bytes": 19384
+  },
+  "autumn_tree": {
+    "file": "autumn_tree.webp",
+    "w": 201,
+    "h": 240,
+    "ax": 0.4428,
+    "ay": 0.9288,
+    "bytes": 18842
+  },
+  "lantern_post": {
+    "file": "lantern_post.webp",
+    "w": 80,
+    "h": 170,
+    "ax": 0.5875,
+    "ay": 0.9293,
+    "bytes": 6144
+  },
+  "boulder": {
+    "file": "boulder.webp",
+    "w": 145,
+    "h": 126,
+    "ax": 0.4966,
+    "ay": 0.9256,
+    "bytes": 8018
+  },
+  "path_flagstone_a": {
+    "file": "path_flagstone_a.webp",
+    "w": 288,
+    "h": 288,
+    "ax": 0.5,
+    "ay": 0.5,
+    "bytes": 16842
+  },
+  "path_flagstone_b": {
+    "file": "path_flagstone_b.webp",
+    "w": 288,
+    "h": 288,
+    "ax": 0.5,
+    "ay": 0.5,
+    "bytes": 13848
+  },
+  "tex_meadow": {
+    "file": "tex_meadow.webp",
+    "w": 512,
+    "h": 512,
+    "bytes": 60346
+  },
+  "tex_cliff": {
+    "file": "tex_cliff.webp",
+    "w": 512,
+    "h": 512,
+    "bytes": 64756
+  },
+  "tex_sky": {
+    "file": "tex_sky.webp",
+    "w": 1280,
+    "h": 714,
+    "bytes": 30634
+  }
+}

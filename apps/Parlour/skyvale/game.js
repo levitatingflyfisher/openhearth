@@ -819,11 +819,20 @@
     // Expose clean telemetry handle for automated QA & debugging
     global.__SKYVALE__ = {
       state,
+      readyPromise: renderer.readyPromise,
+      get assetSummary() { return renderer.assetSummary; },
       get bakeMs() { return global.SkyvaleVoxels.bakeMs; },
       get fps() { return state.fps; },
       get camYaw() { return cam.yaw; },
       get hero() { return hero; }
     };
+
+    if (renderer.onAssetsReady) {
+      renderer.onAssetsReady(() => {
+        state.syncHud();
+        if (state.vivariumOpen) refreshVivariumUI();
+      });
+    }
 
     state.syncHud();
     requestAnimationFrame(frame);

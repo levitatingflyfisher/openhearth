@@ -1,0 +1,16 @@
+{
+  "name": "Lucida: Private Photo Vault",
+  "short_name": "Lucida",
+  "description": "Organize family photos privately on your device with offline search, albums, memories, and an encrypted Locked Folder. Zero cloud upload.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f2ea",
+  "theme_color": "#244736",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

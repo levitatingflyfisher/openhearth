@@ -700,6 +700,11 @@
     },
 
     drawStack(ctx, modelName, sx, sy, rot, zoom, opts) {
+      if (global.SkyvaleDioramaSprites && modelName && modelName.startsWith('pet_')) {
+        const o = opts || {};
+        global.SkyvaleDioramaSprites.drawVivariumPet(ctx, modelName, sx, sy + 12, 0, rot, o.alpha);
+        return;
+      }
       const m = this.models[modelName];
       if (!m) return;
       const o = opts || {};
@@ -736,6 +741,10 @@
     },
 
     renderPreview(canvas, modelName, yaw, zoom, extraY) {
+      if (global.SkyvaleDioramaSprites) {
+        global.SkyvaleDioramaSprites.drawPreview(canvas, modelName, yaw || 0);
+        return;
+      }
       const ctx = canvas.getContext('2d');
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);

@@ -3,8 +3,8 @@ kind: "Family finance"
 order: 17
 c1: "#5E8B86"
 c2: "#3C615C"
-line: "A family budget app for your computer. You can also read it in a browser."
-desc: "Plain-text family finance: a local-first budget and ledger on the hledger / Paisa model. A desktop app for Windows, macOS, and Linux, plus a read-only web viewer that opens a journal right in your browser: parsed on-device by glean's real engine, nothing uploaded."
+line: "Track your household budget in plain-text ledgers on desktop or view it in a browser."
+desc: "Plain-text family finance built on the hledger and Paisa model. Native desktop installers cover Windows and Mac alongside Linux, and a read-only browser viewer opens your journal locally with zero uploads."
 pwa: "https://levitatingflyfisher.github.io/glean/"
 pwaLabel: "Web viewer →"
 desktopBuilds:

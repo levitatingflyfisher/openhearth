@@ -1,0 +1,16 @@
+{
+  "name": "Tally: Receipt Math Checker & Glean Exporter",
+  "short_name": "Tally",
+  "description": "Snap paper receipts, check the math to the exact cent, track monthly household categories, and export balanced hledger journals for glean offline.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f2ea",
+  "theme_color": "#244736",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

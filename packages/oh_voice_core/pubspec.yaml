@@ -1,0 +1,10 @@
+name: oh_voice_core
+description: Shared offline-only household STT (Moonshine-v2 ONNX) and TTS (Piper VITS ONNX) contracts, text normalization, and PCM DSP for OpenHearth apps.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.7
+
+dev_dependencies:
+  test: ^1.24.0

@@ -1,5 +1,5 @@
-/* Skyvale 2.0: Isles of the Wind - Cloudflare-Safe Offline Service Worker */
-const CACHE_NAME = 'skyvale-v2.0.0';
+/* Skyvale 2.0: Isles of the Wind - Offline Service Worker (Painted Diorama Edition) */
+const CACHE_NAME = 'skyvale-v3-diorama';
 
 /* IMPORTANT: Never include './index.html' (Cloudflare Pages 308 redirects break cache.addAll) */
 const PRECACHE_ASSETS = [
@@ -16,7 +16,36 @@ const PRECACHE_ASSETS = [
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
-  './apple-touch-icon.png'
+  './apple-touch-icon.png',
+  './assets/manifest.json',
+  './assets/autumn_tree.webp',
+  './assets/berry_bush.webp',
+  './assets/boss_golem.webp',
+  './assets/boulder.webp',
+  './assets/bramble_imp.webp',
+  './assets/brazier_lit.webp',
+  './assets/brazier_unlit.webp',
+  './assets/chest_closed.webp',
+  './assets/chest_open.webp',
+  './assets/cottage.webp',
+  './assets/glider_wing.webp',
+  './assets/hero.webp',
+  './assets/lantern_post.webp',
+  './assets/observatory_dome.webp',
+  './assets/path_flagstone_a.webp',
+  './assets/path_flagstone_b.webp',
+  './assets/pet_cloud_fox.webp',
+  './assets/pet_gale_corgi.webp',
+  './assets/pine_tree.webp',
+  './assets/sakura_tree.webp',
+  './assets/shrine_arch.webp',
+  './assets/shrine_pillar.webp',
+  './assets/slime_dew.webp',
+  './assets/slime_ember.webp',
+  './assets/tex_cliff.webp',
+  './assets/tex_meadow.webp',
+  './assets/tex_sky.webp',
+  './assets/windmill_tower.webp'
 ];
 
 self.addEventListener('install', (event) => {

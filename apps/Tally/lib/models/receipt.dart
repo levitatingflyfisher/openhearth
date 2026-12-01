@@ -64,24 +64,44 @@ String formatCents(int cents, {String currency = r'$'}) {
   return '$sign$whole.$frac $currency';
 }
 
-/// Formats a decimal string like `"12.34"` or `"-1.50"` into exact integer cents.
+/// Formats a decimal string like `"12.34"`, `"-1.50"`, `"€2,40"`, `"4.50CR"`,
+/// or `"4. 99"` into exact integer cents.
 /// Returns null if the string cannot be parsed cleanly.
 int? parseDecimalToCents(String raw) {
-  final cleaned = raw
-      .trim()
-      .replaceAll(',', '')
+  return _parseCentsCore(raw, repairOcrGlyphs: false).cents;
+}
+
+/// Parses a monetary token allowing deterministic thermal-OCR glyph repairs
+/// (`O/o -> 0`, `l/I/| -> 1`, `S/s -> 5`, `B -> 8`), returning both integer
+/// cents and whether an OCR glyph swap was repaired.
+({int? cents, bool hadOcrRepair}) parseFuzzyOcrDecimalToCents(String raw) {
+  return _parseCentsCore(raw, repairOcrGlyphs: true);
+}
+
+({int? cents, bool hadOcrRepair}) _parseCentsCore(
+  String raw, {
+  required bool repairOcrGlyphs,
+}) {
+  var working = raw.trim();
+  if (working.isEmpty) return (cents: null, hadOcrRepair: false);
+
+  var negative = false;
+  if (working.toUpperCase().endsWith('CR')) {
+    negative = true;
+    working = working.substring(0, working.length - 2).trim();
+  }
+  if (working.startsWith('(') && working.endsWith(')')) {
+    negative = true;
+    working = working.substring(1, working.length - 1).trim();
+  }
+
+  working = working
       .replaceAll(r'$', '')
       .replaceAll('€', '')
       .replaceAll('£', '')
       .trim();
-  if (cleaned.isEmpty) return null;
 
-  var working = cleaned;
-  var negative = false;
-  if (working.startsWith('(') && working.endsWith(')')) {
-    negative = true;
-    working = working.substring(1, working.length - 1).trim();
-  } else if (working.startsWith('-')) {
+  if (working.startsWith('-')) {
     negative = true;
     working = working.substring(1).trim();
   } else if (working.endsWith('-')) {
@@ -91,8 +111,28 @@ int? parseDecimalToCents(String raw) {
     working = working.substring(1).trim();
   }
 
+  // Collapse thermal OCR spaces around the decimal separator ("4. 99", "11 .25").
+  working = working.replaceAllMapped(
+    RegExp(r'\s*([.,])\s*'),
+    (m) => m.group(1)!,
+  );
+
+  var hadRepair = false;
+  if (repairOcrGlyphs) {
+    final repaired = _repairOcrDigits(working);
+    hadRepair = repaired != working;
+    working = repaired;
+  }
+
+  // Treat trailing ",dd" as European decimal comma ("2,40" -> "2.40").
+  if (RegExp(r'^\d+,\d{2}$').hasMatch(working)) {
+    working = working.replaceAll(',', '.');
+  } else {
+    working = working.replaceAll(',', '');
+  }
+
   final match = RegExp(r'^(\d+)(?:\.(\d{1,2}))?$').firstMatch(working);
-  if (match == null) return null;
+  if (match == null) return (cents: null, hadOcrRepair: hadRepair);
 
   final whole = int.parse(match.group(1)!);
   final fracStr = match.group(2);
@@ -100,7 +140,31 @@ int? parseDecimalToCents(String raw) {
       ? 0
       : (fracStr.length == 1 ? int.parse(fracStr) * 10 : int.parse(fracStr));
   final cents = whole * 100 + frac;
-  return negative ? -cents : cents;
+  return (cents: negative ? -cents : cents, hadOcrRepair: hadRepair);
+}
+
+String _repairOcrDigits(String input) {
+  final buf = StringBuffer();
+  for (var i = 0; i < input.length; i++) {
+    final ch = input[i];
+    switch (ch) {
+      case 'O':
+      case 'o':
+        buf.write('0');
+      case 'l':
+      case 'I':
+      case '|':
+        buf.write('1');
+      case 'S':
+      case 's':
+        buf.write('5');
+      case 'B':
+        buf.write('8');
+      default:
+        buf.write(ch);
+    }
+  }
+  return buf.toString();
 }
 
 /// One line item on a scanned receipt.

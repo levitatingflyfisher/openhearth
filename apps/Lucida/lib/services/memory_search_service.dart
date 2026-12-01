@@ -7,6 +7,7 @@ import '../models/memory_mute.dart';
 import '../models/photo_asset.dart';
 import 'dam_service.dart';
 import 'library_service.dart';
+import 'visual_burst_analyzer.dart';
 
 /// Apple Photos stepped timeline zoom levels.
 enum TimelineZoomLevel {
@@ -210,9 +211,15 @@ class MemorySearchService {
   /// Groups rapid-fire burst shots (either sharing `burstGroupId` or captured
   /// within [window] seconds of each other in the same folder) and picks the
   /// crispest frame by sharpness, rating, and Pick flag.
+  ///
+  /// When [visualFingerprints] are supplied for assets, ungrouped shots within
+  /// [window] are only merged when [VisualBurstAnalyzer.isNearDuplicate] holds
+  /// against the sharpest anchor in the stack, preventing distinct scenes shot
+  /// seconds apart from being falsely merged.
   static List<BurstStack> buildBurstStacks(
     List<PhotoAsset> assets, {
     Duration window = const Duration(seconds: 12),
+    Map<String, VisualFingerprint>? visualFingerprints,
   }) {
     final eligible = assets
         .where((a) => !a.isDeleted && !a.isArchived && !a.isLocked)
@@ -237,26 +244,77 @@ class MemorySearchService {
     ];
 
     if (ungrouped.isNotEmpty) {
-      var current = <PhotoAsset>[ungrouped.first];
-      for (var i = 1; i < ungrouped.length; i++) {
-        final prev = current.last;
-        final next = ungrouped[i];
-        final withinWindow =
-            next.capturedAt.difference(prev.capturedAt).abs() <= window &&
-                next.folderName == prev.folderName;
-        if (withinWindow) {
-          current.add(next);
-        } else {
-          rawClusters.add((id: 'stack_${current.first.id}', members: current));
-          current = [next];
+      if (visualFingerprints == null || visualFingerprints.isEmpty) {
+        var current = <PhotoAsset>[ungrouped.first];
+        for (var i = 1; i < ungrouped.length; i++) {
+          final prev = current.last;
+          final next = ungrouped[i];
+          final withinWindow =
+              next.capturedAt.difference(prev.capturedAt).abs() <= window &&
+                  next.folderName == prev.folderName;
+          if (withinWindow) {
+            current.add(next);
+          } else {
+            rawClusters.add((id: 'stack_${current.first.id}', members: current));
+            current = [next];
+          }
+        }
+        rawClusters.add((id: 'stack_${current.first.id}', members: current));
+      } else {
+        final openClusters = <List<PhotoAsset>>[];
+        for (final next in ungrouped) {
+          final nextFp = visualFingerprints[next.id];
+          List<PhotoAsset>? matchedCluster;
+          var bestSim = -1.0;
+
+          for (final cluster in openClusters) {
+            final latest = cluster.last;
+            final withinWindow =
+                next.capturedAt.difference(latest.capturedAt).abs() <= window &&
+                    next.folderName == latest.folderName;
+            if (!withinWindow) continue;
+
+            if (nextFp == null) {
+              matchedCluster = cluster;
+              break;
+            }
+            final anchor = pickBestShot(
+              cluster,
+              visualFingerprints: visualFingerprints,
+            );
+            final anchorFp = visualFingerprints[anchor.id];
+            if (anchorFp == null) {
+              matchedCluster = cluster;
+              break;
+            }
+            if (VisualBurstAnalyzer.isNearDuplicate(nextFp, anchorFp)) {
+              final sim = VisualBurstAnalyzer.visualSimilarity(nextFp, anchorFp);
+              if (sim > bestSim) {
+                bestSim = sim;
+                matchedCluster = cluster;
+              }
+            }
+          }
+
+          if (matchedCluster != null) {
+            matchedCluster.add(next);
+          } else {
+            openClusters.add([next]);
+          }
+        }
+
+        for (final cluster in openClusters) {
+          rawClusters.add((id: 'stack_${cluster.first.id}', members: cluster));
         }
       }
-      rawClusters.add((id: 'stack_${current.first.id}', members: current));
     }
 
     final stacks = <BurstStack>[];
     for (final cluster in rawClusters) {
-      final best = pickBestShot(cluster.members);
+      final best = pickBestShot(
+        cluster.members,
+        visualFingerprints: visualFingerprints,
+      );
       stacks.add(
         BurstStack(
           stackId: cluster.id,
@@ -271,9 +329,16 @@ class MemorySearchService {
   }
 
   /// Selects the best frame in a burst stack: non-rejected Pick beats others,
-  /// then highest local sharpness score, then star rating.
-  static PhotoAsset pickBestShot(List<PhotoAsset> members) {
+  /// then highest local sharpness score (using [visualFingerprints] when
+  /// provided), then star rating.
+  static PhotoAsset pickBestShot(
+    List<PhotoAsset> members, {
+    Map<String, VisualFingerprint>? visualFingerprints,
+  }) {
     assert(members.isNotEmpty);
+    double sharpnessOf(PhotoAsset a) =>
+        visualFingerprints?[a.id]?.sharpnessScore ?? a.mlIndex.sharpnessScore;
+
     final ordered = List<PhotoAsset>.from(members)
       ..sort((a, b) {
         // Rejects never beat non-rejects.
@@ -282,8 +347,7 @@ class MemorySearchService {
         if (aRej != bRej) return aRej.compareTo(bRej);
 
         // Highest sharpness score wins primary technical quality.
-        final sharpCmp =
-            b.mlIndex.sharpnessScore.compareTo(a.mlIndex.sharpnessScore);
+        final sharpCmp = sharpnessOf(b).compareTo(sharpnessOf(a));
         if (sharpCmp != 0) return sharpCmp;
 
         // Pick flag breaks sharpness ties.

@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tally">
+  <meta name="theme-color" content="#f6f2ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141715" media="(prefers-color-scheme: dark)">
+  <title>Tally: Offline Receipt Math Checker &amp; Glean Exporter &middot; OpenHearth</title>
+  <meta name="description" content="Snap receipt photos, check subtotal, tax, and tip to the exact cent, track monthly household categories, and export balanced hledger journals for glean.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <img src="icon.svg" alt="Tally icon" width="34" height="34">
+      <div class="brand-text">
+        <h1>Tally</h1>
+        <p>Receipt Math</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="pill-offline">Cent-exact</span>
+      <a class="back-link" href="../../">OpenHearth</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- NEW RECEIPT TAB -->
+    <section id="tab-new" class="tab-panel active" aria-label="New Receipt Entry">
+      <form id="receipt-form" class="card">
+        <h2>New Receipt</h2>
+        <div class="field">
+          <label for="rc-merchant">Store / Merchant</label>
+          <input id="rc-merchant" class="input" type="text" placeholder="Aldi, Costco, Hardware Store" required>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="rc-date">Receipt Date</label>
+            <input id="rc-date" class="input" type="date" required>
+          </div>
+          <div class="field">
+            <label for="rc-account">Paid From (Glean Account)</label>
+            <input id="rc-account" class="input" type="text" value="assets:checking" required>
+          </div>
+        </div>
+
+        <div class="photo-strip">
+          <img id="rc-photo-thumb" class="photo-preview-thumb" alt="Receipt thumbnail" hidden>
+          <label class="btn btn-sm" for="rc-photo-input" style="flex:1;">Snap / Attach Receipt Photo</label>
+          <input id="rc-photo-input" type="file" accept="image/*" capture="environment" hidden>
+          <button type="button" class="btn btn-sm" id="rc-photo-clear" hidden>Remove</button>
+        </div>
+
+        <h3>Line Items</h3>
+        <div id="line-items-wrap" class="line-items"></div>
+        <button type="button" class="btn btn-sm btn-block" id="add-item-btn" style="margin-bottom:14px;">+ Add Line Item</button>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="rc-tax">Sales Tax ($)</label>
+            <input id="rc-tax" class="input input-num" type="text" inputmode="decimal" placeholder="0.00">
+          </div>
+          <div class="field">
+            <label for="rc-tip">Tip ($)</label>
+            <input id="rc-tip" class="input input-num" type="text" inputmode="decimal" placeholder="0.00">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="rc-printed">Printed Receipt Total ($)</label>
+          <input id="rc-printed" class="input input-num" type="text" inputmode="decimal" placeholder="Enter printed total to verify math">
+        </div>
+
+        <div class="math-summary" aria-live="polite">
+          <div class="math-line"><span>Items Subtotal</span><span class="math-val" id="calc-subtotal">$0.00</span></div>
+          <div class="math-line"><span>Tax + Tip</span><span class="math-val" id="calc-taxtip">$0.00</span></div>
+          <div class="math-line total"><span>Calculated Total</span><span class="math-val" id="calc-total">$0.00</span></div>
+          <div class="math-banner" id="math-status">Enter line items and the printed receipt total to verify to the exact cent.</div>
+        </div>
+
+        <div class="field">
+          <label for="rc-notes">Notes (optional)</label>
+          <input id="rc-notes" class="input" type="text" placeholder="Weekly produce + diapers">
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block" id="save-receipt-btn">Save Receipt Locally</button>
+      </form>
+    </section>
+
+    <!-- RECEIPTS HISTORY TAB -->
+    <section id="tab-receipts" class="tab-panel" aria-label="Saved Receipts">
+      <div class="field">
+        <label class="sr-only" for="receipt-search">Search receipts</label>
+        <input id="receipt-search" class="input" type="search" placeholder="Search merchant, item, category, or date...">
+      </div>
+      <div id="receipts-empty" class="card empty-card">
+        <h2>No receipts saved yet</h2>
+        <p class="muted">Log your first paper receipt in the New tab to check its math to the penny and build your local Glean export.</p>
+        <button type="button" class="btn btn-primary" id="empty-new-btn">+ Add First Receipt</button>
+      </div>
+      <div id="receipt-list" class="receipt-list"></div>
+    </section>
+
+    <!-- MONTHLY SUMMARY TAB -->
+    <section id="tab-summary" class="tab-panel" aria-label="Monthly Spending Summary">
+      <div class="card">
+        <h2>Monthly Household Summary</h2>
+        <div class="field">
+          <label for="summary-month">Filter Month</label>
+          <select id="summary-month">
+            <option value="all">All Time</option>
+          </select>
+        </div>
+        <dl class="stat-grid">
+          <div class="stat-box"><dt>Total Spend</dt><dd id="sum-spend">$0.00</dd></div>
+          <div class="stat-box"><dt>Receipts</dt><dd id="sum-count">0</dd></div>
+          <div class="stat-box"><dt>Math Flags</dt><dd id="sum-flags">0</dd></div>
+          <div class="stat-box"><dt>Tax Logged</dt><dd id="sum-tax">$0.00</dd></div>
+        </dl>
+        <h3>Spending by Category</h3>
+        <div id="cat-bars" class="cat-bars"></div>
+      </div>
+    </section>
+
+    <!-- EXPORT & BACKUP TAB -->
+    <section id="tab-export" class="tab-panel" aria-label="Glean Export and Backup">
+      <div class="card">
+        <h2>Glean / hledger Export</h2>
+        <p class="muted">Every transaction is guaranteed balanced to the exact cent (postings sum to $0.00) so Glean and hledger import it cleanly.</p>
+        <label class="check-row">
+          <input type="checkbox" id="opt-alloc-tax" checked>
+          <span>Split sales tax proportionally across categories</span>
+        </label>
+        <pre id="journal-preview" class="journal-pre">; Add a receipt to preview balanced hledger output.</pre>
+        <div class="btn-stack">
+          <button type="button" class="btn btn-primary btn-block" id="dl-journal-btn">Download Glean .journal</button>
+          <div class="btn-grid-2">
+            <button type="button" class="btn btn-pine" id="copy-journal-btn">Copy .journal</button>
+            <button type="button" class="btn" id="dl-csv-btn">Download .csv</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Local Storage &amp; Backup</h2>
+        <dl class="stat-grid">
+          <div class="stat-box"><dt>Saved Receipts</dt><dd id="stat-rc-count">0</dd></div>
+          <div class="stat-box"><dt>Receipt Photos</dt><dd id="stat-rc-photos">0</dd></div>
+          <div class="stat-box"><dt>Vault Size</dt><dd id="stat-rc-size">0 KB</dd></div>
+          <div class="stat-box"><dt>Persistence</dt><dd id="stat-rc-persist">Checking</dd></div>
+        </dl>
+        <div class="btn-stack">
+          <button type="button" class="btn btn-pine btn-block" id="request-persist-btn">Request Persistent Storage</button>
+          <button type="button" class="btn btn-block" id="export-ohbk-btn">Export Full Backup (.ohbk.json)</button>
+          <label class="btn btn-block" for="restore-input">Restore Backup (.ohbk.json)</label>
+          <input id="restore-input" type="file" accept=".json,.ohbk,application/json" hidden>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Main navigation">
+    <div class="tabbar-in">
+      <button type="button" class="tab-btn active" data-tab="new">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+        <span>New</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="receipts">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v18l2-1.5L9 21l2-1.5L13 21l2-1.5L17 21l2-1.5V3z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+        <span>Receipts</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="summary">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16"/><rect x="6" y="11" width="3" height="6"/><rect x="11" y="7" width="3" height="10"/><rect x="16" y="4" width="3" height="13"/></svg>
+        <span>Summary</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="export">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>Export</span>
+      </button>
+    </div>
+  </nav>
+</div>
+
+<!-- Receipt Detail Modal -->
+<div id="rc-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="rc-modal-title">
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <h2 id="rc-modal-title">Receipt Details</h2>
+      <button type="button" class="btn btn-sm" id="close-rc-modal-btn">Close</button>
+    </div>
+    <img id="rc-modal-photo" class="detail-photo" alt="Attached receipt photo" hidden>
+    <p class="muted" id="rc-modal-meta"></p>
+    <pre id="rc-modal-journal" class="journal-pre"></pre>
+    <div class="btn-grid-2">
+      <button type="button" class="btn btn-pine" id="rc-modal-copy-btn">Copy hledger</button>
+      <button type="button" class="btn btn-danger" id="rc-modal-del-btn">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

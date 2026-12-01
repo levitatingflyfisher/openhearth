@@ -267,7 +267,7 @@
         width: step === 2 ? 15 : 10,
         col,
         t: 0,
-        dur: step === 2 ? 0.26 : 0.17
+        dur: step === 2 ? 0.32 : 0.27
       });
 
       if (step === 2) {

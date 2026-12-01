@@ -82,6 +82,7 @@ class ReceiptParser {
     int? totalCents;
 
     final lineItems = <ReceiptLineItem>[];
+    final repairedItemIndices = <int>{};
     var itemIndex = 0;
 
     // Track whether we have passed the summary/totals block so payment lines
@@ -148,6 +149,9 @@ class ReceiptParser {
                 taxable: qtyPrice.taxable,
               ),
             );
+            if (qtyPrice.hadOcrRepair) {
+              repairedItemIndices.add(lineItems.length - 1);
+            }
             i += 1; // Consume the quantity/price line.
             continue;
           }
@@ -162,11 +166,41 @@ class ReceiptParser {
       );
       if (parsedItem != null) {
         itemIndex += 1;
-        lineItems.add(parsedItem);
+        lineItems.add(parsedItem.item);
+        if (parsedItem.hadOcrRepair) {
+          repairedItemIndices.add(lineItems.length - 1);
+        }
       }
     }
 
-    final lineSum = lineItems.fold<int>(0, (acc, item) => acc + item.totalCents);
+    var lineSum = lineItems.fold<int>(0, (acc, item) => acc + item.totalCents);
+
+    // Exact-penny constraint check over OCR-repaired tokens only: if an
+    // explicit subtotal exists and a single OCR-repaired item has a common
+    // digit-confusion offset, reconcile without ever altering clean digits.
+    if (subtotalCents != null &&
+        lineSum != subtotalCents &&
+        repairedItemIndices.isNotEmpty) {
+      final delta = subtotalCents - lineSum;
+      const validOffsets = {1, 2, 3, 5, 10, 20, 30, 50, 100, 200, 300, 500};
+      if (validOffsets.contains(delta.abs())) {
+        for (final idx in repairedItemIndices) {
+          final candidate = lineItems[idx];
+          final adjusted = candidate.totalCents + delta;
+          if (adjusted > 0) {
+            final unit = candidate.quantity > 0
+                ? (adjusted / candidate.quantity).round()
+                : adjusted;
+            lineItems[idx] = candidate.copyWith(
+              totalCents: adjusted,
+              unitPriceCents: unit,
+            );
+            lineSum = lineItems.fold<int>(0, (acc, item) => acc + item.totalCents);
+            break;
+          }
+        }
+      }
+    }
 
     final resolvedSubtotal = subtotalCents ?? lineSum;
     int resolvedTotal;
@@ -502,22 +536,33 @@ class ReceiptParser {
     return dt;
   }
 
-  static _SummaryMatch? _parseSummaryLine(String line) {
-    final upper = line.toUpperCase();
+  static final RegExp _fuzzyPriceTailRe = RegExp(
+    r'(?:^|\s)(\(?-?[\$€£]?\s*[0-9OolI|SB]{1,6}(?:,[0-9OolI|SB]{3})*\s*[.,]\s*[0-9OolI|SB]{2}(?:-|CR)?\)?)\s*([A-Z*]{0,2})$',
+    caseSensitive: false,
+  );
 
-    // Never confuse savings or item-count lines with monetary totals.
+  static String _normalizeSummaryKeyword(String rawLabel) {
+    var u = rawLabel.toUpperCase();
+    u = u.replaceAll(RegExp(r'\bSUB[\s-]?T[0O]TAL\b'), 'SUBTOTAL');
+    u = u.replaceAll(RegExp(r'\bGRAND\s+T[0O]TAL\b'), 'GRAND TOTAL');
+    u = u.replaceAll(RegExp(r'\bT[0O]TAL\b'), 'TOTAL');
+    return u.replaceAll(RegExp(r'[:\s]+$'), '').trim();
+  }
+
+  static _SummaryMatch? _parseSummaryLine(String line) {
+    // Never confuse savings, item counts, or suggested tip guides with totals.
     if (_isSavingsOrCountLine(line)) return null;
 
-    // Extract rightmost money value on the line.
-    final priceMatch = RegExp(
-      r'(-?[\$€£]?\s*\d{1,6}(?:,\d{3})*\.\d{2}-?)\s*(?:[A-Z]{1,3})?$',
-    ).firstMatch(line);
+    final priceMatch = _fuzzyPriceTailRe.firstMatch(line);
     if (priceMatch == null) return null;
 
-    final cents = parseDecimalToCents(priceMatch.group(1)!);
+    final parsed = parseFuzzyOcrDecimalToCents(priceMatch.group(1)!);
+    final cents = parsed.cents;
     if (cents == null) return null;
 
-    final labelPart = upper.substring(0, priceMatch.start).trim();
+    final labelPart = _normalizeSummaryKeyword(
+      line.substring(0, priceMatch.start),
+    );
     if (labelPart.isEmpty) return null;
 
     if (RegExp(r'\b(SUB[\s-]?TOTAL|MERCHANDISE\s+TOTAL|NET\s+TOTAL|ITEMS?\s+TOTAL)\b')
@@ -525,19 +570,22 @@ class ReceiptParser {
       return _SummaryMatch(_SummaryKind.subtotal, cents);
     }
 
-    if (RegExp(r'\b(SALES\s+TAX|STATE\s+TAX|CITY\s+TAX|LOCAL\s+TAX|COUNTY\s+TAX|GST|HST|PST|VAT|TAX\s*\d*|TAX\s*[\d.]+%)\b')
-            .hasMatch(labelPart) &&
+    if (RegExp(
+          r'\b(SALES\s+TAX|STATE\s+TAX|CITY\s+TAX|LOCAL\s+TAX|COUNTY\s+TAX|FOOD\s+TAX|NON-FOOD\s+TAX|GST|HST|PST|VAT|TAX(?:\s*\d+)?(?:\s*\(?[\d.]+%\)?)?)\b',
+        ).hasMatch(labelPart) &&
         !labelPart.contains('PRE-TAX') &&
         !labelPart.contains('BEFORE TAX')) {
       return _SummaryMatch(_SummaryKind.tax, cents);
     }
 
-    if (RegExp(r'\b(TIP|GRATUITY|SERVICE\s+CHARGE)\b').hasMatch(labelPart)) {
+    if (RegExp(r'\b(ADDL\s+TIP|AUTO\s+GRATUITY|GRATUITY|SERVICE\s+CHARGE|TIP)\b')
+        .hasMatch(labelPart)) {
       return _SummaryMatch(_SummaryKind.tip, cents);
     }
 
-    if (RegExp(r'^(GRAND\s+)?TOTAL(\s+DUE|\s+USD|\s+CAD|\s+EUR|\s+GBP|\s+SALE|\s+AMOUNT)?$|\b(BALANCE\s+DUE|AMOUNT\s+DUE|AMOUNT\s+CHARGED|ORDER\s+TOTAL|TOTAL\s+DUE|TOTAL\s+TO\s+PAY)\b')
-        .hasMatch(labelPart)) {
+    if (RegExp(
+      r'^(GRAND\s+)?TOTAL(\s+DUE|\s+USD|\s+CAD|\s+EUR|\s+GBP|\s+SALE|\s+AMOUNT)?$|\b(BALANCE\s+DUE|AMOUNT\s+DUE|AMOUNT\s+CHARGED|ORDER\s+TOTAL|TOTAL\s+DUE|TOTAL\s+TO\s+PAY|TOTAL\s+SALE)\b',
+    ).hasMatch(labelPart)) {
       return _SummaryMatch(_SummaryKind.total, cents);
     }
 
@@ -548,16 +596,21 @@ class ReceiptParser {
     // Examples:
     //   "1.50 lb @ $2.99/lb    4.49"
     //   "2 @ 3.50              7.00 T"
-    //   "3 x $1.25             3.75"
+    //   "3.502 gal @ $3.899/gal 13.65"
     final match = RegExp(
-      r'^(\d+(?:\.\d+)?)\s*(?:lb|lbs|kg|oz|ea|x)?\s*(?:@|x)\s*[\$€£]?\s*(\d+\.\d{2})(?:/[a-zA-Z]+)?\s+[\$€£]?\s*(\d+\.\d{2})\s*([A-Z*]{0,2})$',
+      r'^([0-9OolI]+(?:\.[0-9OolI]+)?)\s*(?:lb|lbs|kg|oz|ea|gal|gals|x)?\s*(?:@|x)\s*[\$€£]?\s*([0-9OolI]+\.[0-9OolI]{2,3})(?:/[a-zA-Z]+)?\s+[\$€£]?\s*([0-9OolI|SB]+\s*[.,]\s*[0-9OolI|SB]{2})\s*([A-Z*]{0,2})$',
       caseSensitive: false,
     ).firstMatch(line);
     if (match == null) return null;
 
     final qty = double.tryParse(match.group(1)!) ?? 1.0;
-    final unitCents = parseDecimalToCents(match.group(2)!);
-    final totalCents = parseDecimalToCents(match.group(3)!);
+    final unitRaw = match.group(2)!;
+    final unitDouble = double.tryParse(unitRaw);
+    final unitCents = unitDouble != null
+        ? (unitDouble * 100.0).round()
+        : parseFuzzyOcrDecimalToCents(unitRaw).cents;
+    final totalParsed = parseFuzzyOcrDecimalToCents(match.group(3)!);
+    final totalCents = totalParsed.cents;
     if (unitCents == null || totalCents == null) return null;
 
     final flag = (match.group(4) ?? '').toUpperCase();
@@ -567,21 +620,22 @@ class ReceiptParser {
       unitPriceCents: unitCents,
       totalCents: totalCents,
       taxable: taxable,
+      hadOcrRepair: totalParsed.hadOcrRepair,
     );
   }
 
-  static ReceiptLineItem? _parseSingleLineItem(
+  static ({ReceiptLineItem item, bool hadOcrRepair})? _parseSingleLineItem(
     String line, {
     required int itemIndex,
     String? merchantFallback,
   }) {
-    // Match trailing price with optional negative sign, parentheses, or tax code.
-    final priceMatch = RegExp(
-      r'\s+(\(?-?[\$€£]?\d{1,5}(?:,\d{3})*\.\d{2}-?\)?)\s*([A-Z*]{0,2})$',
-    ).firstMatch(line);
+    // Match trailing price with optional negative sign, CR credit, parentheses,
+    // comma decimal, split thermal space, OCR glyph confusion, or tax code.
+    final priceMatch = _fuzzyPriceTailRe.firstMatch(line);
     if (priceMatch == null) return null;
 
-    final cents = parseDecimalToCents(priceMatch.group(1)!);
+    final parsed = parseFuzzyOcrDecimalToCents(priceMatch.group(1)!);
+    final cents = parsed.cents;
     if (cents == null) return null;
 
     final flag = (priceMatch.group(2) ?? '').toUpperCase();
@@ -624,9 +678,9 @@ class ReceiptParser {
             .firstMatch(descPart);
         if (leadingInt != null) {
           final parsedQty = int.parse(leadingInt.group(1)!);
-          // Avoid treating store SKU numbers or sizes like "12 OZ" as quantity.
+          // Avoid treating store SKU numbers, sizes ("12 OZ"), or promos ("2 FOR $5") as quantity.
           final remainder = leadingInt.group(2)!;
-          if (!RegExp(r'^(oz|lb|lbs|pk|ct|pack|fl|ml|l|g|kg|gal|qt|pt)\b',
+          if (!RegExp(r'^(oz|lb|lbs|pk|ct|pack|fl|ml|l|g|kg|gal|qt|pt|for)\b',
                   caseSensitive: false)
               .hasMatch(remainder)) {
             quantity = parsedQty.toDouble();
@@ -647,20 +701,22 @@ class ReceiptParser {
       merchantFallback: merchantFallback,
     );
 
-    return ReceiptLineItem(
-      id: 'item-$itemIndex',
-      description: cleanedDesc,
-      quantity: quantity,
-      unitPriceCents: unitPriceCents,
-      totalCents: cents,
-      category: category,
-      taxable: taxable,
+    return (
+      item: ReceiptLineItem(
+        id: 'item-$itemIndex',
+        description: cleanedDesc,
+        quantity: quantity,
+        unitPriceCents: unitPriceCents,
+        totalCents: cents,
+        category: category,
+        taxable: taxable,
+      ),
+      hadOcrRepair: parsed.hadOcrRepair,
     );
   }
 
   static bool _endsWithPrice(String line) {
-    return RegExp(r'\s+\(?-?[\$€£]?\d{1,5}(?:,\d{3})*\.\d{2}-?\)?\s*[A-Z*]{0,2}$')
-        .hasMatch(line);
+    return _fuzzyPriceTailRe.hasMatch(line);
   }
 
   static bool _isDividerOrNoise(String line) {
@@ -672,7 +728,7 @@ class ReceiptParser {
   static bool _isSavingsOrCountLine(String line) {
     final upper = line.toUpperCase();
     return RegExp(
-      r'\b(YOU\s+SAVED|TOTAL\s+SAVINGS|MEMBER\s+SAVINGS|ITEMS?\s+SOLD|ITEM\s+COUNT|NUMBER\s+OF\s+ITEMS|POINTS\s+EARNED)\b',
+      r'\b(YOU\s+SAVED|TOTAL\s+SAVINGS|MEMBER\s+SAVINGS|ITEMS?\s+SOLD|ITEM\s+COUNT|NUMBER\s+OF\s+ITEMS|POINTS\s+EARNED|SUGGESTED\s+TIP|TIP\s+GUIDE|RECOMMENDED\s+TIP)\b',
     ).hasMatch(upper);
   }
 
@@ -966,10 +1022,12 @@ class _QtyPriceLine {
     required this.unitPriceCents,
     required this.totalCents,
     required this.taxable,
+    this.hadOcrRepair = false,
   });
 
   final double quantity;
   final int unitPriceCents;
   final int totalCents;
   final bool taxable;
+  final bool hadOcrRepair;
 }
