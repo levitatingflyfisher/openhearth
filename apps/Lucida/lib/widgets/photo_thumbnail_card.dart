@@ -1,16 +1,63 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
 import '../models/photo_asset.dart';
+import '../services/locked_folder_service.dart';
+import '../services/video_thumbnail_cache.dart';
 
-/// Visual photo renderer that displays real local image files when present, or
-/// a crisp film-toned placeholder frame when an indexed path is synthetic/demo,
-/// always applying the asset's live non-destructive [PhotoEditRecipe] matrix,
-/// rotation, crop aspect, and Snapchat-style caption/date-stamp overlays.
-class PhotoCanvasView extends StatelessWidget {
+/// Bounded LRU cache of `File(path).exists()` results so scrolling grids never
+/// execute blocking `existsSync()` syscalls on the UI thread during `build()`.
+class _SourceFileExistsCache {
+  static const int _maxEntries = 2048;
+  static final LinkedHashMap<String, bool> _cache =
+      LinkedHashMap<String, bool>();
+  static final Map<String, Future<bool>> _inFlight = <String, Future<bool>>{};
+
+  static bool? peek(String path) {
+    final val = _cache.remove(path);
+    if (val != null) {
+      _cache[path] = val;
+    }
+    return val;
+  }
+
+  static Future<bool> check(String path) {
+    final cached = peek(path);
+    if (cached != null) return Future<bool>.value(cached);
+    final pending = _inFlight[path];
+    if (pending != null) return pending;
+
+    final future = File(path).exists().then((exists) {
+      _inFlight.remove(path);
+      if (_cache.length >= _maxEntries) {
+        _cache.remove(_cache.keys.first);
+      }
+      _cache[path] = exists;
+      return exists;
+    }).catchError((Object _) {
+      _inFlight.remove(path);
+      return false;
+    });
+    _inFlight[path] = future;
+    return future;
+  }
+}
+
+/// Visual photo & video thumbnail renderer that displays real local image files
+/// (downscaled via `cacheWidth` to prevent full-resolution multi-megabyte GPU
+/// decoding in grids), real Android video key frames via [VideoThumbnailCache],
+/// or a film-toned fallback frame for synthetic assets.
+///
+/// Supports [blurPreview] for the Vault Settings Blurred Previews vs. Sharp Key
+/// Frames toggle, and skips `ColorFiltered` offscreen saveLayers on unedited
+/// photos.
+class PhotoCanvasView extends StatefulWidget {
   const PhotoCanvasView({
     super.key,
     required this.asset,
@@ -19,6 +66,9 @@ class PhotoCanvasView extends StatelessWidget {
     this.compact = false,
     this.applyAspectCrop = false,
     this.showDateStampOverlay = true,
+    this.blurPreview = false,
+    this.isLockedVault = false,
+    this.decodeWidth,
   });
 
   final PhotoAsset asset;
@@ -27,6 +77,99 @@ class PhotoCanvasView extends StatelessWidget {
   final bool compact;
   final bool applyAspectCrop;
   final bool showDateStampOverlay;
+  final bool blurPreview;
+  final bool isLockedVault;
+  final int? decodeWidth;
+
+  @override
+  State<PhotoCanvasView> createState() => _PhotoCanvasViewState();
+}
+
+class _PhotoCanvasViewState extends State<PhotoCanvasView> {
+  bool? _fileExists;
+  Uint8List? _videoKeyFrame;
+
+  int get _videoThumbMaxWidth =>
+      widget.blurPreview ? 128 : (widget.compact ? 320 : 640);
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveAsyncSources();
+  }
+
+  @override
+  void didUpdateWidget(covariant PhotoCanvasView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.asset.id != widget.asset.id ||
+        oldWidget.asset.sourcePath != widget.asset.sourcePath ||
+        oldWidget.asset.isVideo != widget.asset.isVideo ||
+        oldWidget.imageBytes != widget.imageBytes ||
+        oldWidget.blurPreview != widget.blurPreview ||
+        oldWidget.isLockedVault != widget.isLockedVault) {
+      _fileExists = null;
+      _videoKeyFrame = null;
+      _resolveAsyncSources();
+    }
+  }
+
+  void _resolveAsyncSources() {
+    final asset = widget.asset;
+    if (asset.isVideo) {
+      final cachedThumb = VideoThumbnailCache.instance.peek(
+        asset.id,
+        maxWidth: _videoThumbMaxWidth,
+        isLocked: widget.isLockedVault,
+      );
+      if (cachedThumb != null) {
+        _videoKeyFrame = cachedThumb;
+        return;
+      }
+      if (!widget.isLockedVault ||
+          (widget.imageBytes != null && widget.imageBytes!.isNotEmpty)) {
+        final targetId = asset.id;
+        unawaited(
+          VideoThumbnailCache.instance
+              .getKeyFrame(
+                assetId: asset.id,
+                sourcePath: widget.isLockedVault ? null : asset.sourcePath,
+                videoBytes: widget.imageBytes,
+                maxWidth: _videoThumbMaxWidth,
+                isLocked: widget.isLockedVault,
+              )
+              .then((frame) {
+            if (!mounted || widget.asset.id != targetId) return;
+            if (frame != null && frame.isNotEmpty) {
+              setState(() => _videoKeyFrame = frame);
+            }
+          }),
+        );
+      }
+      return;
+    }
+
+    if (widget.imageBytes != null && widget.imageBytes!.isNotEmpty) return;
+    if (asset.byteSize <= 128) {
+      _fileExists = false;
+      return;
+    }
+
+    final cachedExists = _SourceFileExistsCache.peek(asset.sourcePath);
+    if (cachedExists != null) {
+      _fileExists = cachedExists;
+      return;
+    }
+
+    final targetPath = asset.sourcePath;
+    unawaited(
+      _SourceFileExistsCache.check(targetPath).then((exists) {
+        if (!mounted || widget.asset.sourcePath != targetPath) return;
+        if (_fileExists != exists) {
+          setState(() => _fileExists = exists);
+        }
+      }),
+    );
+  }
 
   static List<Color> _paletteForSeed(int seed) {
     final palettes = <List<Color>>[
@@ -58,23 +201,63 @@ class PhotoCanvasView extends StatelessWidget {
     return palettes[seed.abs() % palettes.length];
   }
 
+  int? _resolveCacheWidth(BuildContext context) {
+    if (widget.decodeWidth != null) {
+      return widget.blurPreview
+          ? widget.decodeWidth!.clamp(64, 160)
+          : widget.decodeWidth;
+    }
+    if (widget.blurPreview) {
+      return widget.compact ? 96 : 144;
+    }
+    if (widget.compact) {
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      return (180 * dpr).round().clamp(240, 480);
+    }
+    return null;
+  }
+
   Widget _buildBaseImage(BuildContext context) {
+    final asset = widget.asset;
+    final cacheWidth = _resolveCacheWidth(context);
+
     if (asset.isVideo) {
+      final keyFrame = _videoKeyFrame;
+      if (keyFrame != null && keyFrame.isNotEmpty) {
+        return Image.memory(
+          keyFrame,
+          key: Key('video_keyframe_${asset.id}'),
+          fit: widget.fit,
+          cacheWidth: cacheWidth,
+          gaplessPlayback: true,
+          filterQuality:
+              widget.blurPreview ? FilterQuality.low : FilterQuality.medium,
+          errorBuilder: (_, _, _) => _buildArtFrame(context),
+        );
+      }
       return _buildArtFrame(context);
     }
-    if (imageBytes != null && imageBytes!.isNotEmpty) {
+
+    if (widget.imageBytes != null && widget.imageBytes!.isNotEmpty) {
       return Image.memory(
-        imageBytes!,
-        fit: fit,
+        widget.imageBytes!,
+        fit: widget.fit,
+        cacheWidth: cacheWidth,
         gaplessPlayback: true,
+        filterQuality:
+            widget.blurPreview ? FilterQuality.low : FilterQuality.medium,
         errorBuilder: (_, _, _) => _buildArtFrame(context),
       );
     }
-    final file = File(asset.sourcePath);
-    if (file.existsSync() && asset.byteSize > 128) {
+
+    if (_fileExists == true && asset.byteSize > 128) {
       return Image.file(
-        file,
-        fit: fit,
+        File(asset.sourcePath),
+        fit: widget.fit,
+        cacheWidth: cacheWidth,
+        gaplessPlayback: true,
+        filterQuality:
+            widget.blurPreview ? FilterQuality.low : FilterQuality.medium,
         errorBuilder: (_, _, _) => _buildArtFrame(context),
       );
     }
@@ -82,6 +265,7 @@ class PhotoCanvasView extends StatelessWidget {
   }
 
   Widget _buildArtFrame(BuildContext context) {
+    final asset = widget.asset;
     final colors = _paletteForSeed(asset.previewPaletteSeed);
     final theme = Theme.of(context);
     return DecoratedBox(
@@ -117,11 +301,11 @@ class PhotoCanvasView extends StatelessWidget {
           Center(
             child: Icon(
               _iconForAsset(asset),
-              size: compact ? 28 : 54,
+              size: widget.compact ? 28 : 54,
               color: Colors.white.withValues(alpha: 0.85),
             ),
           ),
-          if (!compact && asset.editRecipe.quickCaption.isEmpty)
+          if (!widget.compact && asset.editRecipe.quickCaption.isEmpty)
             Positioned(
               left: OhSpacing.md,
               right: OhSpacing.md,
@@ -165,16 +349,37 @@ class PhotoCanvasView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final asset = widget.asset;
     final recipe = asset.editRecipe;
-    Widget content = ColorFiltered(
-      colorFilter: ColorFilter.matrix(recipe.toColorMatrix()),
-      child: RotatedBox(
-        quarterTurns: recipe.quarterTurns % 4,
-        child: _buildBaseImage(context),
-      ),
-    );
+    Widget content = _buildBaseImage(context);
 
-    if (applyAspectCrop && recipe.cropAspect.ratio != null) {
+    final turns = recipe.quarterTurns % 4;
+    if (turns != 0) {
+      content = RotatedBox(quarterTurns: turns, child: content);
+    }
+
+    if (recipe.hasColorAdjustments) {
+      content = ColorFiltered(
+        colorFilter: ColorFilter.matrix(recipe.toColorMatrix()),
+        child: content,
+      );
+    }
+
+    if (widget.blurPreview) {
+      content = ClipRect(
+        child: ImageFiltered(
+          key: Key('blurred_preview_${asset.id}'),
+          imageFilter: ui.ImageFilter.blur(
+            sigmaX: 12.0,
+            sigmaY: 12.0,
+            tileMode: ui.TileMode.clamp,
+          ),
+          child: content,
+        ),
+      );
+    }
+
+    if (widget.applyAspectCrop && recipe.cropAspect.ratio != null) {
       content = AspectRatio(
         aspectRatio: recipe.cropAspect.ratio!,
         child: ClipRect(child: content),
@@ -193,13 +398,13 @@ class PhotoCanvasView extends StatelessWidget {
               width: double.infinity,
               color: Colors.black.withValues(alpha: 0.62),
               padding: EdgeInsets.symmetric(
-                horizontal: compact ? 6 : OhSpacing.md,
-                vertical: compact ? 3 : OhSpacing.xs,
+                horizontal: widget.compact ? 6 : OhSpacing.md,
+                vertical: widget.compact ? 3 : OhSpacing.xs,
               ),
               child: Text(
                 recipe.quickCaption,
                 textAlign: TextAlign.center,
-                maxLines: compact ? 1 : 2,
+                maxLines: widget.compact ? 1 : 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
                       color: Colors.white,
@@ -209,12 +414,12 @@ class PhotoCanvasView extends StatelessWidget {
             ),
           ),
         // Classic film camera date-stamp overlay (full-size canvas or when enabled)
-        if (recipe.showDateStamp && showDateStampOverlay)
+        if (recipe.showDateStamp && widget.showDateStampOverlay)
           Positioned(
-            right: compact ? 4 : OhSpacing.sm,
+            right: widget.compact ? 4 : OhSpacing.sm,
             bottom: recipe.quickCaption.isNotEmpty
-                ? (compact ? 24 : 40)
-                : (compact ? 4 : OhSpacing.sm),
+                ? (widget.compact ? 24 : 40)
+                : (widget.compact ? 4 : OhSpacing.sm),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
               decoration: BoxDecoration(
@@ -235,6 +440,92 @@ class PhotoCanvasView extends StatelessWidget {
   }
 }
 
+/// Lazily decrypts a single Locked Folder asset on demand in a background
+/// isolate ONLY when this widget is mounted in the viewport, backed by
+/// [LockedFolderService]'s bounded LRU cache.
+class LazyLockedPhotoView extends StatefulWidget {
+  const LazyLockedPhotoView({
+    super.key,
+    required this.lockedService,
+    required this.entry,
+    this.fit = BoxFit.cover,
+    this.compact = true,
+    this.showDateStampOverlay = false,
+    this.blurPreview = false,
+    this.decodeWidth,
+  });
+
+  final LockedFolderService lockedService;
+  final LockedFolderEntry entry;
+  final BoxFit fit;
+  final bool compact;
+  final bool showDateStampOverlay;
+  final bool blurPreview;
+  final int? decodeWidth;
+
+  @override
+  State<LazyLockedPhotoView> createState() => _LazyLockedPhotoViewState();
+}
+
+class _LazyLockedPhotoViewState extends State<LazyLockedPhotoView> {
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant LazyLockedPhotoView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.entry.asset.id != widget.entry.asset.id ||
+        oldWidget.lockedService != widget.lockedService) {
+      _bytes = null;
+      _loadIfNeeded();
+    }
+  }
+
+  void _loadIfNeeded() {
+    final assetId = widget.entry.asset.id;
+    final svc = widget.lockedService;
+    if (!svc.isUnlocked || !widget.entry.hasEncryptedBytes) return;
+
+    final cached = svc.peekDecryptedBytes(assetId);
+    if (cached != null) {
+      _bytes = cached;
+      return;
+    }
+
+    unawaited(
+      svc.getDecryptedBytes(assetId).then((bytes) {
+        if (!mounted || widget.entry.asset.id != assetId) return;
+        if (bytes != null && svc.isUnlocked) {
+          setState(() => _bytes = bytes);
+        }
+      }).catchError((Object _) {
+        // Corrupted or locked-mid-flight blob falls back cleanly to art frame.
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveBytes =
+        _bytes ?? widget.lockedService.peekDecryptedBytes(widget.entry.asset.id);
+    return PhotoCanvasView(
+      asset: widget.entry.asset,
+      imageBytes: effectiveBytes,
+      fit: widget.fit,
+      compact: widget.compact,
+      showDateStampOverlay: widget.showDateStampOverlay,
+      blurPreview: widget.blurPreview,
+      isLockedVault: true,
+      decodeWidth: widget.decodeWidth,
+    );
+  }
+}
+
 /// Crisp Instagram-style grid tile with Apple Photos stack badge, Corporate DAM
 /// star/pick/clearance indicators, and PunctumTemporis day-highlight badge.
 class PhotoGridTile extends StatelessWidget {
@@ -248,6 +539,7 @@ class PhotoGridTile extends StatelessWidget {
     this.isSelected = false,
     this.batchMode = false,
     this.showPunctumBadge = false,
+    this.blurPreview = false,
   });
 
   final PhotoAsset asset;
@@ -258,6 +550,7 @@ class PhotoGridTile extends StatelessWidget {
   final bool isSelected;
   final bool batchMode;
   final bool showPunctumBadge;
+  final bool blurPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -284,6 +577,7 @@ class PhotoGridTile extends StatelessWidget {
                 imageBytes: imageBytes,
                 compact: true,
                 showDateStampOverlay: false,
+                blurPreview: blurPreview,
               ),
               // Top-left: selection circle or burst stack count
               Positioned(

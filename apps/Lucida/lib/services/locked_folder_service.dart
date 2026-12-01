@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -5,22 +7,37 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
 import 'library_storage.dart';
+import 'video_thumbnail_cache.dart';
 
-/// Magic header for Lucida Locked Folder AEAD blobs (`LCL1`).
-const List<int> _kLockedBlobMagic = [0x4B, 0x53, 0x4C, 0x31];
+/// Magic header for legacy Lucida Locked Folder AEAD blobs (`KSL1`, JSON + base64).
+const List<int> _kLockedBlobMagicV1 = [0x4B, 0x53, 0x4C, 0x31];
+
+/// Magic header for binary-framed Lucida Locked Folder AEAD blobs (`KSL2`).
+/// Plaintext layout: `[uint32be metaJsonLen][metaJsonUtf8][rawAssetBytes]`.
+/// Eliminates the +33% base64 size bloat and multi-megabyte JSON string encoding
+/// while remaining 100% readable alongside legacy `KSL1` blobs.
+const List<int> _kLockedBlobMagicV2 = [0x4B, 0x53, 0x4C, 0x32];
+
 const int _kNonceLength = 12;
 const int _kMacLength = 16;
+
+const String _kBlobKeyDomain = 'openhearth.lucida_locked.blob-key.v1';
+const String _kIndexKeyDomain = 'openhearth.lucida_locked.index-key.v1';
+const String _kVerifierDomain = 'openhearth.lucida_locked.verifier.v1';
+const String _kIndexAad = 'lucida:locked:__index__';
 
 /// Thrown when an operation requires an unlocked Lucida Locked Folder.
 class LockedFolderLockedException implements Exception {
   const LockedFolderLockedException([
-    this.message = 'Locked Folder is locked. Unlock with your PIN or passphrase first.',
+    this.message =
+        'Locked Folder is locked. Unlock with your PIN or passphrase first.',
   ]);
 
   final String message;
@@ -140,6 +157,425 @@ class FolioVitalHandoff {
           .convert(toJson(includeBase64Bytes: includeBase64Bytes));
 }
 
+// -----------------------------------------------------------------------------
+// Top-level isolate crypto workers (run off the UI isolate via `compute`)
+// -----------------------------------------------------------------------------
+
+Uint8List _pbkdf2HmacSha512Worker({
+  required List<int> password,
+  required Uint8List salt,
+  required int iterations,
+  required int keyLength,
+}) {
+  final hmac = Hmac(sha512, password);
+  const hashLen = 64;
+  final blocks = (keyLength + hashLen - 1) ~/ hashLen;
+  final out = Uint8List(blocks * hashLen);
+
+  for (var blockIndex = 1; blockIndex <= blocks; blockIndex++) {
+    final saltWithIndex = Uint8List(salt.length + 4)
+      ..setRange(0, salt.length, salt);
+    saltWithIndex[salt.length] = (blockIndex >> 24) & 0xff;
+    saltWithIndex[salt.length + 1] = (blockIndex >> 16) & 0xff;
+    saltWithIndex[salt.length + 2] = (blockIndex >> 8) & 0xff;
+    saltWithIndex[salt.length + 3] = blockIndex & 0xff;
+
+    var u = Uint8List.fromList(hmac.convert(saltWithIndex).bytes);
+    final t = Uint8List.fromList(u);
+
+    for (var i = 1; i < iterations; i++) {
+      u = Uint8List.fromList(hmac.convert(u).bytes);
+      for (var j = 0; j < hashLen; j++) {
+        t[j] ^= u[j];
+      }
+    }
+    out.setRange((blockIndex - 1) * hashLen, blockIndex * hashLen, t);
+  }
+
+  return Uint8List.fromList(out.sublist(0, keyLength));
+}
+
+bool _constantTimeEqualsBytes(Uint8List a, Uint8List b) {
+  if (a.length != b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff == 0;
+}
+
+void _zeroizeBytes(Uint8List? buffer) {
+  if (buffer == null) return;
+  for (var i = 0; i < buffer.length; i++) {
+    buffer[i] = 0;
+  }
+}
+
+Future<Uint8List> _encryptBlobWithCipher(
+  EnvelopeCipher cipher,
+  Uint8List plaintext, {
+  required Uint8List key,
+  required String aad,
+  required List<int> magic,
+}) async {
+  final envelope = await cipher.encrypt(
+    plaintext,
+    key,
+    additionalData: Uint8List.fromList(utf8.encode(aad)),
+  );
+  final builder = BytesBuilder(copy: false)
+    ..add(magic)
+    ..add(envelope.nonce)
+    ..add(envelope.mac)
+    ..add(envelope.ciphertext);
+  return builder.takeBytes();
+}
+
+Future<({int formatVersion, Uint8List plaintext})> _decryptBlobWithCipher(
+  EnvelopeCipher cipher,
+  Uint8List raw, {
+  required Uint8List key,
+  required String aad,
+}) async {
+  final minLength = _kLockedBlobMagicV1.length + _kNonceLength + _kMacLength;
+  if (raw.length < minLength) {
+    throw const LockedFolderIntegrityException(
+      'Encrypted Locked Folder blob is truncated.',
+    );
+  }
+
+  var isV1 = true;
+  var isV2 = true;
+  for (var i = 0; i < _kLockedBlobMagicV1.length; i++) {
+    if (raw[i] != _kLockedBlobMagicV1[i]) isV1 = false;
+    if (raw[i] != _kLockedBlobMagicV2[i]) isV2 = false;
+  }
+  if (!isV1 && !isV2) {
+    throw const LockedFolderIntegrityException(
+      'Invalid Lucida Locked Folder blob magic header.',
+    );
+  }
+
+  final nonceStart = _kLockedBlobMagicV1.length;
+  final macStart = nonceStart + _kNonceLength;
+  final cipherStart = macStart + _kMacLength;
+
+  final envelope = CipherEnvelope(
+    nonce: Uint8List.sublistView(raw, nonceStart, macStart),
+    mac: Uint8List.sublistView(raw, macStart, cipherStart),
+    ciphertext: Uint8List.sublistView(raw, cipherStart),
+  );
+  try {
+    final plaintext = await cipher.decrypt(
+      envelope,
+      key,
+      additionalData: Uint8List.fromList(utf8.encode(aad)),
+    );
+    return (formatVersion: isV2 ? 2 : 1, plaintext: plaintext);
+  } on CryptoException {
+    throw const LockedFolderIntegrityException(
+      'AEAD authentication failed: wrong key, AAD mismatch, or tampered blob.',
+    );
+  }
+}
+
+Uint8List _encodeAssetV2Frame({
+  required Map<String, Object?> metaMap,
+  required Uint8List? sourceBytes,
+}) {
+  final metaBytes = Uint8List.fromList(utf8.encode(jsonEncode(metaMap)));
+  final lenHeader = Uint8List(4);
+  ByteData.sublistView(lenHeader).setUint32(0, metaBytes.length, Endian.big);
+  final builder = BytesBuilder(copy: false)
+    ..add(lenHeader)
+    ..add(metaBytes);
+  if (sourceBytes != null && sourceBytes.isNotEmpty) {
+    builder.add(sourceBytes);
+  }
+  return builder.takeBytes();
+}
+
+({Map<String, dynamic> meta, Uint8List? bytes}) _decodeAssetFrame(
+  int formatVersion,
+  Uint8List plaintext,
+) {
+  if (formatVersion == 2) {
+    if (plaintext.length < 4) {
+      throw const LockedFolderIntegrityException(
+        'Decrypted Locked Folder V2 payload header is truncated.',
+      );
+    }
+    final metaLen = ByteData.sublistView(plaintext, 0, 4).getUint32(0, Endian.big);
+    if (4 + metaLen > plaintext.length) {
+      throw const LockedFolderIntegrityException(
+        'Decrypted Locked Folder V2 payload length is malformed.',
+      );
+    }
+    final decoded = jsonDecode(
+      utf8.decode(Uint8List.sublistView(plaintext, 4, 4 + metaLen)),
+    );
+    if (decoded is! Map<String, dynamic>) {
+      throw const LockedFolderIntegrityException(
+        'Decrypted Locked Folder payload is malformed.',
+      );
+    }
+    final hasBytes = (decoded['hasEncryptedBytes'] as bool?) ?? false;
+    final payloadOffset = 4 + metaLen;
+    final bytes = (hasBytes || payloadOffset < plaintext.length)
+        ? Uint8List.fromList(Uint8List.sublistView(plaintext, payloadOffset))
+        : null;
+    return (meta: decoded, bytes: bytes);
+  }
+
+  // Legacy V1 (JSON + base64 contentBytesB64) for 100% backward compatibility.
+  final decoded = jsonDecode(utf8.decode(plaintext));
+  if (decoded is! Map<String, dynamic>) {
+    throw const LockedFolderIntegrityException(
+      'Decrypted Locked Folder payload is malformed.',
+    );
+  }
+  final rawB64 = decoded['contentBytesB64'] as String?;
+  final bytes = rawB64 == null ? null : Uint8List.fromList(base64Decode(rawB64));
+  return (meta: decoded, bytes: bytes);
+}
+
+class _SetupKeysRequest {
+  const _SetupKeysRequest({
+    required this.passphrase,
+    required this.salt,
+    required this.iterations,
+  });
+
+  final String passphrase;
+  final Uint8List salt;
+  final int iterations;
+}
+
+class _SetupKeysResult {
+  const _SetupKeysResult({
+    required this.verifier,
+    required this.blobKey,
+    required this.indexKey,
+  });
+
+  final Uint8List verifier;
+  final Uint8List blobKey;
+  final Uint8List indexKey;
+}
+
+Future<_SetupKeysResult> _setupKeysWorker(_SetupKeysRequest req) async {
+  final rootSecret = _pbkdf2HmacSha512Worker(
+    password: utf8.encode(req.passphrase),
+    salt: req.salt,
+    iterations: req.iterations,
+    keyLength: 32,
+  );
+  try {
+    final verifier = await KeyDerivation.deriveKey(
+      rootSecret,
+      domain: _kVerifierDomain,
+    );
+    final blobKey = await KeyDerivation.deriveKey(
+      rootSecret,
+      domain: _kBlobKeyDomain,
+    );
+    final indexKey = await KeyDerivation.deriveKey(
+      rootSecret,
+      domain: _kIndexKeyDomain,
+    );
+    return _SetupKeysResult(
+      verifier: verifier,
+      blobKey: blobKey,
+      indexKey: indexKey,
+    );
+  } finally {
+    _zeroizeBytes(rootSecret);
+  }
+}
+
+class _UnlockRequest {
+  const _UnlockRequest({
+    required this.passphrase,
+    required this.salt,
+    required this.storedVerifier,
+    required this.iterations,
+    required this.rawIndex,
+  });
+
+  final String passphrase;
+  final Uint8List salt;
+  final Uint8List storedVerifier;
+  final int iterations;
+  final Uint8List? rawIndex;
+}
+
+class _UnlockResult {
+  const _UnlockResult({
+    required this.matched,
+    this.blobKey,
+    this.indexKey,
+    this.indexMap,
+  });
+
+  final bool matched;
+  final Uint8List? blobKey;
+  final Uint8List? indexKey;
+  final Map<String, dynamic>? indexMap;
+}
+
+Future<_UnlockResult> _unlockWorker(_UnlockRequest req) async {
+  final rootSecret = _pbkdf2HmacSha512Worker(
+    password: utf8.encode(req.passphrase),
+    salt: req.salt,
+    iterations: req.iterations,
+    keyLength: 32,
+  );
+  try {
+    final candidateVerifier = await KeyDerivation.deriveKey(
+      rootSecret,
+      domain: _kVerifierDomain,
+    );
+    final matches = _constantTimeEqualsBytes(
+      candidateVerifier,
+      req.storedVerifier,
+    );
+    _zeroizeBytes(candidateVerifier);
+    if (!matches) {
+      return const _UnlockResult(matched: false);
+    }
+
+    final blobKey = await KeyDerivation.deriveKey(
+      rootSecret,
+      domain: _kBlobKeyDomain,
+    );
+    final indexKey = await KeyDerivation.deriveKey(
+      rootSecret,
+      domain: _kIndexKeyDomain,
+    );
+
+    Map<String, dynamic>? indexMap;
+    final rawIndex = req.rawIndex;
+    if (rawIndex != null) {
+      final cipher = EnvelopeCipher();
+      final decrypted = await _decryptBlobWithCipher(
+        cipher,
+        rawIndex,
+        key: indexKey,
+        aad: _kIndexAad,
+      );
+      final decoded = jsonDecode(utf8.decode(decrypted.plaintext));
+      if (decoded is! Map<String, dynamic>) {
+        throw const LockedFolderIntegrityException(
+          'Locked Folder index payload is not a JSON object.',
+        );
+      }
+      indexMap = decoded;
+    }
+
+    return _UnlockResult(
+      matched: true,
+      blobKey: blobKey,
+      indexKey: indexKey,
+      indexMap: indexMap,
+    );
+  } finally {
+    _zeroizeBytes(rootSecret);
+  }
+}
+
+class _EncryptIndexRequest {
+  const _EncryptIndexRequest({
+    required this.indexMap,
+    required this.indexKey,
+  });
+
+  final Map<String, Object?> indexMap;
+  final Uint8List indexKey;
+}
+
+Future<Uint8List> _encryptIndexWorker(_EncryptIndexRequest req) async {
+  final bytes = Uint8List.fromList(utf8.encode(jsonEncode(req.indexMap)));
+  return _encryptBlobWithCipher(
+    EnvelopeCipher(),
+    bytes,
+    key: req.indexKey,
+    aad: _kIndexAad,
+    magic: _kLockedBlobMagicV1,
+  );
+}
+
+class _SealAssetRequest {
+  const _SealAssetRequest({
+    required this.metaMap,
+    required this.sourceBytes,
+    required this.blobKey,
+    required this.aad,
+  });
+
+  final Map<String, Object?> metaMap;
+  final Uint8List? sourceBytes;
+  final Uint8List blobKey;
+  final String aad;
+}
+
+Future<Uint8List> _sealAssetWorker(_SealAssetRequest req) async {
+  final frame = _encodeAssetV2Frame(
+    metaMap: req.metaMap,
+    sourceBytes: req.sourceBytes,
+  );
+  return _encryptBlobWithCipher(
+    EnvelopeCipher(),
+    frame,
+    key: req.blobKey,
+    aad: req.aad,
+    magic: _kLockedBlobMagicV2,
+  );
+}
+
+class _DecryptAssetRequest {
+  const _DecryptAssetRequest({
+    required this.rawBlob,
+    required this.blobKey,
+    required this.aad,
+  });
+
+  final Uint8List rawBlob;
+  final Uint8List blobKey;
+  final String aad;
+}
+
+class _DecryptAssetResult {
+  const _DecryptAssetResult({
+    required this.meta,
+    required this.bytes,
+  });
+
+  final Map<String, dynamic> meta;
+  final Uint8List? bytes;
+}
+
+Future<_DecryptAssetResult> _decryptAssetWorker(_DecryptAssetRequest req) async {
+  final decrypted = await _decryptBlobWithCipher(
+    EnvelopeCipher(),
+    req.rawBlob,
+    key: req.blobKey,
+    aad: req.aad,
+  );
+  final parsed = _decodeAssetFrame(decrypted.formatVersion, decrypted.plaintext);
+  return _DecryptAssetResult(meta: parsed.meta, bytes: parsed.bytes);
+}
+
+bool _isFlutterWidgetTestHost() {
+  if (kReleaseMode || kProfileMode || kIsWeb) return false;
+  try {
+    return SchedulerBinding.instance.runtimeType
+        .toString()
+        .contains('TestWidgetsFlutterBinding');
+  } on Object {
+    return false;
+  }
+}
+
 /// AEAD-encrypted Locked Folder for sensitive photos (passports, ID scans,
 /// medical records, surprise gifts, private images).
 ///
@@ -150,6 +586,10 @@ class FolioVitalHandoff {
 /// - ChaCha20-Poly1305 AEAD (`EnvelopeCipher`) with per-asset AAD
 ///   `lucida:locked:<assetId>` so ciphertext cannot be swapped or tampered
 ///   with silently.
+/// - O(1) unlock and O(1) lock: unlock verifies PIN and loads the encrypted
+///   metadata index off the UI isolate without decrypting all N media blobs;
+///   individual photos decrypt lazily on demand into a bounded LRU cache that
+///   is zeroized immediately on lock.
 /// - Zero plaintext titles, captions, tags, people, or EXIF on disk.
 class LockedFolderService {
   LockedFolderService({
@@ -157,44 +597,56 @@ class LockedFolderService {
     EnvelopeCipher? cipher,
     Clock? lockedClock,
     int pbkdf2Iterations = defaultPbkdf2Iterations,
+    int maxCachedEntries = defaultMaxCachedEntries,
+    int maxCachedBytes = defaultMaxCachedBytes,
+    bool? useBackgroundIsolates,
   })  : _storage = storage,
         _cipher = cipher ?? EnvelopeCipher(),
+        _useIsolateCrypto = cipher == null &&
+            !kIsWeb &&
+            (useBackgroundIsolates ?? !_isFlutterWidgetTestHost()),
         _clock = lockedClock ?? const Clock(),
-        _pbkdf2Iterations = pbkdf2Iterations;
+        _pbkdf2Iterations = pbkdf2Iterations,
+        _maxCachedEntries = maxCachedEntries,
+        _maxCachedBytes = maxCachedBytes;
 
   static const String appDomain = 'lucida_locked';
   static const int minPassphraseLength = 4;
   static const int defaultPbkdf2Iterations = 4096;
+  static const int defaultMaxCachedEntries = 32;
+  static const int defaultMaxCachedBytes = 32 * 1024 * 1024; // 32 MiB
 
   static const String metaBlobKey = 'locked/meta.json';
   static const String indexBlobKey = 'locked/index.lclock';
-  static const String _indexAad = 'lucida:locked:__index__';
-
-  static const String _blobKeyDomain =
-      'openhearth.lucida_locked.blob-key.v1';
-  static const String _indexKeyDomain =
-      'openhearth.lucida_locked.index-key.v1';
-  static const String _verifierDomain =
-      'openhearth.lucida_locked.verifier.v1';
 
   final LucidaStorageBackend _storage;
   final EnvelopeCipher _cipher;
+  final bool _useIsolateCrypto;
   final Clock _clock;
   final int _pbkdf2Iterations;
+  final int _maxCachedEntries;
+  final int _maxCachedBytes;
   final Uuid _uuid = const Uuid();
 
   bool _isConfigured = false;
   int _lockedItemCount = 0;
+  int _sessionEpoch = 0;
   Uint8List? _blobKey;
   Uint8List? _indexKey;
   final Map<String, LockedFolderEntry> _entries = <String, LockedFolderEntry>{};
-  final Map<String, Uint8List> _decryptedBytesCache = <String, Uint8List>{};
+  final LinkedHashMap<String, Uint8List> _decryptedBytesCache =
+      LinkedHashMap<String, Uint8List>();
+  final Map<String, Future<Uint8List?>> _inFlightDecrypts =
+      <String, Future<Uint8List?>>{};
+  int _cachedBytesTotal = 0;
   final List<MemoryReel> _customLockedReels = <MemoryReel>[];
   final Set<String> _dismissedLockedReelIds = <String>{};
 
   bool get isConfigured => _isConfigured;
   bool get isUnlocked => _blobKey != null && _indexKey != null;
   int get lockedItemCount => isUnlocked ? _entries.length : _lockedItemCount;
+  int get cachedDecryptedEntryCount => _decryptedBytesCache.length;
+  int get cachedDecryptedBytesTotal => _cachedBytesTotal;
 
   /// Decrypted locked entries sorted newest-locked first. Empty when locked.
   List<LockedFolderEntry> get lockedEntries {
@@ -210,14 +662,19 @@ class LockedFolderService {
     return _entries[assetId];
   }
 
-  /// Synchronously peeks cached decrypted bytes for [assetId] while unlocked.
-  /// Always returns null when locked.
+  /// Synchronously peeks cached decrypted bytes for [assetId] while unlocked
+  /// and promotes it in the LRU cache. Always returns null when locked.
   Uint8List? peekDecryptedBytes(String assetId) {
     if (!isUnlocked) return null;
-    return _decryptedBytesCache[assetId];
+    final cached = _decryptedBytesCache.remove(assetId);
+    if (cached != null) {
+      _decryptedBytesCache[assetId] = cached;
+    }
+    return cached;
   }
 
-  /// Unmodifiable snapshot of decrypted bytes while unlocked. Empty when locked.
+  /// Unmodifiable snapshot of currently cached LRU decrypted bytes while
+  /// unlocked. Empty when locked.
   Map<String, Uint8List> get decryptedBytesSnapshot {
     if (!isUnlocked) return const {};
     return Map<String, Uint8List>.unmodifiable(_decryptedBytesCache);
@@ -276,8 +733,9 @@ class LockedFolderService {
 
   /// First-time setup: validates non-empty passphrase/PIN (minimum 4 chars),
   /// generates a 16-byte secure random salt, derives PBKDF2-HMAC-SHA512 + HKDF
-  /// verifier and AEAD vault subkeys, persists ONLY salt + verifier hash (never
-  /// plaintext PIN/passphrase), and leaves the folder unlocked.
+  /// verifier and AEAD vault subkeys off the UI isolate, persists ONLY salt +
+  /// verifier hash (never plaintext PIN/passphrase), and leaves the folder
+  /// unlocked.
   Future<void> setupPassphrase(String passphrase) async {
     final cleaned = passphrase.trim();
     if (cleaned.length < minPassphraseLength) {
@@ -287,61 +745,49 @@ class LockedFolderService {
     }
 
     final salt = _randomBytes(16);
-    final rootSecret = _pbkdf2HmacSha512(
-      password: utf8.encode(cleaned),
+    final req = _SetupKeysRequest(
+      passphrase: cleaned,
       salt: salt,
       iterations: _pbkdf2Iterations,
-      keyLength: 32,
+    );
+    final keys = _useIsolateCrypto
+        ? await compute(_setupKeysWorker, req)
+        : await _setupKeysWorker(req);
+
+    final metaMap = <String, Object?>{
+      'version': 1,
+      'appDomain': appDomain,
+      'kdf': 'pbkdf2-hmac-sha512',
+      'iterations': _pbkdf2Iterations,
+      'saltB64': base64Encode(salt),
+      'verifierB64': base64Encode(keys.verifier),
+      'createdAt': _clock.now().toUtc().toIso8601String(),
+    };
+    await _storage.writeLockedBlob(
+      metaBlobKey,
+      Uint8List.fromList(utf8.encode(jsonEncode(metaMap))),
     );
 
-    try {
-      final verifier = await KeyDerivation.deriveKey(
-        rootSecret,
-        domain: _verifierDomain,
-      );
-      final blobKey = await KeyDerivation.deriveKey(
-        rootSecret,
-        domain: _blobKeyDomain,
-      );
-      final indexKey = await KeyDerivation.deriveKey(
-        rootSecret,
-        domain: _indexKeyDomain,
-      );
+    _sessionEpoch++;
+    _zeroizeBytes(_blobKey);
+    _zeroizeBytes(_indexKey);
+    _clearDecryptedBytesCache();
+    _inFlightDecrypts.clear();
+    _blobKey = keys.blobKey;
+    _indexKey = keys.indexKey;
+    _entries.clear();
+    _customLockedReels.clear();
+    _dismissedLockedReelIds.clear();
+    _isConfigured = true;
+    _lockedItemCount = 0;
 
-      final metaMap = <String, Object?>{
-        'version': 1,
-        'appDomain': appDomain,
-        'kdf': 'pbkdf2-hmac-sha512',
-        'iterations': _pbkdf2Iterations,
-        'saltB64': base64Encode(salt),
-        'verifierB64': base64Encode(verifier),
-        'createdAt': _clock.now().toUtc().toIso8601String(),
-      };
-      await _storage.writeLockedBlob(
-        metaBlobKey,
-        Uint8List.fromList(utf8.encode(jsonEncode(metaMap))),
-      );
-
-      _zeroize(_blobKey);
-      _zeroize(_indexKey);
-      _clearDecryptedBytesCache();
-      _blobKey = blobKey;
-      _indexKey = indexKey;
-      _entries.clear();
-      _customLockedReels.clear();
-      _dismissedLockedReelIds.clear();
-      _isConfigured = true;
-      _lockedItemCount = 0;
-
-      await _persistEncryptedIndex();
-    } finally {
-      _zeroize(rootSecret);
-    }
+    await _persistEncryptedIndex();
   }
 
   /// Verifies [passphrase] against the stored salted PBKDF2-HMAC-SHA512
-  /// verifier. Returns `false` cleanly on wrong PIN without leaking key
-  /// material or changing lock state.
+  /// verifier and loads ONLY the encrypted metadata index in O(1) disk reads
+  /// (never decrypting all N photo blobs upfront). Returns `false` cleanly on
+  /// wrong PIN without leaking key material or changing lock state.
   Future<bool> unlock(String passphrase) async {
     final rawMeta = await _storage.readLockedBlob(metaBlobKey);
     if (rawMeta == null || rawMeta.isEmpty) {
@@ -364,104 +810,158 @@ class LockedFolderService {
     );
     final iterations =
         (decoded['iterations'] as num?)?.toInt() ?? _pbkdf2Iterations;
+    final rawIndex = await _storage.readLockedBlob(indexBlobKey);
 
-    final rootSecret = _pbkdf2HmacSha512(
-      password: utf8.encode(passphrase.trim()),
+    final _UnlockResult unlockResult;
+    if (_useIsolateCrypto) {
+      unlockResult = await compute(
+        _unlockWorker,
+        _UnlockRequest(
+          passphrase: passphrase.trim(),
+          salt: salt,
+          storedVerifier: storedVerifier,
+          iterations: iterations,
+          rawIndex: rawIndex,
+        ),
+      );
+    } else {
+      unlockResult = await _unlockWithCustomCipher(
+        passphrase: passphrase.trim(),
+        salt: salt,
+        storedVerifier: storedVerifier,
+        iterations: iterations,
+        rawIndex: rawIndex,
+      );
+    }
+
+    if (!unlockResult.matched) {
+      return false;
+    }
+
+    final loaded = <String, LockedFolderEntry>{};
+    final loadedReels = <MemoryReel>[];
+    final loadedDismissedReels = <String>{};
+    final idxMap = unlockResult.indexMap;
+    if (idxMap != null) {
+      final rawEntries = (idxMap['entries'] as List?) ?? const [];
+      for (final item in rawEntries) {
+        if (item is Map) {
+          final entry = LockedFolderEntry.fromJson(
+            Map<String, dynamic>.from(item),
+          );
+          loaded[entry.asset.id] = entry;
+        }
+      }
+      final rawReels = (idxMap['reels'] as List?) ?? const [];
+      for (final item in rawReels) {
+        if (item is Map) {
+          loadedReels.add(
+            MemoryReel.fromJson(
+              Map<String, dynamic>.from(item),
+              forceLocked: true,
+            ),
+          );
+        }
+      }
+      final rawDismissedReels =
+          (idxMap['dismissedReelIds'] as List?)?.cast<String>() ?? const [];
+      loadedDismissedReels.addAll(rawDismissedReels);
+    }
+
+    _sessionEpoch++;
+    _zeroizeBytes(_blobKey);
+    _zeroizeBytes(_indexKey);
+    _clearDecryptedBytesCache();
+    _inFlightDecrypts.clear();
+    _blobKey = unlockResult.blobKey;
+    _indexKey = unlockResult.indexKey;
+    _entries
+      ..clear()
+      ..addAll(loaded);
+    _customLockedReels
+      ..clear()
+      ..addAll(loadedReels);
+    _dismissedLockedReelIds
+      ..clear()
+      ..addAll(loadedDismissedReels);
+    _isConfigured = true;
+    _lockedItemCount = _entries.length;
+    return true;
+  }
+
+  Future<_UnlockResult> _unlockWithCustomCipher({
+    required String passphrase,
+    required Uint8List salt,
+    required Uint8List storedVerifier,
+    required int iterations,
+    required Uint8List? rawIndex,
+  }) async {
+    final rootSecret = _pbkdf2HmacSha512Worker(
+      password: utf8.encode(passphrase),
       salt: salt,
       iterations: iterations,
       keyLength: 32,
     );
-
     try {
       final candidateVerifier = await KeyDerivation.deriveKey(
         rootSecret,
-        domain: _verifierDomain,
+        domain: _kVerifierDomain,
       );
-      final matches = _constantTimeEquals(candidateVerifier, storedVerifier);
-      _zeroize(candidateVerifier);
+      final matches = _constantTimeEqualsBytes(
+        candidateVerifier,
+        storedVerifier,
+      );
+      _zeroizeBytes(candidateVerifier);
       if (!matches) {
-        return false;
+        return const _UnlockResult(matched: false);
       }
 
       final blobKey = await KeyDerivation.deriveKey(
         rootSecret,
-        domain: _blobKeyDomain,
+        domain: _kBlobKeyDomain,
       );
       final indexKey = await KeyDerivation.deriveKey(
         rootSecret,
-        domain: _indexKeyDomain,
+        domain: _kIndexKeyDomain,
       );
 
-      final loaded = <String, LockedFolderEntry>{};
-      final loadedReels = <MemoryReel>[];
-      final loadedDismissedReels = <String>{};
-      final rawIndex = await _storage.readLockedBlob(indexBlobKey);
+      Map<String, dynamic>? indexMap;
       if (rawIndex != null) {
-        final plain = await _decryptBlob(
+        final decrypted = await _decryptBlobWithCipher(
+          _cipher,
           rawIndex,
           key: indexKey,
-          aad: _indexAad,
+          aad: _kIndexAad,
         );
-        final idxMap = jsonDecode(utf8.decode(plain));
-        if (idxMap is! Map<String, dynamic>) {
+        final decoded = jsonDecode(utf8.decode(decrypted.plaintext));
+        if (decoded is! Map<String, dynamic>) {
           throw const LockedFolderIntegrityException(
             'Locked Folder index payload is not a JSON object.',
           );
         }
-        final rawEntries = (idxMap['entries'] as List?) ?? const [];
-        for (final item in rawEntries) {
-          if (item is Map) {
-            final entry = LockedFolderEntry.fromJson(
-              Map<String, dynamic>.from(item),
-            );
-            loaded[entry.asset.id] = entry;
-          }
-        }
-        final rawReels = (idxMap['reels'] as List?) ?? const [];
-        for (final item in rawReels) {
-          if (item is Map) {
-            loadedReels.add(
-              MemoryReel.fromJson(
-                Map<String, dynamic>.from(item),
-                forceLocked: true,
-              ),
-            );
-          }
-        }
-        final rawDismissedReels =
-            (idxMap['dismissedReelIds'] as List?)?.cast<String>() ?? const [];
-        loadedDismissedReels.addAll(rawDismissedReels);
+        indexMap = decoded;
       }
-
-      _zeroize(_blobKey);
-      _zeroize(_indexKey);
-      _clearDecryptedBytesCache();
-      _blobKey = blobKey;
-      _indexKey = indexKey;
-      _entries
-        ..clear()
-        ..addAll(loaded);
-      _customLockedReels
-        ..clear()
-        ..addAll(loadedReels);
-      _dismissedLockedReelIds
-        ..clear()
-        ..addAll(loadedDismissedReels);
-      _isConfigured = true;
-      _lockedItemCount = _entries.length;
-      await _preloadDecryptedBytes();
-      return true;
+      return _UnlockResult(
+        matched: true,
+        blobKey: blobKey,
+        indexKey: indexKey,
+        indexMap: indexMap,
+      );
     } finally {
-      _zeroize(rootSecret);
+      _zeroizeBytes(rootSecret);
     }
   }
 
-  /// Immediately zeros all in-memory cryptographic keys and clears decrypted
-  /// Locked Folder metadata, decrypted photo bytes, and locked reels.
+  /// Immediately zeros all in-memory cryptographic keys and clears the bounded
+  /// LRU decrypted byte cache, locked video key-frame cache, metadata entries,
+  /// and locked reels in O(1) constant time with zero disk I/O.
   void lock() {
-    _zeroize(_blobKey);
-    _zeroize(_indexKey);
+    _sessionEpoch++;
+    _zeroizeBytes(_blobKey);
+    _zeroizeBytes(_indexKey);
     _clearDecryptedBytesCache();
+    _inFlightDecrypts.clear();
+    VideoThumbnailCache.instance.evictLockedEntries();
     _blobKey = null;
     _indexKey = null;
     _lockedItemCount = _entries.isNotEmpty ? _entries.length : _lockedItemCount;
@@ -472,46 +972,94 @@ class LockedFolderService {
 
   void _clearDecryptedBytesCache() {
     for (final buf in _decryptedBytesCache.values) {
-      _zeroize(buf);
+      _zeroizeBytes(buf);
     }
     _decryptedBytesCache.clear();
+    _cachedBytesTotal = 0;
   }
 
-  Future<void> _preloadDecryptedBytes() async {
-    if (!isUnlocked) return;
-    for (final entry in _entries.values) {
-      if (!entry.hasEncryptedBytes) continue;
-      try {
-        final decrypted = await decryptLockedAsset(entry.asset.id);
-        if (decrypted.bytes != null && isUnlocked) {
-          _decryptedBytesCache[entry.asset.id] = decrypted.bytes!;
-        }
-      } on Object {
-        // Leave individual corrupted blob uncached; surfaced if opened directly.
+  void _putDecryptedCache(String assetId, Uint8List bytes) {
+    if (!isUnlocked) {
+      _zeroizeBytes(bytes);
+      return;
+    }
+    final existing = _decryptedBytesCache.remove(assetId);
+    if (existing != null) {
+      _cachedBytesTotal -= existing.length;
+      if (!identical(existing, bytes)) {
+        _zeroizeBytes(existing);
+      }
+    }
+    if (bytes.length > _maxCachedBytes || _maxCachedEntries <= 0) {
+      return;
+    }
+    while (_decryptedBytesCache.isNotEmpty &&
+        (_decryptedBytesCache.length >= _maxCachedEntries ||
+            _cachedBytesTotal + bytes.length > _maxCachedBytes)) {
+      final oldestKey = _decryptedBytesCache.keys.first;
+      final evicted = _decryptedBytesCache.remove(oldestKey);
+      if (evicted != null) {
+        _cachedBytesTotal -= evicted.length;
+        _zeroizeBytes(evicted);
+      }
+    }
+    _decryptedBytesCache[assetId] = bytes;
+    _cachedBytesTotal += bytes.length;
+  }
+
+  void _removeDecryptedCache(String assetId) {
+    final removed = _decryptedBytesCache.remove(assetId);
+    if (removed != null) {
+      _cachedBytesTotal -= removed.length;
+      _zeroizeBytes(removed);
+    }
+  }
+
+  /// Lazily decrypts and caches image/video bytes for [assetId] in a background
+  /// isolate while unlocked. Concurrent calls for the same [assetId] share a
+  /// single in-flight decryption future; if [lock] is called before decryption
+  /// finishes, the stale plaintext buffer is zeroized and discarded.
+  Future<Uint8List?> getDecryptedBytes(String assetId) async {
+    _requireUnlocked();
+    final cached = peekDecryptedBytes(assetId);
+    if (cached != null) return cached;
+
+    final existingFuture = _inFlightDecrypts[assetId];
+    if (existingFuture != null) return existingFuture;
+
+    final epoch = _sessionEpoch;
+    final future = _decryptBytesForCache(assetId, epoch);
+    _inFlightDecrypts[assetId] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightDecrypts[assetId], future)) {
+        _inFlightDecrypts.remove(assetId);
       }
     }
   }
 
-  /// Loads and caches decrypted image bytes for [assetId] while unlocked.
-  Future<Uint8List?> getDecryptedBytes(String assetId) async {
-    _requireUnlocked();
-    final cached = _decryptedBytesCache[assetId];
-    if (cached != null) return cached;
+  Future<Uint8List?> _decryptBytesForCache(String assetId, int epoch) async {
     final decrypted = await decryptLockedAsset(assetId);
     final bytes = decrypted.bytes;
-    if (bytes != null && isUnlocked) {
-      _decryptedBytesCache[assetId] = bytes;
+    if (bytes == null) return null;
+    if (!isUnlocked || _sessionEpoch != epoch) {
+      _zeroizeBytes(bytes);
+      return null;
     }
+    _putDecryptedCache(assetId, bytes);
     return bytes;
   }
 
   /// Encrypts [asset]'s full sensitive metadata and raw image bytes (when
-  /// available) into `locked/<assetId>.lclock` with ChaCha20-Poly1305 AEAD and
-  /// AAD `lucida:locked:<assetId>`. Optionally shreds open source bytes.
+  /// available) into `locked/<assetId>.lclock` using binary-framed `KSL2`
+  /// ChaCha20-Poly1305 AEAD and AAD `lucida:locked:<assetId>` off the UI
+  /// isolate. Optionally shreds open source bytes.
   Future<LockedFolderEntry> lockAsset(
     PhotoAsset asset, {
     Uint8List? fileBytes,
     bool removeOpenBytes = true,
+    bool persistIndex = true,
   }) async {
     _requireUnlocked();
 
@@ -519,8 +1067,6 @@ class LockedFolderService {
         fileBytes ?? await _storage.readSourceFileBytes(asset.sourcePath);
     final now = _clock.now().toUtc();
 
-    // Store the full un-scrubbed asset inside the AEAD payload so restoring
-    // returns every title, caption, person, tag, rating, EXIF, and recipe intact.
     final preservedAsset = asset.copyWith(
       isLocked: false,
       isArchived: false,
@@ -528,18 +1074,17 @@ class LockedFolderService {
       clearDeletedAt: true,
     );
 
-    final payloadMap = <String, Object?>{
-      'version': 1,
+    final metaMap = <String, Object?>{
+      'version': 2,
       'lockedAt': now.toIso8601String(),
       'asset': preservedAsset.toJson(),
       'hasEncryptedBytes': sourceBytes != null,
       'openBytesRemoved': removeOpenBytes && sourceBytes != null,
-      if (sourceBytes != null) 'contentBytesB64': base64Encode(sourceBytes),
     };
 
-    final plaintext = Uint8List.fromList(utf8.encode(jsonEncode(payloadMap)));
-    final sealed = await _encryptBlob(
-      plaintext,
+    final sealed = await _sealAssetBlob(
+      metaMap: metaMap,
+      sourceBytes: sourceBytes,
       key: _blobKey!,
       aad: blobAad(asset.id),
     );
@@ -557,48 +1102,101 @@ class LockedFolderService {
     );
     _entries[asset.id] = entry;
     if (sourceBytes != null) {
-      _decryptedBytesCache[asset.id] = Uint8List.fromList(sourceBytes);
+      _putDecryptedCache(asset.id, Uint8List.fromList(sourceBytes));
     }
     _lockedItemCount = _entries.length;
-    await _persistEncryptedIndex();
+    if (persistIndex) {
+      await _persistEncryptedIndex();
+    }
     return entry;
   }
 
+  /// Encrypts multiple [assets] into the Locked Folder and persists the
+  /// encrypted metadata index ONCE at the end instead of K times.
+  Future<List<LockedFolderEntry>> lockAssets(
+    List<PhotoAsset> assets, {
+    bool removeOpenBytes = true,
+  }) async {
+    _requireUnlocked();
+    final entries = <LockedFolderEntry>[];
+    for (final asset in assets) {
+      final entry = await lockAsset(
+        asset,
+        removeOpenBytes: removeOpenBytes,
+        persistIndex: false,
+      );
+      entries.add(entry);
+    }
+    if (entries.isNotEmpty) {
+      await _persistEncryptedIndex();
+    }
+    return entries;
+  }
+
   /// Decrypts and verifies the AEAD blob for [assetId] without removing it from
-  /// the Locked Folder. Rejects any 1-bit tamper or AAD mismatch.
+  /// the Locked Folder. Transparently supports both legacy `KSL1` (JSON+base64)
+  /// and binary-framed `KSL2` blobs, rejecting any 1-bit tamper or AAD
+  /// mismatch.
   Future<({PhotoAsset asset, Uint8List? bytes, LockedFolderEntry entry})>
       decryptLockedAsset(String assetId) async {
     _requireUnlocked();
+    final keySnapshot = Uint8List.fromList(_blobKey!);
     final sealed = await _storage.readLockedBlob(blobStorageKey(assetId));
     if (sealed == null) {
+      _zeroizeBytes(keySnapshot);
       throw LockedFolderIntegrityException(
         'Encrypted Locked Folder blob is missing for "$assetId".',
       );
     }
-    final plaintext = await _decryptBlob(
-      sealed,
-      key: _blobKey!,
-      aad: blobAad(assetId),
-    );
-    final decoded = jsonDecode(utf8.decode(plaintext));
-    if (decoded is! Map<String, dynamic>) {
-      throw const LockedFolderIntegrityException(
-        'Decrypted Locked Folder payload is malformed.',
+
+    try {
+      final _DecryptAssetResult parsed;
+      if (_useIsolateCrypto) {
+        parsed = await compute(
+          _decryptAssetWorker,
+          _DecryptAssetRequest(
+            rawBlob: sealed,
+            blobKey: keySnapshot,
+            aad: blobAad(assetId),
+          ),
+        );
+      } else {
+        final decrypted = await _decryptBlobWithCipher(
+          _cipher,
+          sealed,
+          key: keySnapshot,
+          aad: blobAad(assetId),
+        );
+        final frame = _decodeAssetFrame(
+          decrypted.formatVersion,
+          decrypted.plaintext,
+        );
+        parsed = _DecryptAssetResult(meta: frame.meta, bytes: frame.bytes);
+      }
+
+      final blobAsset = PhotoAsset.fromJson(
+        Map<String, dynamic>.from(parsed.meta['asset'] as Map),
+      ).copyWith(isLocked: false);
+      // Prefer authoritative in-index metadata when present so metadata-only
+      // updates (favorite, rating, tags, edits, revisions) are always current
+      // without re-encrypting multi-megabyte media blobs on every tap.
+      final indexed = _entries[assetId];
+      final effectiveAsset = indexed?.asset ?? blobAsset;
+      final lockedAt = indexed?.lockedAt ??
+          DateTime.parse(parsed.meta['lockedAt'] as String).toUtc();
+      final bytes = parsed.bytes;
+      final entry = LockedFolderEntry(
+        asset: effectiveAsset,
+        lockedAt: lockedAt,
+        hasEncryptedBytes: bytes != null,
+        openBytesRemoved:
+            indexed?.openBytesRemoved ??
+            ((parsed.meta['openBytesRemoved'] as bool?) ?? false),
       );
+      return (asset: effectiveAsset, bytes: bytes, entry: entry);
+    } finally {
+      _zeroizeBytes(keySnapshot);
     }
-    final asset = PhotoAsset.fromJson(
-      Map<String, dynamic>.from(decoded['asset'] as Map),
-    ).copyWith(isLocked: false);
-    final rawB64 = decoded['contentBytesB64'] as String?;
-    final bytes = rawB64 == null ? null : Uint8List.fromList(base64Decode(rawB64));
-    final lockedAt = DateTime.parse(decoded['lockedAt'] as String).toUtc();
-    final entry = LockedFolderEntry(
-      asset: asset,
-      lockedAt: lockedAt,
-      hasEncryptedBytes: bytes != null,
-      openBytesRemoved: (decoded['openBytesRemoved'] as bool?) ?? false,
-    );
-    return (asset: asset, bytes: bytes, entry: entry);
   }
 
   /// Decrypts `locked/<assetId>.lclock` (verifying Poly1305 AEAD tag and AAD),
@@ -619,7 +1217,7 @@ class LockedFolderService {
     }
     await _storage.deleteLockedBlob(blobStorageKey(assetId));
     _entries.remove(assetId);
-    _zeroize(_decryptedBytesCache.remove(assetId));
+    _removeDecryptedCache(assetId);
     _removeAssetFromLockedReels(assetId);
     _lockedItemCount = _entries.length;
     await _persistEncryptedIndex();
@@ -627,8 +1225,9 @@ class LockedFolderService {
   }
 
   /// Updates metadata, tags, favorites, ratings, or non-destructive edits on a
-  /// locked photo while unlocked, appending a revision entry and re-sealing the
-  /// AEAD `.lclock` blob without touching the original encrypted image bytes.
+  /// locked photo while unlocked, appending a revision entry and persisting
+  /// ONLY the encrypted `locked/index.lclock` metadata index without re-reading
+  /// or re-encrypting multi-megabyte photo/video bytes.
   Future<LockedFolderEntry> updateLockedAsset(
     PhotoAsset updated, {
     String? customRevisionSummary,
@@ -638,40 +1237,19 @@ class LockedFolderService {
     if (currentEntry == null) {
       throw StateError('Locked photo not found: ${updated.id}');
     }
-    final bytes =
-        _decryptedBytesCache[updated.id] ?? (await decryptLockedAsset(updated.id)).bytes;
     final nextAsset = _recordLockedRevision(
       currentEntry.asset,
       updated.copyWith(isLocked: false),
       customSummary: customRevisionSummary,
     );
 
-    final payloadMap = <String, Object?>{
-      'version': 1,
-      'lockedAt': currentEntry.lockedAt.toUtc().toIso8601String(),
-      'asset': nextAsset.toJson(),
-      'hasEncryptedBytes': bytes != null,
-      'openBytesRemoved': currentEntry.openBytesRemoved,
-      if (bytes != null) 'contentBytesB64': base64Encode(bytes),
-    };
-    final plaintext = Uint8List.fromList(utf8.encode(jsonEncode(payloadMap)));
-    final sealed = await _encryptBlob(
-      plaintext,
-      key: _blobKey!,
-      aad: blobAad(nextAsset.id),
-    );
-    await _storage.writeLockedBlob(blobStorageKey(nextAsset.id), sealed);
-
     final updatedEntry = LockedFolderEntry(
       asset: nextAsset,
       lockedAt: currentEntry.lockedAt,
-      hasEncryptedBytes: bytes != null,
+      hasEncryptedBytes: currentEntry.hasEncryptedBytes,
       openBytesRemoved: currentEntry.openBytesRemoved,
     );
     _entries[nextAsset.id] = updatedEntry;
-    if (bytes != null) {
-      _decryptedBytesCache[nextAsset.id] = Uint8List.fromList(bytes);
-    }
     await _persistEncryptedIndex();
     return updatedEntry;
   }
@@ -720,14 +1298,14 @@ class LockedFolderService {
     _requireUnlocked();
     final current = _entries[assetId];
     if (current == null) return null;
-    Uint8List? bytes = _decryptedBytesCache[assetId];
+    Uint8List? bytes = peekDecryptedBytes(assetId);
     if (bytes == null && current.hasEncryptedBytes) {
       bytes = (await decryptLockedAsset(assetId)).bytes;
     }
     final bytesCopy = bytes == null ? null : Uint8List.fromList(bytes);
     await _storage.deleteLockedBlob(blobStorageKey(assetId));
     _entries.remove(assetId);
-    _zeroize(_decryptedBytesCache.remove(assetId));
+    _removeDecryptedCache(assetId);
     _removeAssetFromLockedReels(assetId);
     _lockedItemCount = _entries.length;
     await _persistEncryptedIndex();
@@ -825,9 +1403,10 @@ class LockedFolderService {
         PhotoRevisionManifest(
           originalSha256Hex: pinnedHash,
           originalSourcePath: previous.sourcePath,
-          managedVaultPath: previous.storageMode == LibraryStorageMode.managedVersioned
-              ? previous.sourcePath
-              : null,
+          managedVaultPath:
+              previous.storageMode == LibraryStorageMode.managedVersioned
+                  ? previous.sourcePath
+                  : null,
           createdAt: previous.importedAt,
           revisions: List<PhotoRevisionEntry>.unmodifiable([
             PhotoRevisionEntry.fromAsset(
@@ -945,71 +1524,62 @@ class LockedFolderService {
       'reels': [for (final r in _customLockedReels) r.toJson()],
       'dismissedReelIds': _dismissedLockedReelIds.toList()..sort(),
     };
-    final bytes = Uint8List.fromList(utf8.encode(jsonEncode(map)));
-    final sealed = await _encryptBlob(
-      bytes,
-      key: _indexKey!,
-      aad: _indexAad,
-    );
-    await _storage.writeLockedBlob(indexBlobKey, sealed);
-  }
-
-  Future<Uint8List> _encryptBlob(
-    Uint8List plaintext, {
-    required Uint8List key,
-    required String aad,
-  }) async {
-    final envelope = await _cipher.encrypt(
-      plaintext,
-      key,
-      additionalData: Uint8List.fromList(utf8.encode(aad)),
-    );
-    final builder = BytesBuilder(copy: false)
-      ..add(_kLockedBlobMagic)
-      ..add(envelope.nonce)
-      ..add(envelope.mac)
-      ..add(envelope.ciphertext);
-    return builder.takeBytes();
-  }
-
-  Future<Uint8List> _decryptBlob(
-    Uint8List raw, {
-    required Uint8List key,
-    required String aad,
-  }) async {
-    final minLength = _kLockedBlobMagic.length + _kNonceLength + _kMacLength;
-    if (raw.length < minLength) {
-      throw const LockedFolderIntegrityException(
-        'Encrypted Locked Folder blob is truncated.',
-      );
-    }
-    for (var i = 0; i < _kLockedBlobMagic.length; i++) {
-      if (raw[i] != _kLockedBlobMagic[i]) {
-        throw const LockedFolderIntegrityException(
-          'Invalid Lucida Locked Folder blob magic header.',
+    final indexKeyCopy = Uint8List.fromList(_indexKey!);
+    try {
+      final Uint8List sealed;
+      if (_useIsolateCrypto) {
+        sealed = await compute(
+          _encryptIndexWorker,
+          _EncryptIndexRequest(indexMap: map, indexKey: indexKeyCopy),
+        );
+      } else {
+        final bytes = Uint8List.fromList(utf8.encode(jsonEncode(map)));
+        sealed = await _encryptBlobWithCipher(
+          _cipher,
+          bytes,
+          key: indexKeyCopy,
+          aad: _kIndexAad,
+          magic: _kLockedBlobMagicV1,
         );
       }
+      await _storage.writeLockedBlob(indexBlobKey, sealed);
+    } finally {
+      _zeroizeBytes(indexKeyCopy);
     }
-    final nonceStart = _kLockedBlobMagic.length;
-    final macStart = nonceStart + _kNonceLength;
-    final cipherStart = macStart + _kMacLength;
+  }
 
-    final envelope = CipherEnvelope(
-      nonce: Uint8List.sublistView(raw, nonceStart, macStart),
-      mac: Uint8List.sublistView(raw, macStart, cipherStart),
-      ciphertext: Uint8List.sublistView(raw, cipherStart),
-    );
+  Future<Uint8List> _sealAssetBlob({
+    required Map<String, Object?> metaMap,
+    required Uint8List? sourceBytes,
+    required Uint8List key,
+    required String aad,
+  }) async {
+    final keyCopy = Uint8List.fromList(key);
     try {
-      return await _cipher.decrypt(
-        envelope,
-        key,
-        additionalData: Uint8List.fromList(utf8.encode(aad)),
+      if (_useIsolateCrypto) {
+        return await compute(
+          _sealAssetWorker,
+          _SealAssetRequest(
+            metaMap: metaMap,
+            sourceBytes: sourceBytes,
+            blobKey: keyCopy,
+            aad: aad,
+          ),
+        );
+      }
+      final frame = _encodeAssetV2Frame(
+        metaMap: metaMap,
+        sourceBytes: sourceBytes,
       );
-    } on CryptoException catch (e) {
-      throw LockedFolderIntegrityException(
-        'AEAD authentication failed: wrong key, AAD mismatch, or tampered blob.',
-        cause: e,
+      return await _encryptBlobWithCipher(
+        _cipher,
+        frame,
+        key: keyCopy,
+        aad: aad,
+        magic: _kLockedBlobMagicV2,
       );
+    } finally {
+      _zeroizeBytes(keyCopy);
     }
   }
 
@@ -1060,56 +1630,5 @@ class LockedFolderService {
     return Uint8List.fromList(
       List<int>.generate(length, (_) => rng.nextInt(256)),
     );
-  }
-
-  /// Standard RFC 2898 PBKDF2-HMAC-SHA512 using pinned `package:crypto`.
-  static Uint8List _pbkdf2HmacSha512({
-    required List<int> password,
-    required Uint8List salt,
-    required int iterations,
-    required int keyLength,
-  }) {
-    final hmac = Hmac(sha512, password);
-    const hashLen = 64; // SHA-512 digest length in bytes
-    final blocks = (keyLength + hashLen - 1) ~/ hashLen;
-    final out = Uint8List(blocks * hashLen);
-
-    for (var blockIndex = 1; blockIndex <= blocks; blockIndex++) {
-      final saltWithIndex = Uint8List(salt.length + 4)
-        ..setRange(0, salt.length, salt);
-      saltWithIndex[salt.length] = (blockIndex >> 24) & 0xff;
-      saltWithIndex[salt.length + 1] = (blockIndex >> 16) & 0xff;
-      saltWithIndex[salt.length + 2] = (blockIndex >> 8) & 0xff;
-      saltWithIndex[salt.length + 3] = blockIndex & 0xff;
-
-      var u = Uint8List.fromList(hmac.convert(saltWithIndex).bytes);
-      final t = Uint8List.fromList(u);
-
-      for (var i = 1; i < iterations; i++) {
-        u = Uint8List.fromList(hmac.convert(u).bytes);
-        for (var j = 0; j < hashLen; j++) {
-          t[j] ^= u[j];
-        }
-      }
-      out.setRange((blockIndex - 1) * hashLen, blockIndex * hashLen, t);
-    }
-
-    return Uint8List.fromList(out.sublist(0, keyLength));
-  }
-
-  static bool _constantTimeEquals(Uint8List a, Uint8List b) {
-    if (a.length != b.length) return false;
-    var diff = 0;
-    for (var i = 0; i < a.length; i++) {
-      diff |= a[i] ^ b[i];
-    }
-    return diff == 0;
-  }
-
-  static void _zeroize(Uint8List? buffer) {
-    if (buffer == null) return;
-    for (var i = 0; i < buffer.length; i++) {
-      buffer[i] = 0;
-    }
   }
 }

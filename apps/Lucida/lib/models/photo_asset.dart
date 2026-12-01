@@ -326,6 +326,14 @@ class PhotoEditRecipe {
       quickCaption.isEmpty &&
       !showDateStamp;
 
+  /// True only when a non-identity color matrix pass is required. Skipping
+  /// [ColorFiltered] on unedited tiles avoids an offscreen saveLayer per tile.
+  bool get hasColorAdjustments =>
+      filmPreset != FilmPreset.natural ||
+      exposure.abs() >= 0.001 ||
+      warmth.abs() >= 0.001 ||
+      contrast.abs() >= 0.001;
+
   /// Composes the selected film LUT with exposure, contrast, and warmth into a
   /// single 4x5 Flutter [ColorFilter.matrix].
   List<double> toColorMatrix() {
@@ -524,6 +532,31 @@ enum LibraryStorageMode {
     return LibraryStorageMode.values.firstWhere(
       (m) => m.name == raw,
       orElse: () => LibraryStorageMode.indexInPlace,
+    );
+  }
+}
+
+/// Controls how photo and video preview thumbnails render inside grids and
+/// lists before an item is opened full-screen.
+enum ThumbnailPreviewMode {
+  sharpKeyFrames(
+    'Sharp key frames',
+    'Show crisp photo and video key-frame thumbnails in grids.',
+  ),
+  blurredPreviews(
+    'Blurred previews',
+    'Show soft-blurred privacy previews in grids until opened.',
+  );
+
+  const ThumbnailPreviewMode(this.label, this.description);
+
+  final String label;
+  final String description;
+
+  static ThumbnailPreviewMode fromName(String? raw) {
+    return ThumbnailPreviewMode.values.firstWhere(
+      (m) => m.name == raw,
+      orElse: () => ThumbnailPreviewMode.sharpKeyFrames,
     );
   }
 }

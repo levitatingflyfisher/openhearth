@@ -434,6 +434,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                                 ),
                                                 child: _ThrowbackCard(
                                                   memory: mem,
+                                                  blurPreview: state
+                                                      .blurPreviewThumbnails,
                                                   onTap: () =>
                                                       _openThrowbackReel(mem),
                                                 ),
@@ -630,6 +632,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                             isSelected: isSelected,
                                             showPunctumBadge:
                                                 state.punctumBridgeEnabled,
+                                            blurPreview:
+                                                state.blurPreviewThumbnails,
                                             onTap: () {
                                               if (state.batchMode) {
                                                 notifier
@@ -761,10 +765,12 @@ class _ThrowbackCard extends StatelessWidget {
   const _ThrowbackCard({
     required this.memory,
     required this.onTap,
+    this.blurPreview = false,
   });
 
   final ThrowbackMemory memory;
   final VoidCallback onTap;
+  final bool blurPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -785,6 +791,7 @@ class _ThrowbackCard extends StatelessWidget {
                 asset: memory.cover,
                 compact: true,
                 showDateStampOverlay: false,
+                blurPreview: blurPreview,
               ),
               DecoratedBox(
                 decoration: BoxDecoration(

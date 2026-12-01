@@ -2,11 +2,14 @@ package com.openhearth.lucida
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -14,7 +17,9 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -25,6 +30,8 @@ class MainActivity : FlutterActivity() {
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private val videoSessions = mutableMapOf<Long, LucidaVideoTextureSession>()
+    private val thumbnailExecutor = Executors.newFixedThreadPool(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private fun requiredReadMediaPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -105,6 +112,20 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
+                    "extractVideoKeyFrame" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        val sourcePath = args["sourcePath"] as? String
+                        val videoBytes = (args["videoBytes"] as? ByteArray)?.copyOf()
+                        val maxWidth = ((args["maxWidth"] as? Number)?.toInt() ?: 320).coerceIn(64, 960)
+                        thumbnailExecutor.execute {
+                            val jpeg = extractVideoKeyFrameBytes(sourcePath, videoBytes, maxWidth)
+                            videoBytes?.fill(0)
+                            mainHandler.post {
+                                result.success(jpeg)
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -139,12 +160,73 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        thumbnailExecutor.shutdownNow()
         val sessions = videoSessions.values.toList()
         videoSessions.clear()
         for (session in sessions) {
             session.dispose()
         }
         super.onDestroy()
+    }
+
+    private fun extractVideoKeyFrameBytes(
+        sourcePath: String?,
+        videoBytes: ByteArray?,
+        maxWidth: Int,
+    ): ByteArray? {
+        val retriever = MediaMetadataRetriever()
+        var ds: ByteArrayMediaDataSource? = null
+        var bitmap: Bitmap? = null
+        try {
+            if (videoBytes != null && videoBytes.isNotEmpty()) {
+                ds = ByteArrayMediaDataSource(videoBytes.copyOf())
+                retriever.setDataSource(ds)
+            } else if (!sourcePath.isNullOrEmpty() && File(sourcePath).exists()) {
+                retriever.setDataSource(sourcePath)
+            } else {
+                return null
+            }
+
+            bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    0L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    maxWidth,
+                    maxWidth,
+                )
+            } else {
+                val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (raw != null && raw.width > maxWidth) {
+                    val ratio = maxWidth.toFloat() / raw.width.toFloat()
+                    val scaledH = (raw.height * ratio).toInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(raw, maxWidth, scaledH, true)
+                    if (scaled !== raw) raw.recycle()
+                    scaled
+                } else {
+                    raw
+                }
+            }
+
+            val bmp = bitmap ?: return null
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            return out.toByteArray()
+        } catch (_: Exception) {
+            return null
+        } finally {
+            try {
+                bitmap?.recycle()
+            } catch (_: Exception) {
+            }
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+            try {
+                ds?.close()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(

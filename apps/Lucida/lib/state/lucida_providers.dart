@@ -148,7 +148,13 @@ class LucidaState {
     this.dismissedOpenReelIds = const {},
     this.dismissedLockedReelIds = const {},
     this.smartAlbums = const [],
+    this.smartAlbumCounts = const {},
     this.burstStacks = const [],
+    this.stackByCoverId = const {},
+    this.filteredLibraryAssets = const [],
+    this.timelineSections = const [],
+    this.openAssetsById = const {},
+    this.lockedEntriesById = const {},
     this.throwbacks = const [],
     this.peopleClusters = const [],
     this.placeClusters = const [],
@@ -167,6 +173,7 @@ class LucidaState {
     this.localMlEnabled = true,
     this.punctumBridgeEnabled = true,
     this.storageMode = LibraryStorageMode.indexInPlace,
+    this.thumbnailPreviewMode = ThumbnailPreviewMode.sharpKeyFrames,
     this.samplePhotoCount = 0,
     this.hasSamplePhotos = false,
     this.mlQueueStatus = const MlIndexQueueStatus(
@@ -196,7 +203,13 @@ class LucidaState {
   final Set<String> dismissedOpenReelIds;
   final Set<String> dismissedLockedReelIds;
   final List<SmartAlbum> smartAlbums;
+  final Map<String, int> smartAlbumCounts;
   final List<BurstStack> burstStacks;
+  final Map<String, BurstStack> stackByCoverId;
+  final List<PhotoAsset> filteredLibraryAssets;
+  final List<TimelineSection> timelineSections;
+  final Map<String, PhotoAsset> openAssetsById;
+  final Map<String, LockedFolderEntry> lockedEntriesById;
   final List<ThrowbackMemory> throwbacks;
   final List<PersonCluster> peopleClusters;
   final List<OfflinePlaceCluster> placeClusters;
@@ -215,43 +228,35 @@ class LucidaState {
   final bool localMlEnabled;
   final bool punctumBridgeEnabled;
   final LibraryStorageMode storageMode;
+  final ThumbnailPreviewMode thumbnailPreviewMode;
   final int samplePhotoCount;
   final bool hasSamplePhotos;
   final MlIndexQueueStatus mlQueueStatus;
   final IntegrityAuditReport? lastIntegrityAudit;
   final Object? error;
 
-  /// Finds an open photo (main Library or Archived shelf) by [id].
-  /// Never returns deleted or Locked Folder items.
-  PhotoAsset? findOpenAsset(String id) {
-    for (final a in assets) {
-      if (a.id == id) return a;
-    }
-    for (final a in archivedAssets) {
-      if (a.id == id) return a;
-    }
-    return null;
-  }
+  bool get blurPreviewThumbnails =>
+      thumbnailPreviewMode == ThumbnailPreviewMode.blurredPreviews;
 
-  /// Finds a decrypted Locked Folder entry by [id]. Always returns null when
-  /// the Locked Folder is locked.
+  /// Finds an open photo (main Library or Archived shelf) by [id] in O(1).
+  /// Never returns deleted or Locked Folder items.
+  PhotoAsset? findOpenAsset(String id) => openAssetsById[id];
+
+  /// Finds a decrypted Locked Folder entry by [id] in O(1). Always returns
+  /// null when the Locked Folder is locked.
   LockedFolderEntry? findLockedEntry(String id) {
     if (!lockedFolderUnlocked) return null;
-    for (final e in lockedEntries) {
-      if (e.asset.id == id) return e;
-    }
-    return null;
+    return lockedEntriesById[id];
   }
 
-  /// Map from best-shot asset ID to its [BurstStack] for stack badges on the grid.
-  Map<String, BurstStack> get stackByCoverId => {
-        for (final s in burstStacks)
-          if (s.isMultiShot) s.bestShot.id: s,
-      };
-
-  /// Assets currently visible in the Library grid after applying [activeFilter]
-  /// and burst-stack collapsing.
-  List<PhotoAsset> get filteredLibraryAssets {
+  static List<PhotoAsset> computeFilteredLibraryAssets({
+    required List<PhotoAsset> assets,
+    required List<BurstStack> burstStacks,
+    required LibraryFilter activeFilter,
+    required bool collapseBurstStacks,
+    required Set<String> expandedStackIds,
+    required Set<String> importedPunctumDays,
+  }) {
     List<PhotoAsset> base;
     switch (activeFilter) {
       case LibraryFilter.all:
@@ -295,11 +300,9 @@ class LucidaState {
         }
       }
     }
+    if (hiddenMembers.isEmpty) return base;
     return base.where((a) => !hiddenMembers.contains(a.id)).toList();
   }
-
-  List<TimelineSection> get timelineSections =>
-      MemorySearchService.groupTimeline(filteredLibraryAssets, zoomLevel);
 
   LucidaState copyWith({
     bool? isInitialized,
@@ -317,7 +320,13 @@ class LucidaState {
     Set<String>? dismissedOpenReelIds,
     Set<String>? dismissedLockedReelIds,
     List<SmartAlbum>? smartAlbums,
+    Map<String, int>? smartAlbumCounts,
     List<BurstStack>? burstStacks,
+    Map<String, BurstStack>? stackByCoverId,
+    List<PhotoAsset>? filteredLibraryAssets,
+    List<TimelineSection>? timelineSections,
+    Map<String, PhotoAsset>? openAssetsById,
+    Map<String, LockedFolderEntry>? lockedEntriesById,
     List<ThrowbackMemory>? throwbacks,
     List<PersonCluster>? peopleClusters,
     List<OfflinePlaceCluster>? placeClusters,
@@ -336,6 +345,7 @@ class LucidaState {
     bool? localMlEnabled,
     bool? punctumBridgeEnabled,
     LibraryStorageMode? storageMode,
+    ThumbnailPreviewMode? thumbnailPreviewMode,
     int? samplePhotoCount,
     bool? hasSamplePhotos,
     MlIndexQueueStatus? mlQueueStatus,
@@ -361,7 +371,14 @@ class LucidaState {
       dismissedLockedReelIds:
           dismissedLockedReelIds ?? this.dismissedLockedReelIds,
       smartAlbums: smartAlbums ?? this.smartAlbums,
+      smartAlbumCounts: smartAlbumCounts ?? this.smartAlbumCounts,
       burstStacks: burstStacks ?? this.burstStacks,
+      stackByCoverId: stackByCoverId ?? this.stackByCoverId,
+      filteredLibraryAssets:
+          filteredLibraryAssets ?? this.filteredLibraryAssets,
+      timelineSections: timelineSections ?? this.timelineSections,
+      openAssetsById: openAssetsById ?? this.openAssetsById,
+      lockedEntriesById: lockedEntriesById ?? this.lockedEntriesById,
       throwbacks: throwbacks ?? this.throwbacks,
       peopleClusters: peopleClusters ?? this.peopleClusters,
       placeClusters: placeClusters ?? this.placeClusters,
@@ -381,6 +398,7 @@ class LucidaState {
       localMlEnabled: localMlEnabled ?? this.localMlEnabled,
       punctumBridgeEnabled: punctumBridgeEnabled ?? this.punctumBridgeEnabled,
       storageMode: storageMode ?? this.storageMode,
+      thumbnailPreviewMode: thumbnailPreviewMode ?? this.thumbnailPreviewMode,
       samplePhotoCount: samplePhotoCount ?? this.samplePhotoCount,
       hasSamplePhotos: hasSamplePhotos ?? this.hasSamplePhotos,
       mlQueueStatus: mlQueueStatus ?? this.mlQueueStatus,
@@ -427,7 +445,12 @@ class LucidaNotifier extends Notifier<LucidaState> {
 
   Future<void> setStorageMode(LibraryStorageMode mode) async {
     await ref.read(lucidaLibraryServiceProvider).setStorageMode(mode);
-    _sync(clearError: true);
+    state = state.copyWith(storageMode: mode, clearError: true);
+  }
+
+  Future<void> setThumbnailPreviewMode(ThumbnailPreviewMode mode) async {
+    await ref.read(lucidaLibraryServiceProvider).setThumbnailPreviewMode(mode);
+    state = state.copyWith(thumbnailPreviewMode: mode, clearError: true);
   }
 
   Future<PhotoAsset> revertAssetToRevision(
@@ -467,12 +490,16 @@ class LucidaNotifier extends Notifier<LucidaState> {
         mediaType: photo.mediaType,
         durationMs: photo.durationMs,
         skipIfDuplicate: true,
+        persist: false,
       );
       if (res.isExactDuplicate) {
         duplicates++;
       } else {
         imported++;
       }
+    }
+    if (imported > 0) {
+      await svc.persistNow();
     }
     _sync(clearError: true);
 
@@ -571,15 +598,52 @@ class LucidaNotifier extends Notifier<LucidaState> {
   }
 
   void setZoomLevel(TimelineZoomLevel zoom) {
-    state = state.copyWith(zoomLevel: zoom);
+    final sections = MemorySearchService.groupTimeline(
+      state.filteredLibraryAssets,
+      zoom,
+    );
+    state = state.copyWith(zoomLevel: zoom, timelineSections: sections);
   }
 
   void setFilter(LibraryFilter filter) {
-    state = state.copyWith(activeFilter: filter);
+    final filtered = LucidaState.computeFilteredLibraryAssets(
+      assets: state.assets,
+      burstStacks: state.burstStacks,
+      activeFilter: filter,
+      collapseBurstStacks: state.collapseBurstStacks,
+      expandedStackIds: state.expandedStackIds,
+      importedPunctumDays: state.importedPunctumDays,
+    );
+    final sections = MemorySearchService.groupTimeline(
+      filtered,
+      state.zoomLevel,
+    );
+    state = state.copyWith(
+      activeFilter: filter,
+      filteredLibraryAssets: filtered,
+      timelineSections: sections,
+    );
   }
 
   void toggleCollapseStacks() {
-    state = state.copyWith(collapseBurstStacks: !state.collapseBurstStacks);
+    final nextCollapse = !state.collapseBurstStacks;
+    final filtered = LucidaState.computeFilteredLibraryAssets(
+      assets: state.assets,
+      burstStacks: state.burstStacks,
+      activeFilter: state.activeFilter,
+      collapseBurstStacks: nextCollapse,
+      expandedStackIds: state.expandedStackIds,
+      importedPunctumDays: state.importedPunctumDays,
+    );
+    final sections = MemorySearchService.groupTimeline(
+      filtered,
+      state.zoomLevel,
+    );
+    state = state.copyWith(
+      collapseBurstStacks: nextCollapse,
+      filteredLibraryAssets: filtered,
+      timelineSections: sections,
+    );
   }
 
   void toggleStackExpanded(String stackId) {
@@ -589,7 +653,23 @@ class LucidaNotifier extends Notifier<LucidaState> {
     } else {
       next.add(stackId);
     }
-    state = state.copyWith(expandedStackIds: next);
+    final filtered = LucidaState.computeFilteredLibraryAssets(
+      assets: state.assets,
+      burstStacks: state.burstStacks,
+      activeFilter: state.activeFilter,
+      collapseBurstStacks: state.collapseBurstStacks,
+      expandedStackIds: next,
+      importedPunctumDays: state.importedPunctumDays,
+    );
+    final sections = MemorySearchService.groupTimeline(
+      filtered,
+      state.zoomLevel,
+    );
+    state = state.copyWith(
+      expandedStackIds: next,
+      filteredLibraryAssets: filtered,
+      timelineSections: sections,
+    );
   }
 
   void toggleBatchMode([bool? enabled]) {
@@ -712,19 +792,25 @@ class LucidaNotifier extends Notifier<LucidaState> {
     await ref
         .read(lucidaLockedFolderServiceProvider)
         .setupPassphrase(passphrase);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
   }
 
   Future<bool> unlockLockedFolder(String passphrase) async {
     final ok =
         await ref.read(lucidaLockedFolderServiceProvider).unlock(passphrase);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
     return ok;
   }
 
   void lockLockedFolder() {
     ref.read(lucidaLockedFolderServiceProvider).lock();
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
+  }
+
+  /// Refreshes ONLY Locked Folder state without recomputing open-library
+  /// stacks, throwbacks, clusters, or search indices.
+  void refreshLockedFolderState() {
+    _syncLockedFolderOnly(clearError: true);
   }
 
   /// Encrypts [assetId] into the AEAD Locked Folder and removes it completely
@@ -747,14 +833,13 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final ids = state.selectedIds.toList();
     final lib = ref.read(lucidaLibraryServiceProvider);
     final lockedSvc = ref.read(lucidaLockedFolderServiceProvider);
-    final moved = <LockedFolderEntry>[];
-    for (final id in ids) {
-      final asset = lib.getAsset(id);
-      if (asset == null) continue;
-      final entry = await lockedSvc.lockAsset(asset, removeOpenBytes: true);
-      await lib.removeAssetForLockedFolder(id);
-      moved.add(entry);
-    }
+    final targets = <PhotoAsset>[
+      for (final id in ids)
+        if (lib.getAsset(id) != null) lib.getAsset(id)!,
+    ];
+    if (targets.isEmpty) return const [];
+    final moved = await lockedSvc.lockAssets(targets, removeOpenBytes: true);
+    await lib.removeAssetsForLockedFolder(targets.map((a) => a.id));
     state = state.copyWith(batchMode: false, selectedIds: const {});
     _sync(clearError: true);
     return moved;
@@ -787,7 +872,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final entry = await ref
         .read(lucidaLockedFolderServiceProvider)
         .updateLockedAsset(updated);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
     return entry;
   }
 
@@ -798,7 +883,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final entry = await ref
         .read(lucidaLockedFolderServiceProvider)
         .revertLockedAssetToRevision(assetId, revisionNumber);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
     return entry;
   }
 
@@ -808,7 +893,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final removed = await ref
         .read(lucidaLockedFolderServiceProvider)
         .deleteLockedAsset(assetId);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
     return removed;
   }
 
@@ -819,7 +904,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final entry = await ref
         .read(lucidaLockedFolderServiceProvider)
         .restoreDeletedLockedAsset(asset, bytes);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
     return entry;
   }
 
@@ -830,7 +915,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final reel = await ref
         .read(lucidaLockedFolderServiceProvider)
         .addLockedReel(title: title, assetIds: assetIds);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
     return reel;
   }
 
@@ -838,14 +923,14 @@ class LucidaNotifier extends Notifier<LucidaState> {
     await ref
         .read(lucidaLockedFolderServiceProvider)
         .deleteLockedReel(reelId);
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
   }
 
   Future<void> restoreDismissedLockedReels() async {
     await ref
         .read(lucidaLockedFolderServiceProvider)
         .restoreDismissedLockedReels();
-    _sync(clearError: true);
+    _syncLockedFolderOnly(clearError: true);
   }
 
   Future<MemoryReel> addOpenReel({
@@ -884,12 +969,8 @@ class LucidaNotifier extends Notifier<LucidaState> {
 
   Future<List<PhotoAsset>> softDeleteSelected() async {
     final ids = state.selectedIds.toList();
-    final removed = <PhotoAsset>[];
     final svc = ref.read(lucidaLibraryServiceProvider);
-    for (final id in ids) {
-      final del = await svc.softDeleteAsset(id);
-      if (del != null) removed.add(del);
-    }
+    final removed = await svc.softDeleteAssets(ids);
     state = state.copyWith(batchMode: false, selectedIds: const {});
     _sync(clearError: true);
     return removed;
@@ -897,9 +978,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
 
   Future<void> restoreAssets(Iterable<String> assetIds) async {
     final svc = ref.read(lucidaLibraryServiceProvider);
-    for (final id in assetIds) {
-      await svc.restoreAsset(id);
-    }
+    await svc.restoreAssets(assetIds);
     _sync(clearError: true);
   }
 
@@ -1010,6 +1089,25 @@ class LucidaNotifier extends Notifier<LucidaState> {
     );
   }
 
+  void _syncLockedFolderOnly({bool clearError = false}) {
+    final lockedSvc = ref.read(lucidaLockedFolderServiceProvider);
+    final entries = lockedSvc.lockedEntries;
+    final entriesById = <String, LockedFolderEntry>{
+      for (final e in entries) e.asset.id: e,
+    };
+    state = state.copyWith(
+      lockedFolderConfigured: lockedSvc.isConfigured,
+      lockedFolderUnlocked: lockedSvc.isUnlocked,
+      lockedFolderCount: lockedSvc.lockedItemCount,
+      lockedEntries: entries,
+      lockedEntriesById: Map<String, LockedFolderEntry>.unmodifiable(entriesById),
+      lockedDecryptedBytes: lockedSvc.decryptedBytesSnapshot,
+      lockedReels: lockedSvc.lockedReels,
+      dismissedLockedReelIds: lockedSvc.dismissedLockedReelIds,
+      clearError: clearError,
+    );
+  }
+
   void _sync({bool? isInitialized, bool clearError = false}) {
     final svc = ref.read(lucidaLibraryServiceProvider);
     final lockedSvc = ref.read(lucidaLockedFolderServiceProvider);
@@ -1017,6 +1115,36 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final archived = svc.archivedAssets;
     final now = ref.read(lucidaClockProvider).now().toUtc();
     final stacks = MemorySearchService.buildBurstStacks(active);
+    final stackByCover = <String, BurstStack>{
+      for (final s in stacks)
+        if (s.isMultiShot) s.bestShot.id: s,
+    };
+    final importedPunctum = svc.importedPunctumDays;
+    final filtered = LucidaState.computeFilteredLibraryAssets(
+      assets: active,
+      burstStacks: stacks,
+      activeFilter: state.activeFilter,
+      collapseBurstStacks: state.collapseBurstStacks,
+      expandedStackIds: state.expandedStackIds,
+      importedPunctumDays: importedPunctum,
+    );
+    final sections = MemorySearchService.groupTimeline(
+      filtered,
+      state.zoomLevel,
+    );
+    final openById = <String, PhotoAsset>{
+      for (final a in active) a.id: a,
+      for (final a in archived) a.id: a,
+    };
+    final lockedEntries = lockedSvc.lockedEntries;
+    final lockedById = <String, LockedFolderEntry>{
+      for (final e in lockedEntries) e.asset.id: e,
+    };
+    final smartAlbums = svc.smartAlbums;
+    final albumCounts = <String, int>{
+      for (final album in smartAlbums)
+        album.id: DamService.filterByQuery(active, album.queryExpression).length,
+    };
     final throwbacks = MemorySearchService.buildMemories(
       active,
       now,
@@ -1027,12 +1155,14 @@ class LucidaNotifier extends Notifier<LucidaState> {
     final people = MemorySearchService.buildPeopleClusters(active);
     final places = MemorySearchService.buildPlaceClusters(active);
     final dupes = svc.findDuplicates();
-    final hits = MemorySearchService.search(
-      assets: svc.allNonDeletedAssets,
-      query: state.searchQuery,
-      embedder: ref.read(semanticEmbedderProvider),
-      includeArchived: state.includeArchivedInSearch,
-    );
+    final hits = state.searchQuery.trim().isEmpty
+        ? const <MemorySearchHit>[]
+        : MemorySearchService.search(
+            assets: svc.allNonDeletedAssets,
+            query: state.searchQuery,
+            embedder: ref.read(semanticEmbedderProvider),
+            includeArchived: state.includeArchivedInSearch,
+          );
 
     state = state.copyWith(
       isInitialized: isInitialized ?? state.isInitialized,
@@ -1043,24 +1173,31 @@ class LucidaNotifier extends Notifier<LucidaState> {
       lockedFolderConfigured: lockedSvc.isConfigured,
       lockedFolderUnlocked: lockedSvc.isUnlocked,
       lockedFolderCount: lockedSvc.lockedItemCount,
-      lockedEntries: lockedSvc.lockedEntries,
+      lockedEntries: lockedEntries,
+      lockedEntriesById: Map<String, LockedFolderEntry>.unmodifiable(lockedById),
       lockedDecryptedBytes: lockedSvc.decryptedBytesSnapshot,
       lockedReels: lockedSvc.lockedReels,
       openReels: svc.openReels,
       dismissedOpenReelIds: svc.dismissedOpenReelIds,
       dismissedLockedReelIds: lockedSvc.dismissedLockedReelIds,
-      smartAlbums: svc.smartAlbums,
+      smartAlbums: smartAlbums,
+      smartAlbumCounts: Map<String, int>.unmodifiable(albumCounts),
       burstStacks: stacks,
+      stackByCoverId: Map<String, BurstStack>.unmodifiable(stackByCover),
+      filteredLibraryAssets: filtered,
+      timelineSections: sections,
+      openAssetsById: Map<String, PhotoAsset>.unmodifiable(openById),
       throwbacks: throwbacks,
       peopleClusters: people,
       placeClusters: places,
       duplicateGroups: dupes,
       indexedFolders: svc.indexedFolders,
-      importedPunctumDays: svc.importedPunctumDays,
+      importedPunctumDays: importedPunctum,
       searchHits: hits,
       localMlEnabled: svc.localMlEnabled,
       punctumBridgeEnabled: svc.punctumBridgeEnabled,
       storageMode: svc.storageMode,
+      thumbnailPreviewMode: svc.thumbnailPreviewMode,
       samplePhotoCount: svc.samplePhotoCount,
       hasSamplePhotos: svc.hasSamplePhotos,
       mlQueueStatus: svc.mlQueueStatus,

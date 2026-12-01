@@ -70,7 +70,7 @@ class _LockedPhotoDetailScreenState
           _carouselIds.length - 1,
         );
     _pageController = PageController(initialPage: _currentIndex);
-    _ensureBytesLoaded(widget.assetId);
+    _prefetchWindow(_currentIndex);
   }
 
   @override
@@ -78,6 +78,20 @@ class _LockedPhotoDetailScreenState
     _pageController.dispose();
     _lazyBytes.clear();
     super.dispose();
+  }
+
+  void _prefetchWindow(int centerIdx) {
+    final ids = _carouselIds;
+    if (ids.isEmpty) return;
+    final windowIds = <String>{};
+    for (var offset = -1; offset <= 1; offset++) {
+      final i = centerIdx + offset;
+      if (i >= 0 && i < ids.length) {
+        windowIds.add(ids[i]);
+        _ensureBytesLoaded(ids[i]);
+      }
+    }
+    _lazyBytes.removeWhere((id, _) => !windowIds.contains(id));
   }
 
   Future<void> _ensureBytesLoaded(String id) async {
@@ -218,7 +232,7 @@ class _LockedPhotoDetailScreenState
                 _currentIndex = idx;
                 _isZoomed = false;
               });
-              _ensureBytesLoaded(ids[idx]);
+              _prefetchWindow(idx);
             },
             itemBuilder: (ctx, idx) {
               final entry = state.findLockedEntry(ids[idx]);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -19,6 +20,7 @@ class MemoryReelPlayerScreen extends StatefulWidget {
     required this.reel,
     required this.assets,
     this.memoryBytesById = const {},
+    this.loadBytes,
     this.isLockedVault = false,
     this.slideDuration = const Duration(seconds: 4),
     this.onOpenAsset,
@@ -27,6 +29,7 @@ class MemoryReelPlayerScreen extends StatefulWidget {
   final MemoryReel reel;
   final List<PhotoAsset> assets;
   final Map<String, Uint8List> memoryBytesById;
+  final Future<Uint8List?> Function(String assetId)? loadBytes;
   final bool isLockedVault;
   final Duration slideDuration;
   final void Function(PhotoAsset asset)? onOpenAsset;
@@ -41,6 +44,40 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
   int _index = 0;
   bool _playing = true;
   bool _muted = false;
+  final Map<String, Uint8List> _lazyBytes = <String, Uint8List>{};
+
+  void _ensureSlideBytes(int idx) {
+    final loader = widget.loadBytes;
+    if (loader == null || widget.assets.isEmpty) return;
+    final indices = <int>{
+      idx.clamp(0, widget.assets.length - 1),
+      (idx + 1) % widget.assets.length,
+    };
+    for (final i in indices) {
+      final id = widget.assets[i].id;
+      if (widget.memoryBytesById.containsKey(id) || _lazyBytes.containsKey(id)) {
+        continue;
+      }
+      unawaited(
+        loader(id).then((bytes) {
+          if (!mounted || bytes == null) return;
+          setState(() {
+            _lazyBytes[id] = bytes;
+            // Keep only a small sliding window around the current slide.
+            if (_lazyBytes.length > 4) {
+              final keep = {
+                widget.assets[_index.clamp(0, widget.assets.length - 1)].id,
+                widget.assets[(_index + 1) % widget.assets.length].id,
+              };
+              _lazyBytes.removeWhere((k, _) => !keep.contains(k));
+            }
+          });
+        }).catchError((Object _) {
+          // Ignore corrupted or locked-mid-flight blobs.
+        }),
+      );
+    }
+  }
 
   Duration _durationForIndex(int idx) {
     if (widget.assets.isEmpty) return widget.slideDuration;
@@ -65,12 +102,14 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
         }
       });
     if (widget.assets.isNotEmpty) {
+      _ensureSlideBytes(0);
       _controller.forward();
     }
   }
 
   @override
   void dispose() {
+    _lazyBytes.clear();
     _controller.dispose();
     super.dispose();
   }
@@ -81,6 +120,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
     setState(() {
       _index = next;
     });
+    _ensureSlideBytes(next);
     _controller.duration = _durationForIndex(next);
     _controller.forward(from: 0.0);
   }
@@ -91,6 +131,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
     setState(() {
       _index = prev;
     });
+    _ensureSlideBytes(prev);
     _controller.duration = _durationForIndex(prev);
     if (_playing) {
       _controller.forward(from: 0.0);
@@ -105,6 +146,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
     setState(() {
       _index = next;
     });
+    _ensureSlideBytes(next);
     _controller.duration = _durationForIndex(next);
     if (_playing) {
       _controller.forward(from: 0.0);
@@ -145,6 +187,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
         _controller.forward();
       }
     });
+    _ensureSlideBytes(nextIdx);
   }
 
   @override
@@ -170,7 +213,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
     }
 
     final current = assets[_index.clamp(0, assets.length - 1)];
-    final bytes = widget.memoryBytesById[current.id];
+    final bytes = _lazyBytes[current.id] ?? widget.memoryBytesById[current.id];
     final panDirection = _index.isEven ? 1.0 : -1.0;
 
     return Scaffold(

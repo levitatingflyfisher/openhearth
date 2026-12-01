@@ -161,6 +161,7 @@ class MemoriesScreen extends ConsumerWidget {
                   return _MemoryReelCoverCard(
                     reel: reel,
                     coverAsset: cover,
+                    blurPreview: state.blurPreviewThumbnails,
                     onPlay: () => _playReel(context, reel, byId),
                     onDelete: () => notifier.deleteOpenReel(reel.id),
                   );
@@ -176,12 +177,14 @@ class _MemoryReelCoverCard extends StatelessWidget {
     required this.reel,
     required this.coverAsset,
     required this.onPlay,
+    this.blurPreview = false,
     this.onDelete,
   });
 
   final MemoryReel reel;
   final PhotoAsset coverAsset;
   final VoidCallback onPlay;
+  final bool blurPreview;
   final VoidCallback? onDelete;
 
   @override
@@ -202,6 +205,8 @@ class _MemoryReelCoverCard extends StatelessWidget {
                 asset: coverAsset,
                 compact: false,
                 showDateStampOverlay: false,
+                blurPreview: blurPreview,
+                decodeWidth: 640,
               ),
               DecoratedBox(
                 decoration: BoxDecoration(

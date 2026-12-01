@@ -200,7 +200,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
       _lockedService.lock();
       Future.microtask(() {
         try {
-          _notifier.refreshFromService();
+          _notifier.refreshLockedFolderState();
         } on Object {
           // Provider container may already be disposed in tests.
         }
@@ -361,6 +361,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
           reel: reel,
           assets: assets,
           memoryBytesById: state.lockedDecryptedBytes,
+          loadBytes: _lockedService.getDecryptedBytes,
           isLockedVault: true,
           onOpenAsset: (asset) => _openLockedDetail(asset.id),
         ),
@@ -620,126 +621,143 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     final entries = state.lockedEntries;
     final filtered = _filteredEntries(entries);
     final reels = state.lockedReels;
-    final bytesMap = state.lockedDecryptedBytes;
+    final blurPreviews = state.blurPreviewThumbnails;
 
     return Column(
       children: [
         Expanded(
           child: OhPage(
-            child: ListView(
+            child: CustomScrollView(
               key: const Key('locked_unlocked_list_view'),
-              padding: const EdgeInsets.only(
-                top: OhSpacing.xs,
-                bottom: OhSpacing.xl,
-              ),
-              children: [
-                // Compact parallel view switcher: Photos | Memories
-                Wrap(
-                  spacing: OhSpacing.xs,
-                  runSpacing: OhSpacing.xs,
-                  children: [
-                    ChoiceChip(
-                      key: const Key('locked_tab_photos'),
-                      selected: _subView == _LockedSubView.photos,
-                      avatar: const Icon(Icons.photo_library_outlined, size: 16),
-                      label: Text('Photos (${entries.length})'),
-                      onSelected: (_) =>
-                          setState(() => _subView = _LockedSubView.photos),
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(
+                      top: OhSpacing.xs,
+                      bottom: OhSpacing.sm,
                     ),
-                    ChoiceChip(
-                      key: const Key('locked_tab_memories'),
-                      selected: _subView == _LockedSubView.memories,
-                      avatar: const Icon(Icons.auto_stories_outlined, size: 16),
-                      label: Text('Memories (${reels.length})'),
-                      onSelected: (_) =>
-                          setState(() => _subView = _LockedSubView.memories),
+                    child: Wrap(
+                      spacing: OhSpacing.xs,
+                      runSpacing: OhSpacing.xs,
+                      children: [
+                        ChoiceChip(
+                          key: const Key('locked_tab_photos'),
+                          selected: _subView == _LockedSubView.photos,
+                          avatar: const Icon(
+                            Icons.photo_library_outlined,
+                            size: 16,
+                          ),
+                          label: Text('Photos (${entries.length})'),
+                          onSelected: (_) =>
+                              setState(() => _subView = _LockedSubView.photos),
+                        ),
+                        ChoiceChip(
+                          key: const Key('locked_tab_memories'),
+                          selected: _subView == _LockedSubView.memories,
+                          avatar: const Icon(
+                            Icons.auto_stories_outlined,
+                            size: 16,
+                          ),
+                          label: Text('Memories (${reels.length})'),
+                          onSelected: (_) => setState(
+                            () => _subView = _LockedSubView.memories,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
-                const SizedBox(height: OhSpacing.sm),
 
                 if (entries.isEmpty)
-                  Card(
-                    child: Padding(
-                      padding: OhSpacing.insetLg,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.lock_outline,
-                            size: 44,
-                            color: theme.colorScheme.primary,
-                          ),
-                          const SizedBox(height: OhSpacing.sm),
-                          Text(
-                            'Locked Folder Is Empty',
-                            style: theme.textTheme.titleMedium,
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
+                  SliverToBoxAdapter(
+                    child: Card(
+                      child: Padding(
+                        padding: OhSpacing.insetLg,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.lock_outline,
+                              size: 44,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(height: OhSpacing.sm),
+                            Text(
+                              'Locked Folder Is Empty',
+                              style: theme.textTheme.titleMedium,
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   )
                 else if (_subView == _LockedSubView.photos) ...[
                   // Parallel search & favorites filter strictly inside Locked Vault
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: const Key('locked_search_field'),
-                          controller: _searchCtrl,
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: 'Search locked',
-                            prefixIcon: const Icon(Icons.search, size: 20),
-                            suffixIcon: _searchQuery.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: 'Clear locked search',
-                                    onPressed: () {
-                                      _searchCtrl.clear();
-                                      setState(() => _searchQuery = '');
-                                    },
-                                    icon: const Icon(Icons.clear, size: 18),
-                                  ),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: OhSpacing.sm),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const Key('locked_search_field'),
+                              controller: _searchCtrl,
+                              decoration: InputDecoration(
+                                isDense: true,
+                                hintText: 'Search locked',
+                                prefixIcon: const Icon(Icons.search, size: 20),
+                                suffixIcon: _searchQuery.isEmpty
+                                    ? null
+                                    : IconButton(
+                                        tooltip: 'Clear locked search',
+                                        onPressed: () {
+                                          _searchCtrl.clear();
+                                          setState(() => _searchQuery = '');
+                                        },
+                                        icon: const Icon(Icons.clear, size: 18),
+                                      ),
+                              ),
+                              onChanged: (v) =>
+                                  setState(() => _searchQuery = v),
+                            ),
                           ),
-                          onChanged: (v) => setState(() => _searchQuery = v),
-                        ),
+                          const SizedBox(width: OhSpacing.xs),
+                          FilterChip(
+                            key: const Key('locked_filter_favorites'),
+                            selected: _favoritesOnly,
+                            avatar: Icon(
+                              _favoritesOnly
+                                  ? Icons.favorite
+                                  : Icons.favorite_border,
+                              size: 16,
+                            ),
+                            label: const Text('Fav'),
+                            onSelected: (v) =>
+                                setState(() => _favoritesOnly = v),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: OhSpacing.xs),
-                      FilterChip(
-                        key: const Key('locked_filter_favorites'),
-                        selected: _favoritesOnly,
-                        avatar: Icon(
-                          _favoritesOnly
-                              ? Icons.favorite
-                              : Icons.favorite_border,
-                          size: 16,
-                        ),
-                        label: const Text('Fav'),
-                        onSelected: (v) => setState(() => _favoritesOnly = v),
-                      ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: OhSpacing.sm),
 
                   if (filtered.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: OhSpacing.lg,
-                      ),
-                      child: Center(
-                        child: Text(
-                          'No matching locked photos',
-                          style: theme.textTheme.bodyMedium,
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: OhSpacing.lg,
+                        ),
+                        child: Center(
+                          child: Text(
+                            'No matching locked photos',
+                            style: theme.textTheme.bodyMedium,
+                          ),
                         ),
                       ),
                     )
                   else
-                    GridView.builder(
+                    SliverGrid(
                       key: const Key('locked_photos_grid'),
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: 2,
@@ -747,141 +765,150 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                         crossAxisSpacing: 8,
                         childAspectRatio: 0.82,
                       ),
-                      itemCount: filtered.length,
-                      itemBuilder: (ctx, i) {
-                        final entry = filtered[i];
-                        final asset = entry.asset;
-                        return Card(
-                          key: Key('locked_entry_card_${asset.id}'),
-                          clipBehavior: Clip.antiAlias,
-                          margin: EdgeInsets.zero,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                child: InkWell(
-                                  key: Key('locked_photo_tap_${asset.id}'),
-                                  onTap: () => _openLockedDetail(
-                                    asset.id,
-                                    assetIds: [
-                                      for (final item in filtered) item.asset.id,
-                                    ],
-                                  ),
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      PhotoCanvasView(
-                                        asset: asset,
-                                        imageBytes: bytesMap[asset.id],
-                                        compact: true,
-                                        showDateStampOverlay: false,
-                                      ),
-                                      if (asset.isFavorite)
-                                        Positioned(
-                                          top: 6,
-                                          right: 6,
-                                          child: Container(
-                                            padding: const EdgeInsets.all(4),
-                                            decoration: BoxDecoration(
-                                              color: Colors.black.withValues(
-                                                alpha: 0.65,
+                      delegate: SliverChildBuilderDelegate(
+                        (ctx, i) {
+                          final entry = filtered[i];
+                          final asset = entry.asset;
+                          return Card(
+                            key: Key('locked_entry_card_${asset.id}'),
+                            clipBehavior: Clip.antiAlias,
+                            margin: EdgeInsets.zero,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
+                                  child: InkWell(
+                                    key: Key('locked_photo_tap_${asset.id}'),
+                                    onTap: () => _openLockedDetail(
+                                      asset.id,
+                                      assetIds: [
+                                        for (final item in filtered)
+                                          item.asset.id,
+                                      ],
+                                    ),
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        LazyLockedPhotoView(
+                                          lockedService: _lockedService,
+                                          entry: entry,
+                                          compact: true,
+                                          showDateStampOverlay: false,
+                                          blurPreview: blurPreviews,
+                                        ),
+                                        if (asset.isFavorite)
+                                          Positioned(
+                                            top: 6,
+                                            right: 6,
+                                            child: Container(
+                                              padding: const EdgeInsets.all(4),
+                                              decoration: BoxDecoration(
+                                                color: Colors.black.withValues(
+                                                  alpha: 0.65,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
                                               ),
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                            ),
-                                            child: const Icon(
-                                              Icons.favorite,
-                                              size: 14,
-                                              color: Colors.white,
+                                              child: const Icon(
+                                                Icons.favorite,
+                                                size: 14,
+                                                color: Colors.white,
+                                              ),
                                             ),
                                           ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(8, 4, 4, 2),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          asset.displayTitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.labelMedium,
                                         ),
+                                      ),
+                                      IconButton(
+                                        key: Key('locked_restore_${asset.id}'),
+                                        tooltip: 'Unlock to Photos',
+                                        constraints: const BoxConstraints(
+                                          minWidth: 48,
+                                          minHeight: 48,
+                                        ),
+                                        onPressed: () => _restoreEntry(entry),
+                                        icon: const Icon(
+                                          Icons.lock_open_outlined,
+                                          size: 18,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        key: Key(
+                                          'locked_folio_handoff_${asset.id}',
+                                        ),
+                                        tooltip: 'Folio Handoff',
+                                        constraints: const BoxConstraints(
+                                          minWidth: 48,
+                                          minHeight: 48,
+                                        ),
+                                        onPressed: () =>
+                                            _openFolioHandoff(entry),
+                                        icon: const Icon(
+                                          Icons.folder_shared_outlined,
+                                          size: 18,
+                                        ),
+                                      ),
                                     ],
                                   ),
                                 ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(8, 4, 4, 2),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        asset.displayTitle,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelMedium,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      key: Key('locked_restore_${asset.id}'),
-                                      tooltip: 'Unlock to Photos',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 48,
-                                        minHeight: 48,
-                                      ),
-                                      onPressed: () => _restoreEntry(entry),
-                                      icon: const Icon(
-                                        Icons.lock_open_outlined,
-                                        size: 18,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      key: Key(
-                                        'locked_folio_handoff_${asset.id}',
-                                      ),
-                                      tooltip: 'Folio Handoff',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 48,
-                                        minHeight: 48,
-                                      ),
-                                      onPressed: () => _openFolioHandoff(entry),
-                                      icon: const Icon(
-                                        Icons.folder_shared_outlined,
-                                        size: 18,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
+                              ],
+                            ),
+                          );
+                        },
+                        childCount: filtered.length,
+                      ),
                     ),
                 ] else ...[
                   // Locked Memories: parallel auto + custom short animated reels
                   if (reels.isEmpty && state.dismissedLockedReelIds.isNotEmpty)
-                    Card(
-                      child: Padding(
-                        padding: OhSpacing.insetMd,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'No locked memories shown',
-                              style: theme.textTheme.titleSmall,
-                            ),
-                            const SizedBox(height: OhSpacing.xs),
-                            OutlinedButton.icon(
-                              key: const Key(
-                                'restore_dismissed_locked_reels_button',
+                    SliverToBoxAdapter(
+                      child: Card(
+                        child: Padding(
+                          padding: OhSpacing.insetMd,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'No locked memories shown',
+                                style: theme.textTheme.titleSmall,
                               ),
-                              onPressed: _notifier.restoreDismissedLockedReels,
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(48, 48),
+                              const SizedBox(height: OhSpacing.xs),
+                              OutlinedButton.icon(
+                                key: const Key(
+                                  'restore_dismissed_locked_reels_button',
+                                ),
+                                onPressed: _notifier.restoreDismissedLockedReels,
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                ),
+                                icon: const Icon(Icons.restore),
+                                label: Text(
+                                  'Restore dismissed memories (${state.dismissedLockedReelIds.length})',
+                                ),
                               ),
-                              icon: const Icon(Icons.restore),
-                              label: Text(
-                                'Restore dismissed memories (${state.dismissedLockedReelIds.length})',
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  for (final reel in reels)
-                    Builder(
-                      builder: (_) {
+                  SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (ctx, index) {
+                        final reel = reels[index];
                         final coverEntry = state.findLockedEntry(
                           reel.assetIds.first,
                         );
@@ -899,12 +926,13 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: [
-                                    PhotoCanvasView(
-                                      asset: coverEntry.asset,
-                                      imageBytes:
-                                          bytesMap[coverEntry.asset.id],
+                                    LazyLockedPhotoView(
+                                      lockedService: _lockedService,
+                                      entry: coverEntry,
                                       compact: false,
                                       showDateStampOverlay: false,
+                                      blurPreview: blurPreviews,
+                                      decodeWidth: 640,
                                     ),
                                     DecoratedBox(
                                       decoration: BoxDecoration(
@@ -1002,8 +1030,13 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                           ),
                         );
                       },
+                      childCount: reels.length,
                     ),
+                  ),
                 ],
+                const SliverToBoxAdapter(
+                  child: SizedBox(height: OhSpacing.xl),
+                ),
               ],
             ),
           ),

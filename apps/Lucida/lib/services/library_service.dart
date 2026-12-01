@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
@@ -12,6 +13,32 @@ import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
 import 'dam_service.dart';
 import 'library_storage.dart';
+
+bool _isLibraryWidgetTestHost() {
+  if (kReleaseMode || kProfileMode || kIsWeb) return false;
+  try {
+    return SchedulerBinding.instance.runtimeType
+        .toString()
+        .contains('TestWidgetsFlutterBinding');
+  } on Object {
+    return false;
+  }
+}
+
+const int _kIsolateJsonThresholdChars = 64 * 1024;
+const int _kIsolateHashThresholdBytes = 128 * 1024;
+
+Map<String, dynamic> _decodeCatalogJsonWorker(String raw) {
+  return jsonDecode(raw) as Map<String, dynamic>;
+}
+
+String _encodeCatalogJsonWorker(Map<String, dynamic> map) {
+  return jsonEncode(map);
+}
+
+String _computeSha256Worker(Uint8List bytes) {
+  return sha256.convert(bytes).toString();
+}
 
 /// Pluggable local semantic embedder (ready for SigLIP 2 ONNX runtime).
 abstract class SemanticEmbedder {
@@ -234,6 +261,7 @@ class LucidaLibraryService {
   final Uuid _uuid = const Uuid();
 
   final Map<String, PhotoAsset> _assets = {};
+  final Map<String, String> _hashToAssetId = {};
   final List<SmartAlbum> _customSmartAlbums = [];
   final List<MemoryReel> _customOpenReels = [];
   final Set<String> _dismissedOpenReelIds = {};
@@ -241,11 +269,14 @@ class LucidaLibraryService {
   final Set<String> _importedPunctumDays = {};
   MemoryMuteConfig _memoryMutes = const MemoryMuteConfig();
   LibraryStorageMode _storageMode = LibraryStorageMode.indexInPlace;
+  ThumbnailPreviewMode _thumbnailPreviewMode =
+      ThumbnailPreviewMode.sharpKeyFrames;
   bool _localMlEnabled = true;
   bool _punctumBridgeEnabled = true;
   IntegrityAuditReport? _lastAudit;
 
   LibraryStorageMode get storageMode => _storageMode;
+  ThumbnailPreviewMode get thumbnailPreviewMode => _thumbnailPreviewMode;
   bool get localMlEnabled => _localMlEnabled;
   bool get punctumBridgeEnabled => _punctumBridgeEnabled;
   IntegrityAuditReport? get lastAudit => _lastAudit;
@@ -348,6 +379,46 @@ class LucidaLibraryService {
   /// Computes standard lowercase hex SHA-256 over [bytes].
   static String computeSha256(Uint8List bytes) => sha256.convert(bytes).toString();
 
+  static Future<String> computeSha256Async(Uint8List bytes) async {
+    if (!kIsWeb &&
+        !_isLibraryWidgetTestHost() &&
+        bytes.length >= _kIsolateHashThresholdBytes) {
+      return compute(_computeSha256Worker, bytes);
+    }
+    return sha256.convert(bytes).toString();
+  }
+
+  void _rebuildHashIndex() {
+    _hashToAssetId.clear();
+    for (final a in _assets.values) {
+      if (!a.isDeleted && !a.isLocked && a.sha256Hex.isNotEmpty) {
+        _hashToAssetId.putIfAbsent(a.sha256Hex, () => a.id);
+      }
+    }
+  }
+
+  void _indexAssetHash(PhotoAsset asset) {
+    if (!asset.isDeleted && !asset.isLocked && asset.sha256Hex.isNotEmpty) {
+      _hashToAssetId.putIfAbsent(asset.sha256Hex, () => asset.id);
+    }
+  }
+
+  void _unindexAssetHash(PhotoAsset? asset) {
+    if (asset == null || asset.sha256Hex.isEmpty) return;
+    if (_hashToAssetId[asset.sha256Hex] == asset.id) {
+      _hashToAssetId.remove(asset.sha256Hex);
+      for (final other in _assets.values) {
+        if (other.id != asset.id &&
+            !other.isDeleted &&
+            !other.isLocked &&
+            other.sha256Hex == asset.sha256Hex) {
+          _hashToAssetId[asset.sha256Hex] = other.id;
+          break;
+        }
+      }
+    }
+  }
+
   MlIndexQueueStatus get mlQueueStatus {
     final active = allNonDeletedAssets;
     final indexed = active.where((a) => a.mlIndex.hasEmbedding).length;
@@ -362,21 +433,35 @@ class LucidaLibraryService {
     );
   }
 
-  /// Loads catalog state from disk/storage.
+  /// Loads catalog state from disk/storage, offloading large JSON parses off
+  /// the UI isolate.
   Future<void> load() async {
     final raw = await _storage.readCatalogJson();
     if (raw == null || raw.trim().isEmpty) return;
-    _hydrateFromMap(jsonDecode(raw) as Map<String, dynamic>);
+    final map = (!kIsWeb &&
+            !_isLibraryWidgetTestHost() &&
+            raw.length >= _kIsolateJsonThresholdChars)
+        ? await compute(_decodeCatalogJsonWorker, raw)
+        : jsonDecode(raw) as Map<String, dynamic>;
+    _hydrateFromMap(map);
   }
 
+  Future<void> persistNow() => _persist();
+
   Future<void> _persist() async {
-    await _storage.writeCatalogJson(jsonEncode(_toCatalogMap()));
+    final map = _toCatalogMap();
+    final jsonText =
+        (!kIsWeb && !_isLibraryWidgetTestHost() && _assets.length >= 50)
+            ? await compute(_encodeCatalogJsonWorker, map)
+            : jsonEncode(map);
+    await _storage.writeCatalogJson(jsonText);
   }
 
   Map<String, dynamic> _toCatalogMap() => {
         'schemaVersion': 1,
         'appId': appDomain,
         'storageMode': _storageMode.name,
+        'thumbnailPreviewMode': _thumbnailPreviewMode.name,
         'localMlEnabled': _localMlEnabled,
         'punctumBridgeEnabled': _punctumBridgeEnabled,
         'indexedFolders': _indexedFolders.toList()..sort(),
@@ -405,6 +490,9 @@ class LucidaLibraryService {
     _memoryMutes = const MemoryMuteConfig();
 
     _storageMode = LibraryStorageMode.fromName(map['storageMode'] as String?);
+    _thumbnailPreviewMode = ThumbnailPreviewMode.fromName(
+      map['thumbnailPreviewMode'] as String?,
+    );
     _localMlEnabled = (map['localMlEnabled'] as bool?) ?? true;
     _punctumBridgeEnabled = (map['punctumBridgeEnabled'] as bool?) ?? true;
 
@@ -453,6 +541,7 @@ class LucidaLibraryService {
         }
       }
     }
+    _rebuildHashIndex();
   }
 
   /// Indexes a photo in-place at [sourcePath] (default) or copies it into
@@ -485,22 +574,21 @@ class LucidaLibraryService {
     LibraryStorageMode? storageModeOverride,
     MediaType? mediaType,
     int? durationMs,
+    bool persist = true,
   }) async {
     final now = _clock.now().toUtc();
     final captured = (capturedAt ?? now).toUtc();
     final bytes =
         fileBytes ?? await _storage.readSourceFileBytes(sourcePath) ?? Uint8List(0);
     final hash = bytes.isNotEmpty
-        ? computeSha256(bytes)
+        ? await computeSha256Async(bytes)
         : computeSha256(Uint8List.fromList(utf8.encode(sourcePath)));
 
-    // Check SHA-256 content-addressed duplicates across active catalog.
-    PhotoAsset? existingDup;
-    for (final a in _assets.values) {
-      if (!a.isDeleted && a.sha256Hex == hash) {
-        existingDup = a;
-        break;
-      }
+    // O(1) SHA-256 content-addressed duplicate check across active catalog.
+    final dupId = _hashToAssetId[hash];
+    PhotoAsset? existingDup = dupId != null ? _assets[dupId] : null;
+    if (existingDup != null && existingDup.isDeleted) {
+      existingDup = null;
     }
 
     if (existingDup != null && skipIfDuplicate) {
@@ -605,7 +693,10 @@ class LucidaLibraryService {
     }
 
     _assets[asset.id] = asset;
-    await _persist();
+    _indexAssetHash(asset);
+    if (persist) {
+      await _persist();
+    }
     return IngestResult(
       asset: asset,
       isExactDuplicate: existingDup != null,
@@ -652,6 +743,12 @@ class LucidaLibraryService {
     await _persist();
   }
 
+  Future<void> setThumbnailPreviewMode(ThumbnailPreviewMode mode) async {
+    if (_thumbnailPreviewMode == mode) return;
+    _thumbnailPreviewMode = mode;
+    await _persist();
+  }
+
   /// Removes every built-in example photo from the catalog (active, archived,
   /// and soft-deleted) while leaving every user-imported photo completely
   /// untouched. Also cleans stale sample-only indexed folders and memory mutes.
@@ -666,6 +763,7 @@ class LucidaLibraryService {
     for (final id in sampleIds) {
       final removed = _assets.remove(id);
       if (removed != null) {
+        _unindexAssetHash(removed);
         removedFolders.add(p.dirname(removed.sourcePath));
       }
     }
@@ -996,15 +1094,34 @@ class LucidaLibraryService {
   /// into the AEAD Locked Folder so zero titles, captions, tags, people, or
   /// EXIF remain in `catalog.json`.
   Future<void> removeAssetForLockedFolder(String assetId) async {
-    _assets.remove(assetId);
-    if (_memoryMutes.mutedAssetIds.contains(assetId)) {
-      final nextMuted = Set<String>.from(_memoryMutes.mutedAssetIds)
-        ..remove(assetId);
+    await removeAssetsForLockedFolder([assetId]);
+  }
+
+  /// Removes multiple assets from the open catalog in a single atomic persist
+  /// after batch sealing into the AEAD Locked Folder.
+  Future<void> removeAssetsForLockedFolder(Iterable<String> assetIds) async {
+    var removedAny = false;
+    Set<String>? nextMuted;
+    for (final assetId in assetIds) {
+      final removed = _assets.remove(assetId);
+      if (removed != null) {
+        _unindexAssetHash(removed);
+        removedAny = true;
+      }
+      if (_memoryMutes.mutedAssetIds.contains(assetId)) {
+        nextMuted ??= Set<String>.from(_memoryMutes.mutedAssetIds);
+        nextMuted.remove(assetId);
+      }
+    }
+    if (nextMuted != null) {
       _memoryMutes = _memoryMutes.copyWith(
         mutedAssetIds: Set<String>.unmodifiable(nextMuted),
       );
+      removedAny = true;
     }
-    await _persist();
+    if (removedAny) {
+      await _persist();
+    }
   }
 
   /// Inserts an asset decrypted and restored from the Locked Folder back into
@@ -1021,35 +1138,64 @@ class LucidaLibraryService {
       restored = _runLocalMlOnAsset(restored, bytes);
     }
     _assets[restored.id] = restored;
+    _indexAssetHash(restored);
     await _persist();
     return restored;
   }
 
   /// Soft-deletes a photo so the UI can show a non-expiring `OhUndoBar`.
   Future<PhotoAsset?> softDeleteAsset(String assetId) async {
-    final current = _assets[assetId];
-    if (current == null) return null;
-    final deleted = current.copyWith(deletedAt: _clock.now().toUtc());
-    _assets[assetId] = deleted;
-    await _persist();
-    return deleted;
+    final removed = await softDeleteAssets([assetId]);
+    return removed.isEmpty ? null : removed.first;
+  }
+
+  /// Soft-deletes multiple photos in a single atomic catalog write.
+  Future<List<PhotoAsset>> softDeleteAssets(Iterable<String> assetIds) async {
+    final now = _clock.now().toUtc();
+    final deletedList = <PhotoAsset>[];
+    for (final assetId in assetIds) {
+      final current = _assets[assetId];
+      if (current == null) continue;
+      final deleted = current.copyWith(deletedAt: now);
+      _assets[assetId] = deleted;
+      _unindexAssetHash(current);
+      deletedList.add(deleted);
+    }
+    if (deletedList.isNotEmpty) {
+      await _persist();
+    }
+    return deletedList;
   }
 
   /// Restores a soft-deleted photo back to the active library.
   Future<PhotoAsset?> restoreAsset(String assetId) async {
-    final current = _assets[assetId];
-    if (current == null) return null;
-    final restored = current.copyWith(clearDeletedAt: true);
-    _assets[assetId] = restored;
-    await _persist();
-    return restored;
+    final restored = await restoreAssets([assetId]);
+    return restored.isEmpty ? null : restored.first;
+  }
+
+  /// Restores multiple soft-deleted photos in a single atomic catalog write.
+  Future<List<PhotoAsset>> restoreAssets(Iterable<String> assetIds) async {
+    final restoredList = <PhotoAsset>[];
+    for (final assetId in assetIds) {
+      final current = _assets[assetId];
+      if (current == null) continue;
+      final restored = current.copyWith(clearDeletedAt: true);
+      _assets[assetId] = restored;
+      _indexAssetHash(restored);
+      restoredList.add(restored);
+    }
+    if (restoredList.isNotEmpty) {
+      await _persist();
+    }
+    return restoredList;
   }
 
   /// Permanently removes a soft-deleted entry from the Lucida catalog index
   /// (never destroys original user files on NAS/local disk without explicit OS
   /// file deletion).
   Future<void> purgeAssetFromIndex(String assetId) async {
-    _assets.remove(assetId);
+    final removed = _assets.remove(assetId);
+    _unindexAssetHash(removed);
     await _persist();
   }
 
@@ -1147,7 +1293,7 @@ class LucidaLibraryService {
         missing.add(asset.id);
         continue;
       }
-      final currentHash = computeSha256(bytes);
+      final currentHash = await computeSha256Async(bytes);
       if (currentHash == asset.sha256Hex) {
         verified++;
         _assets[asset.id] = asset.copyWith(
@@ -1521,7 +1667,9 @@ class LucidaLibraryService {
         skipIfDuplicate: true,
         previewPaletteSeed: s.seed,
         isSample: true,
+        persist: false,
       );
     }
+    await _persist();
   }
 }

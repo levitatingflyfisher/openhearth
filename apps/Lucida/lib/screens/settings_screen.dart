@@ -230,6 +230,27 @@ class SettingsScreen extends ConsumerWidget {
             Card(
               child: Column(
                 children: [
+                  SwitchListTile(
+                    key: const Key('settings_thumbnail_preview_blur_toggle'),
+                    secondary: Icon(
+                      state.blurPreviewThumbnails
+                          ? Icons.blur_on_outlined
+                          : Icons.hd_outlined,
+                    ),
+                    title: const Text('Blurred preview thumbnails'),
+                    subtitle: Text(
+                      state.blurPreviewThumbnails
+                          ? 'Blurred previews in photo & video grids until opened'
+                          : 'Sharp key frames in photo & video grids',
+                    ),
+                    value: state.blurPreviewThumbnails,
+                    onChanged: (blur) => notifier.setThumbnailPreviewMode(
+                      blur
+                          ? ThumbnailPreviewMode.blurredPreviews
+                          : ThumbnailPreviewMode.sharpKeyFrames,
+                    ),
+                  ),
+                  const Divider(height: 1),
                   ListTile(
                     key: const Key('settings_open_archived'),
                     leading: const Icon(Icons.archive_outlined),

@@ -117,7 +117,10 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
 
   static const Set<String> supportedVideoExtensions = MediaType.videoExtensions;
 
-  static const int _maxInMemoryBytes = 24 * 1024 * 1024;
+  /// Only inline small files during scan so scanning hundreds or thousands of
+  /// camera photos never buffers gigabytes of raw images into RAM at once.
+  /// Larger files are streamed and hashed one-by-one during catalog ingest.
+  static const int _maxEagerScanBytes = 256 * 1024;
 
   final List<String> _defaultScanRoots;
   final Future<MediaPermissionStatus> Function()? _permissionRequester;
@@ -180,11 +183,11 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
       DateTime? capturedAt;
       if (path != null && path.isNotEmpty) {
         final diskFile = File(path);
-        if (diskFile.existsSync()) {
+        if (await diskFile.exists()) {
           try {
-            capturedAt = diskFile.lastModifiedSync().toUtc();
-            final size = diskFile.lengthSync();
-            if (bytes == null && size <= _maxInMemoryBytes) {
+            capturedAt = (await diskFile.lastModified()).toUtc();
+            final size = await diskFile.length();
+            if (bytes == null && size <= _maxEagerScanBytes) {
               bytes = await diskFile.readAsBytes();
             }
           } on FileSystemException {
@@ -229,7 +232,7 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
     final existingRoots = <String>[];
     for (final rootPath in _defaultScanRoots) {
       final dir = Directory(rootPath);
-      if (!dir.existsSync()) continue;
+      if (!await dir.exists()) continue;
       existingRoots.add(rootPath);
       await _collectPhotosFromDirectory(dir, photos);
     }
@@ -276,9 +279,10 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
         );
       }
       try {
-        final size = asFile.lengthSync();
-        final bytes = size <= _maxInMemoryBytes ? await asFile.readAsBytes() : null;
-        final stat = asFile.lastModifiedSync().toUtc();
+        final size = await asFile.length();
+        final bytes =
+            size <= _maxEagerScanBytes ? await asFile.readAsBytes() : null;
+        final stat = (await asFile.lastModified()).toUtc();
         return FolderScanOutput(
           status: FolderScanStatus.ok,
           message: 'Found 1 media file at "$trimmed".',
@@ -352,10 +356,10 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
           await _collectPhotosFromDirectory(entity, out);
         } else if (entity is File && isSupportedMediaPath(entity.path)) {
           try {
-            final size = entity.lengthSync();
+            final size = await entity.length();
             final bytes =
-                size <= _maxInMemoryBytes ? await entity.readAsBytes() : null;
-            final modified = entity.lastModifiedSync().toUtc();
+                size <= _maxEagerScanBytes ? await entity.readAsBytes() : null;
+            final modified = (await entity.lastModified()).toUtc();
             out.add(
               PickedDevicePhoto(
                 sourcePath: entity.path,

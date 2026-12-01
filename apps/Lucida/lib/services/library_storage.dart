@@ -56,28 +56,43 @@ class FileLucidaStorage implements LucidaStorageBackend {
   FileLucidaStorage({this.overrideRootDir});
 
   final Directory? overrideRootDir;
+  Future<Directory>? _cachedRootDirFuture;
+  Future<Directory>? _cachedLockedDirFuture;
 
-  Future<Directory> _rootDir() async {
+  Future<Directory> _rootDir() {
+    return _cachedRootDirFuture ??= _resolveRootDir();
+  }
+
+  Future<Directory> _resolveRootDir() async {
     if (overrideRootDir != null) {
-      if (!overrideRootDir!.existsSync()) {
-        overrideRootDir!.createSync(recursive: true);
+      if (!await overrideRootDir!.exists()) {
+        await overrideRootDir!.create(recursive: true);
       }
       return overrideRootDir!;
     }
     final appDir = await getApplicationDocumentsDirectory();
     final dir = Directory(p.join(appDir.path, 'lucida_vault'));
-    if (!dir.existsSync()) {
-      dir.createSync(recursive: true);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
     }
     return dir;
   }
 
-  Future<File> _lockedBlobFile(String blobKey) async {
+  Future<Directory> _lockedDir() {
+    return _cachedLockedDirFuture ??= _resolveLockedDir();
+  }
+
+  Future<Directory> _resolveLockedDir() async {
     final root = await _rootDir();
     final lockedRoot = Directory(p.join(root.path, 'locked'));
-    if (!lockedRoot.existsSync()) {
-      lockedRoot.createSync(recursive: true);
+    if (!await lockedRoot.exists()) {
+      await lockedRoot.create(recursive: true);
     }
+    return lockedRoot;
+  }
+
+  Future<File> _lockedBlobFile(String blobKey) async {
+    final lockedRoot = await _lockedDir();
     final cleanName = blobKey.startsWith('locked/')
         ? blobKey.substring('locked/'.length)
         : blobKey;
@@ -89,7 +104,7 @@ class FileLucidaStorage implements LucidaStorageBackend {
   Future<String?> readCatalogJson() async {
     final root = await _rootDir();
     final file = File(p.join(root.path, 'catalog.json'));
-    if (!file.existsSync()) return null;
+    if (!await file.exists()) return null;
     return file.readAsString();
   }
 
@@ -105,15 +120,15 @@ class FileLucidaStorage implements LucidaStorageBackend {
   @override
   Future<Uint8List?> readSourceFileBytes(String sourcePath) async {
     final file = File(sourcePath);
-    if (!file.existsSync()) return null;
+    if (!await file.exists()) return null;
     return file.readAsBytes();
   }
 
   @override
   Future<void> writeSourceFileBytes(String sourcePath, Uint8List bytes) async {
     final file = File(sourcePath);
-    if (!file.parent.existsSync()) {
-      file.parent.createSync(recursive: true);
+    if (!await file.parent.exists()) {
+      await file.parent.create(recursive: true);
     }
     await file.writeAsBytes(bytes, flush: true);
   }
@@ -121,7 +136,7 @@ class FileLucidaStorage implements LucidaStorageBackend {
   @override
   Future<void> deleteSourceFileBytes(String sourcePath) async {
     final file = File(sourcePath);
-    if (file.existsSync()) {
+    if (await file.exists()) {
       await file.delete();
     }
   }
@@ -129,8 +144,8 @@ class FileLucidaStorage implements LucidaStorageBackend {
   @override
   Future<void> writeSidecar(String sidecarPath, String content) async {
     final file = File(sidecarPath);
-    if (!file.parent.existsSync()) {
-      file.parent.createSync(recursive: true);
+    if (!await file.parent.exists()) {
+      await file.parent.create(recursive: true);
     }
     await file.writeAsString(content);
   }
@@ -138,14 +153,14 @@ class FileLucidaStorage implements LucidaStorageBackend {
   @override
   Future<String?> readSidecar(String sidecarPath) async {
     final file = File(sidecarPath);
-    if (!file.existsSync()) return null;
+    if (!await file.exists()) return null;
     return file.readAsString();
   }
 
   @override
   Future<Uint8List?> readLockedBlob(String blobKey) async {
     final file = await _lockedBlobFile(blobKey);
-    if (!file.existsSync()) return null;
+    if (!await file.exists()) return null;
     return file.readAsBytes();
   }
 
@@ -160,7 +175,7 @@ class FileLucidaStorage implements LucidaStorageBackend {
   @override
   Future<void> deleteLockedBlob(String blobKey) async {
     final file = await _lockedBlobFile(blobKey);
-    if (file.existsSync()) {
+    if (await file.exists()) {
       await file.delete();
     }
   }
@@ -169,9 +184,9 @@ class FileLucidaStorage implements LucidaStorageBackend {
   Future<List<String>> listLockedBlobKeys() async {
     final root = await _rootDir();
     final lockedRoot = Directory(p.join(root.path, 'locked'));
-    if (!lockedRoot.existsSync()) return const [];
+    if (!await lockedRoot.exists()) return const [];
     final keys = <String>[];
-    for (final entity in lockedRoot.listSync()) {
+    await for (final entity in lockedRoot.list(followLinks: false)) {
       if (entity is File && !entity.path.endsWith('.tmp')) {
         keys.add('locked/${p.basename(entity.path)}');
       }
@@ -192,10 +207,10 @@ class FileLucidaStorage implements LucidaStorageBackend {
         .map((seg) => seg.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_'))
         .toList();
     final dest = File(p.joinAll([root.path, 'originals', ...safeParts]));
-    if (!dest.parent.existsSync()) {
-      dest.parent.createSync(recursive: true);
+    if (!await dest.parent.exists()) {
+      await dest.parent.create(recursive: true);
     }
-    if (!dest.existsSync() || dest.lengthSync() != bytes.length) {
+    if (!await dest.exists() || await dest.length() != bytes.length) {
       final tmp = File('${dest.path}.tmp');
       await tmp.writeAsBytes(bytes, flush: true);
       await tmp.rename(dest.path);
