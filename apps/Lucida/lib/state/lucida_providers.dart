@@ -6,6 +6,7 @@ import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/memory_mute.dart';
+import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
 import '../services/dam_service.dart';
 import '../services/device_photo_importer.dart';
@@ -141,6 +142,9 @@ class LucidaState {
     this.lockedFolderUnlocked = false,
     this.lockedFolderCount = 0,
     this.lockedEntries = const [],
+    this.lockedDecryptedBytes = const {},
+    this.lockedReels = const [],
+    this.openReels = const [],
     this.smartAlbums = const [],
     this.burstStacks = const [],
     this.throwbacks = const [],
@@ -184,6 +188,9 @@ class LucidaState {
   final bool lockedFolderUnlocked;
   final int lockedFolderCount;
   final List<LockedFolderEntry> lockedEntries;
+  final Map<String, Uint8List> lockedDecryptedBytes;
+  final List<MemoryReel> lockedReels;
+  final List<MemoryReel> openReels;
   final List<SmartAlbum> smartAlbums;
   final List<BurstStack> burstStacks;
   final List<ThrowbackMemory> throwbacks;
@@ -218,6 +225,16 @@ class LucidaState {
     }
     for (final a in archivedAssets) {
       if (a.id == id) return a;
+    }
+    return null;
+  }
+
+  /// Finds a decrypted Locked Folder entry by [id]. Always returns null when
+  /// the Locked Folder is locked.
+  LockedFolderEntry? findLockedEntry(String id) {
+    if (!lockedFolderUnlocked) return null;
+    for (final e in lockedEntries) {
+      if (e.asset.id == id) return e;
     }
     return null;
   }
@@ -290,6 +307,9 @@ class LucidaState {
     bool? lockedFolderUnlocked,
     int? lockedFolderCount,
     List<LockedFolderEntry>? lockedEntries,
+    Map<String, Uint8List>? lockedDecryptedBytes,
+    List<MemoryReel>? lockedReels,
+    List<MemoryReel>? openReels,
     List<SmartAlbum>? smartAlbums,
     List<BurstStack>? burstStacks,
     List<ThrowbackMemory>? throwbacks,
@@ -328,6 +348,9 @@ class LucidaState {
       lockedFolderUnlocked: lockedFolderUnlocked ?? this.lockedFolderUnlocked,
       lockedFolderCount: lockedFolderCount ?? this.lockedFolderCount,
       lockedEntries: lockedEntries ?? this.lockedEntries,
+      lockedDecryptedBytes: lockedDecryptedBytes ?? this.lockedDecryptedBytes,
+      lockedReels: lockedReels ?? this.lockedReels,
+      openReels: openReels ?? this.openReels,
       smartAlbums: smartAlbums ?? this.smartAlbums,
       burstStacks: burstStacks ?? this.burstStacks,
       throwbacks: throwbacks ?? this.throwbacks,
@@ -749,6 +772,80 @@ class LucidaNotifier extends Notifier<LucidaState> {
         .buildFolioVitalExport(assetId);
   }
 
+  Future<LockedFolderEntry> updateLockedAsset(PhotoAsset updated) async {
+    final entry = await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .updateLockedAsset(updated);
+    _sync(clearError: true);
+    return entry;
+  }
+
+  Future<LockedFolderEntry> revertLockedAssetToRevision(
+    String assetId,
+    int revisionNumber,
+  ) async {
+    final entry = await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .revertLockedAssetToRevision(assetId, revisionNumber);
+    _sync(clearError: true);
+    return entry;
+  }
+
+  Future<({LockedFolderEntry entry, Uint8List? bytes})?> deleteLockedAsset(
+    String assetId,
+  ) async {
+    final removed = await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .deleteLockedAsset(assetId);
+    _sync(clearError: true);
+    return removed;
+  }
+
+  Future<LockedFolderEntry> restoreDeletedLockedAsset(
+    PhotoAsset asset,
+    Uint8List? bytes,
+  ) async {
+    final entry = await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .restoreDeletedLockedAsset(asset, bytes);
+    _sync(clearError: true);
+    return entry;
+  }
+
+  Future<MemoryReel> addLockedReel({
+    required String title,
+    required List<String> assetIds,
+  }) async {
+    final reel = await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .addLockedReel(title: title, assetIds: assetIds);
+    _sync(clearError: true);
+    return reel;
+  }
+
+  Future<void> deleteLockedReel(String reelId) async {
+    await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .deleteLockedReel(reelId);
+    _sync(clearError: true);
+  }
+
+  Future<MemoryReel> addOpenReel({
+    required String title,
+    required List<String> assetIds,
+  }) async {
+    final reel = await ref
+        .read(lucidaLibraryServiceProvider)
+        .addOpenReel(title: title, assetIds: assetIds);
+    _sync(clearError: true);
+    return reel;
+  }
+
+  Future<void> deleteOpenReel(String reelId) async {
+    await ref.read(lucidaLibraryServiceProvider).deleteOpenReel(reelId);
+    _sync(clearError: true);
+  }
+
   // ---------------------------------------------------------------------------
   // Soft Delete, Search, Smart Albums, Integrity, Punctum Bridge
   // ---------------------------------------------------------------------------
@@ -922,6 +1019,9 @@ class LucidaNotifier extends Notifier<LucidaState> {
       lockedFolderUnlocked: lockedSvc.isUnlocked,
       lockedFolderCount: lockedSvc.lockedItemCount,
       lockedEntries: lockedSvc.lockedEntries,
+      lockedDecryptedBytes: lockedSvc.decryptedBytesSnapshot,
+      lockedReels: lockedSvc.lockedReels,
+      openReels: svc.openReels,
       smartAlbums: svc.smartAlbums,
       burstStacks: stacks,
       throwbacks: throwbacks,

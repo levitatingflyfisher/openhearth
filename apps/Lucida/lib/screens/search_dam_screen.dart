@@ -179,13 +179,12 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
             bottom: OhSpacing.xl,
           ),
           children: [
-            // Search box for people, places, dates, or structured filters
             TextField(
               key: const Key('dam_search_field'),
               controller: _searchCtrl,
               decoration: InputDecoration(
-                labelText: 'Search photos, people, places, or dates',
-                hintText: 'Try "Leo", "Lake Tahoe", or rating >= 4',
+                labelText: 'Search photos',
+                hintText: 'People, places, tags',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: state.searchQuery.isEmpty
                     ? null
@@ -203,7 +202,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
               runSpacing: OhSpacing.xs,
               children: [
                 ActionChip(
-                  label: const Text('4★ & up'),
+                  label: const Text('4★+'),
                   onPressed: () => _applyQuery('rating >= 4'),
                 ),
                 ActionChip(
@@ -222,7 +221,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                   key: const Key('search_include_archived_chip'),
                   selected: state.includeArchivedInSearch,
                   avatar: const Icon(Icons.archive_outlined, size: 16),
-                  label: const Text('Include Archived'),
+                  label: const Text('Archived'),
                   onSelected: notifier.setIncludeArchivedInSearch,
                 ),
               ],
@@ -323,12 +322,12 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
             ],
             const SizedBox(height: OhSpacing.md),
 
-            // People & Pets Clusters
-            Text('People & Pets (On-Device)', style: theme.textTheme.titleMedium),
+            // People
+            Text('People', style: theme.textTheme.titleMedium),
             const SizedBox(height: OhSpacing.xs),
             if (state.peopleClusters.isEmpty)
               Text(
-                'Tag people or pets on any photo to build local clusters.',
+                'No people tagged',
                 style: theme.textTheme.bodySmall,
               )
             else
@@ -348,15 +347,15 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
               ),
             const SizedBox(height: OhSpacing.md),
 
-            // Offline Places Geo-Clustering (zero cloud tiles)
+            // Places
             Text(
-              'Offline Places (Zero Cloud Maps)',
+              'Places',
               style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: OhSpacing.xs),
             if (state.placeClusters.isEmpty)
               Text(
-                'Photos with place labels or GPS coordinates group here offline.',
+                'No places yet',
                 style: theme.textTheme.bodySmall,
               )
             else
@@ -438,18 +437,16 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
               ),
             const SizedBox(height: OhSpacing.md),
 
-            // Locked Folder quick entry (always isolated from Search & DAM)
+            // Locked Folder quick entry
             Card(
               child: ListTile(
                 key: const Key('search_open_locked_folder'),
                 leading: const Icon(Icons.lock_outline),
-                title: const Text('Locked Folder'),
+                title: const Text('Locked'),
                 subtitle: Text(
                   !state.lockedFolderConfigured
-                      ? 'Set a PIN to hide and encrypt private photos (excluded from Search)'
-                      : '${state.lockedFolderCount} encrypted '
-                          '${state.lockedFolderCount == 1 ? 'item' : 'items'} '
-                          'hidden from Search & Smart Albums',
+                      ? 'Set PIN'
+                      : '${state.lockedFolderCount} items',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
@@ -463,21 +460,21 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
             ),
             const SizedBox(height: OhSpacing.md),
 
-            // SHA-256 Deduplication & Bit-Rot Integrity Audit Panel
+            // Integrity check card
             Card(
               child: Padding(
-                padding: OhSpacing.insetMd,
+                padding: OhSpacing.insetSm,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Duplicate & File Integrity Check',
+                      'Integrity',
                       style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: OhSpacing.xs),
                     Text(
-                      'Duplicate Groups: ${state.duplicateGroups.length}\n'
-                      '${state.lastIntegrityAudit == null ? 'No checksum sweep run this session.' : 'Last Sweep: ${state.lastIntegrityAudit!.verifiedCount}/${state.lastIntegrityAudit!.totalScanned} verified, ${state.lastIntegrityAudit!.corruptedIds.length} corrupted, ${state.lastIntegrityAudit!.missingFileIds.length} missing'}',
+                      'Duplicates: ${state.duplicateGroups.length}'
+                      '${state.lastIntegrityAudit == null ? '' : ' | ${state.lastIntegrityAudit!.verifiedCount}/${state.lastIntegrityAudit!.totalScanned} ok'}',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: state.lastIntegrityAudit != null &&
                                 !state.lastIntegrityAudit!.isHealthy
@@ -494,9 +491,9 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              'Integrity sweep complete: ${report.verifiedCount} verified, '
-                              '${report.corruptedIds.length} bit-rot alerts, '
-                              '${report.missingFileIds.length} missing files',
+                              'Integrity sweep complete: ${report.verifiedCount} ok, '
+                              '${report.corruptedIds.length} corrupted, '
+                              '${report.missingFileIds.length} missing',
                             ),
                           ),
                         );
@@ -505,7 +502,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                         minimumSize: const Size(48, 48),
                       ),
                       icon: const Icon(Icons.verified_outlined),
-                      label: const Text('Run Integrity Audit'),
+                      label: const Text('Verify files'),
                     ),
                   ],
                 ),

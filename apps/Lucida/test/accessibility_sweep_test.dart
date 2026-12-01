@@ -6,6 +6,8 @@ import 'package:lucida/models/photo_asset.dart';
 import 'package:lucida/screens/archived_screen.dart';
 import 'package:lucida/screens/library_screen.dart';
 import 'package:lucida/screens/locked_folder_screen.dart';
+import 'package:lucida/screens/locked_photo_detail_screen.dart';
+import 'package:lucida/screens/memories_screen.dart';
 import 'package:lucida/screens/memory_mutes_screen.dart';
 import 'package:lucida/screens/photo_detail_screen.dart';
 import 'package:lucida/screens/search_dam_screen.dart';
@@ -129,6 +131,60 @@ void main() {
         storage: seeded.storage,
         scaler: curve.value,
       );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('MemoriesScreen survives 320dp at 2x (${curve.key})', (tester) async {
+      final seeded = await seed();
+      await pumpAtScale(
+        tester,
+        screen: const MemoriesScreen(),
+        storage: seeded.storage,
+        scaler: curve.value,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('LockedPhotoDetailScreen survives 320dp at 2x (${curve.key})', (tester) async {
+      final seeded = await seed();
+      final lockedSvc = LockedFolderService(
+        storage: seeded.storage,
+        lockedClock: fixedClock,
+      );
+      await lockedSvc.setupPassphrase('4321');
+      await lockedSvc.lockAsset(seeded.sample, removeOpenBytes: false);
+
+      tester.view.physicalSize = _kNarrow;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sanctuaryAppDomainProvider.overrideWithValue(
+              LucidaLibraryService.appDomain,
+            ),
+            sanctuaryBackupConfigProvider.overrideWithValue(lucidaBackupConfig),
+            backupSerializerProvider.overrideWith(
+              (ref) => ref.watch(lucidaBackupSerializerProvider),
+            ),
+            secureKeyStoreProvider.overrideWithValue(InMemorySecureKeyStore()),
+            vaultStoreProvider.overrideWithValue(InMemoryVaultStore()),
+            lucidaStorageProvider.overrideWithValue(seeded.storage),
+            lucidaLockedFolderServiceProvider.overrideWithValue(lockedSvc),
+            lucidaClockProvider.overrideWithValue(fixedClock),
+          ],
+          child: MaterialApp(
+            theme: OhTheme.light(),
+            darkTheme: OhTheme.hearthDark(),
+            home: MediaQuery(
+              data: MediaQueryData(size: _kNarrow, textScaler: curve.value),
+              child: LockedPhotoDetailScreen(assetId: seeded.sample.id),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
 

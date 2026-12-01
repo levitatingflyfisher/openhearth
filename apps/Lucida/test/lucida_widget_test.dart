@@ -55,6 +55,11 @@ void main() {
     await tester.tap(find.byKey(const Key('zoom_years')));
     await tester.pumpAndSettle();
     expect(find.text('2026'), findsOneWidget);
+    await tester.dragUntilVisible(
+      find.text('2025'),
+      find.byKey(const Key('library_scroll_view')),
+      const Offset(0, -150),
+    );
     expect(find.text('2025'), findsOneWidget);
 
     // Filter down to Picks

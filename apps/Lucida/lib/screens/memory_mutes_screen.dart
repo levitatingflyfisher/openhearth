@@ -101,29 +101,6 @@ class _MemoryMutesScreenState extends ConsumerState<MemoryMutesScreen> {
             bottom: OhSpacing.xl,
           ),
           children: [
-            Card(
-              child: Padding(
-                padding: OhSpacing.insetMd,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Calm Throwbacks Only',
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: OhSpacing.xs),
-                    Text(
-                      'Muting keeps photos completely intact in your Library '
-                      'and Search. It only stops them from surfacing in '
-                      '"On This Day" and "This Week Highlights".',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: OhSpacing.md),
-
             // Section 1: Muted People
             Text(
               'Muted People (${mutes.mutedPeople.length})',
@@ -132,14 +109,13 @@ class _MemoryMutesScreenState extends ConsumerState<MemoryMutesScreen> {
             const SizedBox(height: OhSpacing.xs),
             Card(
               child: Padding(
-                padding: OhSpacing.insetMd,
+                padding: OhSpacing.insetSm,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (allPeople.isEmpty)
                       Text(
-                        'No tagged people yet. Add any name below to keep '
-                        'them out of Throwbacks.',
+                        'No people tagged',
                         style: theme.textTheme.bodySmall,
                       )
                     else
@@ -202,26 +178,15 @@ class _MemoryMutesScreenState extends ConsumerState<MemoryMutesScreen> {
             if (mutes.mutedDateRanges.isEmpty)
               Card(
                 child: Padding(
-                  padding: OhSpacing.insetMd,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'No muted date ranges yet. Suppress a difficult week '
-                        'or season (and optionally its future anniversaries).',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: OhSpacing.sm),
-                      OutlinedButton.icon(
-                        key: const Key('add_muted_date_button'),
-                        onPressed: _showAddDateRangeDialog,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                        ),
-                        icon: const Icon(Icons.date_range_outlined),
-                        label: const Text('Add Muted Date Range'),
-                      ),
-                    ],
+                  padding: OhSpacing.insetSm,
+                  child: OutlinedButton.icon(
+                    key: const Key('add_muted_date_button'),
+                    onPressed: _showAddDateRangeDialog,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    icon: const Icon(Icons.date_range_outlined),
+                    label: const Text('Mute dates'),
                   ),
                 ),
               )
@@ -285,10 +250,9 @@ class _MemoryMutesScreenState extends ConsumerState<MemoryMutesScreen> {
             if (mutedAssets.isEmpty)
               Card(
                 child: Padding(
-                  padding: OhSpacing.insetMd,
+                  padding: OhSpacing.insetSm,
                   child: Text(
-                    'No individual photos muted. Toggle "Don\'t feature in '
-                    'Memories" on any Photo Detail screen or Throwback card.',
+                    'None muted',
                     style: theme.textTheme.bodySmall,
                   ),
                 ),

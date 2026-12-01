@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:openhearth_design/openhearth_design.dart';
@@ -13,12 +14,16 @@ class PhotoCanvasView extends StatelessWidget {
   const PhotoCanvasView({
     super.key,
     required this.asset,
+    this.imageBytes,
+    this.fit = BoxFit.cover,
     this.compact = false,
     this.applyAspectCrop = false,
     this.showDateStampOverlay = true,
   });
 
   final PhotoAsset asset;
+  final Uint8List? imageBytes;
+  final BoxFit fit;
   final bool compact;
   final bool applyAspectCrop;
   final bool showDateStampOverlay;
@@ -54,11 +59,19 @@ class PhotoCanvasView extends StatelessWidget {
   }
 
   Widget _buildBaseImage(BuildContext context) {
+    if (imageBytes != null && imageBytes!.isNotEmpty) {
+      return Image.memory(
+        imageBytes!,
+        fit: fit,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => _buildArtFrame(context),
+      );
+    }
     final file = File(asset.sourcePath);
     if (file.existsSync() && asset.byteSize > 128) {
       return Image.file(
         file,
-        fit: BoxFit.cover,
+        fit: fit,
         errorBuilder: (_, _, _) => _buildArtFrame(context),
       );
     }
@@ -224,6 +237,7 @@ class PhotoGridTile extends StatelessWidget {
     required this.asset,
     required this.onTap,
     required this.onLongPress,
+    this.imageBytes,
     this.stackCount = 1,
     this.isSelected = false,
     this.batchMode = false,
@@ -233,6 +247,7 @@ class PhotoGridTile extends StatelessWidget {
   final PhotoAsset asset;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
+  final Uint8List? imageBytes;
   final int stackCount;
   final bool isSelected;
   final bool batchMode;
@@ -260,6 +275,7 @@ class PhotoGridTile extends StatelessWidget {
             children: [
               PhotoCanvasView(
                 asset: asset,
+                imageBytes: imageBytes,
                 compact: true,
                 showDateStampOverlay: false,
               ),

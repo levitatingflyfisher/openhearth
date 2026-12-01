@@ -301,22 +301,22 @@ void main() {
         await tester.pumpWidget(wrapApp(storage: storage, importer: importer));
         await tester.pumpAndSettle();
 
-        // Empty state leads with Pick Photos from Phone + Scan Camera & Pictures
+        // Empty state leads with Pick photos + Scan device
         expect(find.byKey(const Key('empty_pick_photos_button')), findsOneWidget);
-        expect(find.text('Pick Photos from Phone'), findsOneWidget);
+        expect(find.text('Pick photos'), findsOneWidget);
         expect(find.byKey(const Key('empty_scan_camera_button')), findsOneWidget);
-        expect(find.text('Scan Camera & Pictures'), findsOneWidget);
-        expect(find.text('Originals: kept in place'), findsOneWidget);
+        expect(find.text('Scan device'), findsOneWidget);
+        expect(find.text('Keep in place'), findsOneWidget);
         expect(find.byKey(const Key('empty_load_sample_button')), findsOneWidget);
-        expect(find.text('Try with example photos'), findsOneWidget);
+        expect(find.text('Try examples'), findsOneWidget);
         expect(find.textContaining('Removable in 1 tap'), findsOneWidget);
 
-        // Tap Try with example photos -> banner immediately appears!
+        // Tap Try examples -> banner immediately appears!
         await tester.tap(find.byKey(const Key('empty_load_sample_button')));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('example_photos_banner')), findsOneWidget);
-        expect(find.text('Showing example photos'), findsOneWidget);
+        expect(find.textContaining('Showing example photos'), findsOneWidget);
         expect(find.byKey(const Key('remove_examples_banner_button')), findsOneWidget);
         expect(find.text('Remove examples'), findsOneWidget);
 
@@ -385,16 +385,20 @@ void main() {
         // Primary phone-first buttons present
         expect(find.byKey(const Key('import_pick_photos_button')), findsOneWidget);
         expect(find.byKey(const Key('import_scan_camera_button')), findsOneWidget);
-        expect(find.text('Scan Phone Camera & Pictures'), findsOneWidget);
+        expect(find.text('Scan device'), findsWidgets);
 
         // ZERO hardcoded /nas/ path shown anywhere in default import UI!
         expect(find.textContaining('/nas/'), findsNothing);
 
         // Mode switcher updates badge immediately
-        expect(find.text('Originals: kept in place'), findsWidgets);
+        expect(find.text('Keep in place'), findsWidgets);
         await tester.tap(find.byKey(const Key('import_mode_managed_versioned')));
         await tester.pumpAndSettle();
-        expect(find.text('Originals: organized + versioned'), findsWidgets);
+        expect(find.text('Organize copies'), findsWidgets);
+        expect(
+          find.textContaining('Copies to YYYY/MM/'),
+          findsOneWidget,
+        );
 
         // Advanced custom path tile starts collapsed (field not visible yet)
         expect(find.byKey(const Key('custom_path_field')), findsNothing);
@@ -454,6 +458,8 @@ void main() {
           find.byKey(const Key('library_scroll_view')),
           const Offset(0, -150),
         );
+        await tester.ensureVisible(find.byKey(Key('photo_tile_$sampleId')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(Key('photo_tile_$sampleId')));
         await tester.pumpAndSettle();
 
@@ -470,11 +476,11 @@ void main() {
 
         expect(find.byKey(const Key('settings_remove_examples_button')), findsOneWidget);
         expect(find.byKey(const Key('settings_storage_mode_card')), findsOneWidget);
-        expect(find.text('Originals: kept in place'), findsOneWidget);
+        expect(find.text('Keep in place'), findsOneWidget);
 
         await tester.tap(find.byKey(const Key('settings_mode_managed_versioned')));
         await tester.pumpAndSettle();
-        expect(find.text('Originals: organized + versioned'), findsOneWidget);
+        expect(find.textContaining('Copies to YYYY/MM/'), findsOneWidget);
 
         await tester.tap(find.byKey(const Key('settings_remove_examples_button')));
         await tester.pumpAndSettle();

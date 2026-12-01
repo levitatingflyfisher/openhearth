@@ -6,7 +6,9 @@ import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
+import 'package:uuid/uuid.dart';
 
+import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
 import 'library_storage.dart';
 
@@ -179,12 +181,15 @@ class LockedFolderService {
   final EnvelopeCipher _cipher;
   final Clock _clock;
   final int _pbkdf2Iterations;
+  final Uuid _uuid = const Uuid();
 
   bool _isConfigured = false;
   int _lockedItemCount = 0;
   Uint8List? _blobKey;
   Uint8List? _indexKey;
   final Map<String, LockedFolderEntry> _entries = <String, LockedFolderEntry>{};
+  final Map<String, Uint8List> _decryptedBytesCache = <String, Uint8List>{};
+  final List<MemoryReel> _customLockedReels = <MemoryReel>[];
 
   bool get isConfigured => _isConfigured;
   bool get isUnlocked => _blobKey != null && _indexKey != null;
@@ -196,6 +201,55 @@ class LockedFolderService {
     final list = _entries.values.toList()
       ..sort((a, b) => b.lockedAt.compareTo(a.lockedAt));
     return List.unmodifiable(list);
+  }
+
+  /// Finds a decrypted locked entry by [assetId]. Returns null when locked.
+  LockedFolderEntry? getLockedEntry(String assetId) {
+    if (!isUnlocked) return null;
+    return _entries[assetId];
+  }
+
+  /// Synchronously peeks cached decrypted bytes for [assetId] while unlocked.
+  /// Always returns null when locked.
+  Uint8List? peekDecryptedBytes(String assetId) {
+    if (!isUnlocked) return null;
+    return _decryptedBytesCache[assetId];
+  }
+
+  /// Unmodifiable snapshot of decrypted bytes while unlocked. Empty when locked.
+  Map<String, Uint8List> get decryptedBytesSnapshot {
+    if (!isUnlocked) return const {};
+    return Map<String, Uint8List>.unmodifiable(_decryptedBytesCache);
+  }
+
+  /// User-created reels stored strictly inside the encrypted Locked Folder.
+  /// Always empty when locked.
+  List<MemoryReel> get customLockedReels {
+    if (!isUnlocked) return const [];
+    return List<MemoryReel>.unmodifiable(_customLockedReels);
+  }
+
+  /// All playable Locked Memories (custom locked reels + auto-generated reels
+  /// from locked photos). Strictly empty when locked; never leaks to open UI.
+  List<MemoryReel> get lockedReels {
+    if (!isUnlocked) return const [];
+    final validIds = _entries.keys.toSet();
+    final sanitizedCustom = <MemoryReel>[
+      for (final reel in _customLockedReels)
+        if (reel.assetIds.any(validIds.contains))
+          reel.copyWith(
+            isLocked: true,
+            assetIds: List<String>.unmodifiable(
+              reel.assetIds.where(validIds.contains),
+            ),
+          ),
+    ];
+    final autoReels = MemoryReel.buildAutoReels(
+      [for (final e in lockedEntries) e.asset],
+      now: _clock.now().toUtc(),
+      isLocked: true,
+    );
+    return List<MemoryReel>.unmodifiable([...sanitizedCustom, ...autoReels]);
   }
 
   static String blobStorageKey(String assetId) => 'locked/$assetId.lclock';
@@ -262,9 +316,11 @@ class LockedFolderService {
 
       _zeroize(_blobKey);
       _zeroize(_indexKey);
+      _clearDecryptedBytesCache();
       _blobKey = blobKey;
       _indexKey = indexKey;
       _entries.clear();
+      _customLockedReels.clear();
       _isConfigured = true;
       _lockedItemCount = 0;
 
@@ -328,6 +384,7 @@ class LockedFolderService {
       );
 
       final loaded = <String, LockedFolderEntry>{};
+      final loadedReels = <MemoryReel>[];
       final rawIndex = await _storage.readLockedBlob(indexBlobKey);
       if (rawIndex != null) {
         final plain = await _decryptBlob(
@@ -350,17 +407,33 @@ class LockedFolderService {
             loaded[entry.asset.id] = entry;
           }
         }
+        final rawReels = (idxMap['reels'] as List?) ?? const [];
+        for (final item in rawReels) {
+          if (item is Map) {
+            loadedReels.add(
+              MemoryReel.fromJson(
+                Map<String, dynamic>.from(item),
+                forceLocked: true,
+              ),
+            );
+          }
+        }
       }
 
       _zeroize(_blobKey);
       _zeroize(_indexKey);
+      _clearDecryptedBytesCache();
       _blobKey = blobKey;
       _indexKey = indexKey;
       _entries
         ..clear()
         ..addAll(loaded);
+      _customLockedReels
+        ..clear()
+        ..addAll(loadedReels);
       _isConfigured = true;
       _lockedItemCount = _entries.length;
+      await _preloadDecryptedBytes();
       return true;
     } finally {
       _zeroize(rootSecret);
@@ -368,14 +441,51 @@ class LockedFolderService {
   }
 
   /// Immediately zeros all in-memory cryptographic keys and clears decrypted
-  /// Locked Folder metadata.
+  /// Locked Folder metadata, decrypted photo bytes, and locked reels.
   void lock() {
     _zeroize(_blobKey);
     _zeroize(_indexKey);
+    _clearDecryptedBytesCache();
     _blobKey = null;
     _indexKey = null;
     _lockedItemCount = _entries.isNotEmpty ? _entries.length : _lockedItemCount;
     _entries.clear();
+    _customLockedReels.clear();
+  }
+
+  void _clearDecryptedBytesCache() {
+    for (final buf in _decryptedBytesCache.values) {
+      _zeroize(buf);
+    }
+    _decryptedBytesCache.clear();
+  }
+
+  Future<void> _preloadDecryptedBytes() async {
+    if (!isUnlocked) return;
+    for (final entry in _entries.values) {
+      if (!entry.hasEncryptedBytes) continue;
+      try {
+        final decrypted = await decryptLockedAsset(entry.asset.id);
+        if (decrypted.bytes != null && isUnlocked) {
+          _decryptedBytesCache[entry.asset.id] = decrypted.bytes!;
+        }
+      } on Object {
+        // Leave individual corrupted blob uncached; surfaced if opened directly.
+      }
+    }
+  }
+
+  /// Loads and caches decrypted image bytes for [assetId] while unlocked.
+  Future<Uint8List?> getDecryptedBytes(String assetId) async {
+    _requireUnlocked();
+    final cached = _decryptedBytesCache[assetId];
+    if (cached != null) return cached;
+    final decrypted = await decryptLockedAsset(assetId);
+    final bytes = decrypted.bytes;
+    if (bytes != null && isUnlocked) {
+      _decryptedBytesCache[assetId] = bytes;
+    }
+    return bytes;
   }
 
   /// Encrypts [asset]'s full sensitive metadata and raw image bytes (when
@@ -429,6 +539,9 @@ class LockedFolderService {
       openBytesRemoved: removeOpenBytes && sourceBytes != null,
     );
     _entries[asset.id] = entry;
+    if (sourceBytes != null) {
+      _decryptedBytesCache[asset.id] = Uint8List.fromList(sourceBytes);
+    }
     _lockedItemCount = _entries.length;
     await _persistEncryptedIndex();
     return entry;
@@ -489,9 +602,245 @@ class LockedFolderService {
     }
     await _storage.deleteLockedBlob(blobStorageKey(assetId));
     _entries.remove(assetId);
+    _zeroize(_decryptedBytesCache.remove(assetId));
+    _removeAssetFromLockedReels(assetId);
     _lockedItemCount = _entries.length;
     await _persistEncryptedIndex();
     return (asset: decrypted.asset, bytes: decrypted.bytes);
+  }
+
+  /// Updates metadata, tags, favorites, ratings, or non-destructive edits on a
+  /// locked photo while unlocked, appending a revision entry and re-sealing the
+  /// AEAD `.lclock` blob without touching the original encrypted image bytes.
+  Future<LockedFolderEntry> updateLockedAsset(
+    PhotoAsset updated, {
+    String? customRevisionSummary,
+  }) async {
+    _requireUnlocked();
+    final currentEntry = _entries[updated.id];
+    if (currentEntry == null) {
+      throw StateError('Locked photo not found: ${updated.id}');
+    }
+    final bytes =
+        _decryptedBytesCache[updated.id] ?? (await decryptLockedAsset(updated.id)).bytes;
+    final nextAsset = _recordLockedRevision(
+      currentEntry.asset,
+      updated.copyWith(isLocked: false),
+      customSummary: customRevisionSummary,
+    );
+
+    final payloadMap = <String, Object?>{
+      'version': 1,
+      'lockedAt': currentEntry.lockedAt.toUtc().toIso8601String(),
+      'asset': nextAsset.toJson(),
+      'hasEncryptedBytes': bytes != null,
+      'openBytesRemoved': currentEntry.openBytesRemoved,
+      if (bytes != null) 'contentBytesB64': base64Encode(bytes),
+    };
+    final plaintext = Uint8List.fromList(utf8.encode(jsonEncode(payloadMap)));
+    final sealed = await _encryptBlob(
+      plaintext,
+      key: _blobKey!,
+      aad: blobAad(nextAsset.id),
+    );
+    await _storage.writeLockedBlob(blobStorageKey(nextAsset.id), sealed);
+
+    final updatedEntry = LockedFolderEntry(
+      asset: nextAsset,
+      lockedAt: currentEntry.lockedAt,
+      hasEncryptedBytes: bytes != null,
+      openBytesRemoved: currentEntry.openBytesRemoved,
+    );
+    _entries[nextAsset.id] = updatedEntry;
+    if (bytes != null) {
+      _decryptedBytesCache[nextAsset.id] = Uint8List.fromList(bytes);
+    }
+    await _persistEncryptedIndex();
+    return updatedEntry;
+  }
+
+  /// Reverts a locked photo's metadata and edits to [revisionNumber] while
+  /// keeping its append-only revision history and original SHA-256 intact.
+  Future<LockedFolderEntry> revertLockedAssetToRevision(
+    String assetId,
+    int revisionNumber,
+  ) async {
+    _requireUnlocked();
+    final currentEntry = _entries[assetId];
+    if (currentEntry == null) {
+      throw StateError('Locked photo not found: $assetId');
+    }
+    final target = currentEntry.asset.revisionManifest
+        ?.revisionByNumber(revisionNumber);
+    if (target == null) {
+      throw RangeError(
+        'Revision $revisionNumber not found for locked asset $assetId',
+      );
+    }
+    final reverted = currentEntry.asset.copyWith(
+      title: target.title,
+      caption: target.caption,
+      people: target.people,
+      tags: target.tags,
+      rating: target.rating,
+      cullFlag: target.cullFlag,
+      colorLabel: target.colorLabel,
+      clearance: target.clearance,
+      isFavorite: target.isFavorite,
+      editRecipe: target.editRecipe,
+    );
+    return updateLockedAsset(
+      reverted,
+      customRevisionSummary: 'Reverted to revision $revisionNumber',
+    );
+  }
+
+  /// Removes a locked photo from the encrypted Locked Folder and returns its
+  /// entry and decrypted bytes so the unlocked UI can offer instant Undo.
+  Future<({LockedFolderEntry entry, Uint8List? bytes})?> deleteLockedAsset(
+    String assetId,
+  ) async {
+    _requireUnlocked();
+    final current = _entries[assetId];
+    if (current == null) return null;
+    Uint8List? bytes = _decryptedBytesCache[assetId];
+    if (bytes == null && current.hasEncryptedBytes) {
+      bytes = (await decryptLockedAsset(assetId)).bytes;
+    }
+    final bytesCopy = bytes == null ? null : Uint8List.fromList(bytes);
+    await _storage.deleteLockedBlob(blobStorageKey(assetId));
+    _entries.remove(assetId);
+    _zeroize(_decryptedBytesCache.remove(assetId));
+    _removeAssetFromLockedReels(assetId);
+    _lockedItemCount = _entries.length;
+    await _persistEncryptedIndex();
+    return (entry: current, bytes: bytesCopy);
+  }
+
+  /// Re-seals a just-deleted locked photo when the user taps Undo while
+  /// unlocked.
+  Future<LockedFolderEntry> restoreDeletedLockedAsset(
+    PhotoAsset asset,
+    Uint8List? bytes,
+  ) async {
+    return lockAsset(
+      asset,
+      fileBytes: bytes,
+      removeOpenBytes: false,
+    );
+  }
+
+  /// Creates and encrypts a custom Locked Memory Reel strictly inside
+  /// `locked/index.lclock`.
+  Future<MemoryReel> addLockedReel({
+    required String title,
+    required List<String> assetIds,
+  }) async {
+    _requireUnlocked();
+    final validIds = assetIds.where(_entries.containsKey).toList();
+    if (validIds.isEmpty) {
+      throw ArgumentError('Select at least one locked photo for a reel.');
+    }
+    final cleanTitle =
+        title.trim().isEmpty ? 'Private Reel' : title.trim();
+    final reel = MemoryReel(
+      id: 'locked_reel_${_uuid.v4()}',
+      title: cleanTitle,
+      subtitle: '${validIds.length} ${validIds.length == 1 ? 'photo' : 'photos'}',
+      assetIds: List<String>.unmodifiable(validIds),
+      createdAt: _clock.now().toUtc(),
+      isLocked: true,
+      isAutoGenerated: false,
+    );
+    _customLockedReels.insert(0, reel);
+    await _persistEncryptedIndex();
+    return reel;
+  }
+
+  /// Deletes a custom Locked Memory Reel while unlocked.
+  Future<void> deleteLockedReel(String reelId) async {
+    _requireUnlocked();
+    _customLockedReels.removeWhere((r) => r.id == reelId);
+    await _persistEncryptedIndex();
+  }
+
+  void _removeAssetFromLockedReels(String assetId) {
+    for (var i = _customLockedReels.length - 1; i >= 0; i--) {
+      final reel = _customLockedReels[i];
+      if (!reel.assetIds.contains(assetId)) continue;
+      final remaining = reel.assetIds.where((id) => id != assetId).toList();
+      if (remaining.isEmpty) {
+        _customLockedReels.removeAt(i);
+      } else {
+        _customLockedReels[i] = reel.copyWith(
+          assetIds: List<String>.unmodifiable(remaining),
+          subtitle:
+              '${remaining.length} ${remaining.length == 1 ? 'photo' : 'photos'}',
+        );
+      }
+    }
+  }
+
+  PhotoAsset _recordLockedRevision(
+    PhotoAsset previous,
+    PhotoAsset next, {
+    String? customSummary,
+  }) {
+    final now = _clock.now().toUtc();
+    final existing = next.revisionManifest ?? previous.revisionManifest;
+    final pinnedHash = existing?.originalSha256Hex.isNotEmpty == true
+        ? existing!.originalSha256Hex
+        : previous.sha256Hex;
+    final manifest = existing ??
+        PhotoRevisionManifest(
+          originalSha256Hex: pinnedHash,
+          originalSourcePath: previous.sourcePath,
+          managedVaultPath: previous.storageMode == LibraryStorageMode.managedVersioned
+              ? previous.sourcePath
+              : null,
+          createdAt: previous.importedAt,
+          revisions: List<PhotoRevisionEntry>.unmodifiable([
+            PhotoRevisionEntry.fromAsset(
+              previous,
+              revisionNumber: 1,
+              recordedAt: previous.importedAt,
+              summary: 'Original recorded',
+              pinnedOriginalSha256: pinnedHash,
+            ),
+          ]),
+        );
+
+    final changes = <String>[];
+    if (previous.title != next.title || previous.caption != next.caption) {
+      changes.add('title/caption');
+    }
+    if (!listEquals(previous.tags, next.tags)) {
+      changes.add('tags');
+    }
+    if (!listEquals(previous.people, next.people)) {
+      changes.add('people');
+    }
+    if (previous.rating != next.rating ||
+        previous.cullFlag != next.cullFlag ||
+        previous.colorLabel != next.colorLabel ||
+        previous.isFavorite != next.isFavorite) {
+      changes.add('cull/rating');
+    }
+    if (jsonEncode(previous.editRecipe.toJson()) !=
+        jsonEncode(next.editRecipe.toJson())) {
+      changes.add('edits');
+    }
+    if (customSummary == null && changes.isEmpty) {
+      return next.copyWith(revisionManifest: manifest);
+    }
+    final entry = PhotoRevisionEntry.fromAsset(
+      next,
+      revisionNumber: manifest.currentRevisionNumber + 1,
+      recordedAt: now,
+      summary: customSummary ?? 'Updated ${changes.join(', ')}',
+      pinnedOriginalSha256: pinnedHash,
+    );
+    return next.copyWith(revisionManifest: manifest.appendRevision(entry));
   }
 
   /// Packages a decrypted Locked Folder photo (e.g. a passport scan, insurance
@@ -561,8 +910,9 @@ class LockedFolderService {
 
   Future<void> _persistEncryptedIndex() async {
     final map = <String, Object?>{
-      'version': 1,
+      'version': 2,
       'entries': [for (final e in _entries.values) e.toJson()],
+      'reels': [for (final r in _customLockedReels) r.toJson()],
     };
     final bytes = Uint8List.fromList(utf8.encode(jsonEncode(map)));
     final sealed = await _encryptBlob(

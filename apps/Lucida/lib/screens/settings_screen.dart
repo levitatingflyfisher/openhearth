@@ -29,7 +29,7 @@ class SettingsScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Vault Settings & Backup'),
+        title: const Text('Vault'),
       ),
       body: OhPage(
         child: ListView(
@@ -63,11 +63,9 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: OhSpacing.sm),
                     Text(
-                      'Private & offline: no internet permission\n'
-                      'Mode: ${state.storageMode.shortBadge}\n'
-                      'Library: $photoCount ${photoCount == 1 ? 'photo' : 'photos'} across '
-                      '$folderCount ${folderCount == 1 ? 'folder' : 'folders'}\n'
-                      'Burst stacks: $stackCount ${stackCount == 1 ? 'multi-shot group' : 'multi-shot groups'}',
+                      'Offline | $photoCount ${photoCount == 1 ? 'photo' : 'photos'} | '
+                      '$folderCount ${folderCount == 1 ? 'folder' : 'folders'} | '
+                      '$stackCount ${stackCount == 1 ? 'stack' : 'stacks'}',
                       style: theme.textTheme.bodySmall,
                     ),
                     if (state.hasSamplePhotos) ...[
@@ -91,7 +89,7 @@ class SettingsScreen extends ConsumerWidget {
                         ),
                         icon: const Icon(Icons.delete_sweep_outlined),
                         label: Text(
-                          'Remove example photos (${state.samplePhotoCount})',
+                          'Remove examples (${state.samplePhotoCount})',
                         ),
                       ),
                     ],
@@ -118,28 +116,19 @@ class SettingsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: OhSpacing.sm),
 
-            // Original Photo File Handling Mode Switcher
+            // Compact Originals Mode Switcher
             Card(
               key: const Key('settings_storage_mode_card'),
               child: Padding(
-                padding: OhSpacing.insetMd,
+                padding: OhSpacing.insetSm,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'How Lucida Handles Original Files',
-                      style: theme.textTheme.titleMedium,
+                      'Originals',
+                      style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: OhSpacing.xs),
-                    Text(
-                      state.storageMode.shortBadge,
-                      key: const Key('settings_active_mode_badge'),
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: OhSpacing.sm),
                     Wrap(
                       spacing: OhSpacing.xs,
                       runSpacing: OhSpacing.xs,
@@ -148,7 +137,7 @@ class SettingsScreen extends ConsumerWidget {
                           key: const Key('settings_mode_index_in_place'),
                           selected: state.storageMode ==
                               LibraryStorageMode.indexInPlace,
-                          label: const Text('Index in Place'),
+                          label: const Text('Keep in place'),
                           onSelected: (_) => notifier
                               .setStorageMode(LibraryStorageMode.indexInPlace),
                         ),
@@ -156,16 +145,17 @@ class SettingsScreen extends ConsumerWidget {
                           key: const Key('settings_mode_managed_versioned'),
                           selected: state.storageMode ==
                               LibraryStorageMode.managedVersioned,
-                          label: const Text('Manage & Organize'),
+                          label: const Text('Organize copies'),
                           onSelected: (_) => notifier.setStorageMode(
                             LibraryStorageMode.managedVersioned,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: OhSpacing.sm),
+                    const SizedBox(height: OhSpacing.xs),
                     Text(
                       state.storageMode.description,
+                      key: const Key('settings_active_mode_badge'),
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
@@ -177,7 +167,7 @@ class SettingsScreen extends ConsumerWidget {
             // On-device face & text search indexing
             Card(
               child: Padding(
-                padding: OhSpacing.insetMd,
+                padding: OhSpacing.insetSm,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -186,33 +176,10 @@ class SettingsScreen extends ConsumerWidget {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('On-device face & text search'),
                       subtitle: Text(
-                        'Finds people, scenes, and text in photos without leaving this device.\n'
-                        'Indexed: ${ml.indexedCount} | Pending: ${ml.pendingCount}',
+                        '${ml.indexedCount} indexed | ${ml.pendingCount} pending',
                       ),
                       value: state.localMlEnabled,
                       onChanged: notifier.setLocalMlEnabled,
-                    ),
-                    ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: const EdgeInsets.only(
-                        bottom: OhSpacing.sm,
-                      ),
-                      shape: const Border(),
-                      collapsedShape: const Border(),
-                      dense: true,
-                      title: Text(
-                        'Technical model details',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      children: [
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '${ml.embeddingModel} | ${ml.faceModel} | ${ml.ocrModel}',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ),
-                      ],
                     ),
                     OutlinedButton.icon(
                       key: const Key('run_ml_index_pass_button'),
@@ -223,8 +190,8 @@ class SettingsScreen extends ConsumerWidget {
                           SnackBar(
                             content: Text(
                               count == 0
-                                  ? 'All active photos are already indexed on this device.'
-                                  : 'Indexed $count ${count == 1 ? 'photo' : 'photos'} on this device.',
+                                  ? 'All photos indexed.'
+                                  : 'Indexed $count ${count == 1 ? 'photo' : 'photos'}.',
                             ),
                           ),
                         );
@@ -233,7 +200,7 @@ class SettingsScreen extends ConsumerWidget {
                         minimumSize: const Size(48, 48),
                       ),
                       icon: const Icon(Icons.memory_outlined),
-                      label: const Text('Index New Photos Now'),
+                      label: const Text('Index now'),
                     ),
                   ],
                 ),
@@ -244,45 +211,28 @@ class SettingsScreen extends ConsumerWidget {
             // Decoupled Punctum Temporis day link toggle
             Card(
               child: Padding(
-                padding: OhSpacing.insetMd,
+                padding: OhSpacing.insetSm,
                 child: SwitchListTile(
                   key: const Key('punctum_bridge_toggle'),
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Punctum Temporis Day Link'),
-                  subtitle: Text(
-                    'Optionally link day highlights with Punctum Temporis. '
-                    'Linked days: ${state.importedPunctumDays.length}',
-                  ),
+                  subtitle: Text('${state.importedPunctumDays.length} linked days'),
                   value: state.punctumBridgeEnabled,
                   onChanged: notifier.setPunctumBridgeEnabled,
                 ),
               ),
             ),
-            const SizedBox(height: OhSpacing.md),
+            const SizedBox(height: OhSpacing.sm),
 
-            // Privacy & Calm-Memory Controls (3 cleanly separated tiers)
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: OhSpacing.sm,
-                vertical: OhSpacing.xs,
-              ),
-              child: Text(
-                'Privacy & Calm Memory',
-                style: theme.textTheme.titleSmall,
-              ),
-            ),
+            // Privacy Controls
             Card(
               child: Column(
                 children: [
                   ListTile(
                     key: const Key('settings_open_archived'),
                     leading: const Icon(Icons.archive_outlined),
-                    title: const Text('Archived (Out of Sight)'),
-                    subtitle: Text(
-                      '${state.archivedAssets.length} '
-                      '${state.archivedAssets.length == 1 ? 'photo' : 'photos'} '
-                      'hidden from main Library & Memories (intact in-place)',
-                    ),
+                    title: const Text('Archived'),
+                    subtitle: Text('${state.archivedAssets.length}'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {
                       Navigator.of(context).push(
@@ -297,11 +247,7 @@ class SettingsScreen extends ConsumerWidget {
                     key: const Key('settings_open_memory_mutes'),
                     leading: const Icon(Icons.notifications_off_outlined),
                     title: const Text('Memory Mutes'),
-                    subtitle: Text(
-                      '${state.memoryMutes.totalRuleCount} active '
-                      '${state.memoryMutes.totalRuleCount == 1 ? 'rule' : 'rules'} '
-                      '(people, date ranges & photos suppressed from Throwbacks)',
-                    ),
+                    subtitle: Text('${state.memoryMutes.totalRuleCount} rules'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {
                       Navigator.of(context).push(
@@ -315,13 +261,11 @@ class SettingsScreen extends ConsumerWidget {
                   ListTile(
                     key: const Key('settings_open_locked_folder'),
                     leading: const Icon(Icons.lock_outline),
-                    title: const Text('Locked Folder'),
+                    title: const Text('Locked'),
                     subtitle: Text(
                       !state.lockedFolderConfigured
-                          ? 'Set a PIN to encrypt private photos on this device'
-                          : '${state.lockedFolderUnlocked ? 'Unlocked' : 'Locked'} | '
-                              '${state.lockedFolderCount} encrypted '
-                              '${state.lockedFolderCount == 1 ? 'item' : 'items'}',
+                          ? 'Set PIN'
+                          : '${state.lockedFolderCount} items',
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {

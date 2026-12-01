@@ -472,19 +472,14 @@ class LocalMlIndexStatus {
 /// How Lucida handles original photo files during import.
 enum LibraryStorageMode {
   indexInPlace(
-    'Index in Place (Filter & Overlay)',
-    'Originals: kept in place',
-    'Leaves your original photo files right where they live (DCIM/Camera, '
-        'Pictures, or picked folders) completely untouched. Lucida builds a '
-        'fast local search, album, burst-stacking, and tagging index on top '
-        'with zero duplicate copies.',
+    'Keep in place',
+    'Keep in place',
+    'Originals stay untouched in device folders.',
   ),
   managedVersioned(
-    'Manage & Organize Originals (Versioned Library)',
-    'Originals: organized + versioned',
-    'Copies imported originals into a clean local YYYY/MM/ vault with '
-        'SHA-256 content-hash deduplication and a lightweight non-destructive '
-        'revision manifest preserving the untouched original across edits.',
+    'Organize copies',
+    'Organize copies',
+    'Copies to YYYY/MM/ with dedup & versions.',
   );
 
   const LibraryStorageMode(this.label, this.shortBadge, this.description);

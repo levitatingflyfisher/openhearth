@@ -297,111 +297,98 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
             bottom: OhSpacing.xl,
           ),
           children: [
-            // Live Non-Destructive Photo Canvas
+            // Full-bleed pinch-zoom photo stage
             ClipRRect(
               borderRadius: OhRadii.md,
-              child: SizedBox(
-                height: 240,
-                child: PhotoCanvasView(
-                  asset: asset,
-                  compact: false,
-                  applyAspectCrop: true,
-                ),
-              ),
-            ),
-            const SizedBox(height: OhSpacing.md),
-
-            // One-Handed Quick Culling Strip (centre-low reach)
-            Card(
-              child: Padding(
-                padding: OhSpacing.insetMd,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Quick Cull & Rate', style: theme.textTheme.titleSmall),
-                    const SizedBox(height: OhSpacing.sm),
-                    Wrap(
-                      spacing: OhSpacing.xs,
-                      runSpacing: OhSpacing.xs,
-                      children: [
-                        ChoiceChip(
-                          key: const Key('cull_pick_chip'),
-                          selected: asset.cullFlag == CullFlag.pick,
-                          avatar: const Icon(Icons.flag_outlined, size: 18),
-                          label: const Text('Pick'),
-                          onSelected: (_) => _update(
-                            asset.copyWith(
-                              cullFlag: asset.cullFlag == CullFlag.pick
-                                  ? CullFlag.unflagged
-                                  : CullFlag.pick,
-                            ),
-                          ),
-                        ),
-                        ChoiceChip(
-                          key: const Key('cull_reject_chip'),
-                          selected: asset.cullFlag == CullFlag.reject,
-                          avatar: const Icon(Icons.close, size: 18),
-                          label: const Text('Reject'),
-                          onSelected: (_) => _update(
-                            asset.copyWith(
-                              cullFlag: asset.cullFlag == CullFlag.reject
-                                  ? CullFlag.unflagged
-                                  : CullFlag.reject,
-                            ),
-                          ),
-                        ),
-                        FilterChip(
-                          key: const Key('cull_favorite_chip'),
-                          selected: asset.isFavorite,
-                          avatar: Icon(
-                            asset.isFavorite
-                                ? Icons.favorite
-                                : Icons.favorite_border,
-                            size: 18,
-                          ),
-                          label: const Text('Favorite'),
-                          onSelected: (v) =>
-                              _update(asset.copyWith(isFavorite: v)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: OhSpacing.sm),
-                    // 1..5 Star rating buttons (48x48dp hit targets)
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
-                        for (var star = 1; star <= 5; star++)
-                          IconButton(
-                            key: Key('star_button_$star'),
-                            tooltip: 'Rate $star stars',
-                            constraints: const BoxConstraints(
-                              minWidth: 48,
-                              minHeight: 48,
-                            ),
-                            onPressed: () => _update(
-                              asset.copyWith(
-                                rating: asset.rating == star ? 0 : star,
-                              ),
-                            ),
-                            icon: Icon(
-                              star <= asset.rating
-                                  ? Icons.star
-                                  : Icons.star_border,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ],
+              child: Container(
+                height: 360,
+                color: Colors.black,
+                child: InteractiveViewer(
+                  key: const Key('photo_detail_interactive_viewer'),
+                  minScale: 1.0,
+                  maxScale: 4.0,
+                  child: PhotoCanvasView(
+                    asset: asset,
+                    fit: BoxFit.contain,
+                    compact: false,
+                    applyAspectCrop: true,
+                  ),
                 ),
               ),
             ),
             const SizedBox(height: OhSpacing.sm),
 
-            // Non-Destructive Film Presets, Crop, Exposure & Snapchat Overlay
+            // Compact Quick Cull & Stars (no wordy card chrome)
+            Wrap(
+              spacing: OhSpacing.xs,
+              runSpacing: OhSpacing.xs,
+              children: [
+                ChoiceChip(
+                  key: const Key('cull_pick_chip'),
+                  selected: asset.cullFlag == CullFlag.pick,
+                  avatar: const Icon(Icons.flag_outlined, size: 18),
+                  label: const Text('Pick'),
+                  onSelected: (_) => _update(
+                    asset.copyWith(
+                      cullFlag: asset.cullFlag == CullFlag.pick
+                          ? CullFlag.unflagged
+                          : CullFlag.pick,
+                    ),
+                  ),
+                ),
+                ChoiceChip(
+                  key: const Key('cull_reject_chip'),
+                  selected: asset.cullFlag == CullFlag.reject,
+                  avatar: const Icon(Icons.close, size: 18),
+                  label: const Text('Reject'),
+                  onSelected: (_) => _update(
+                    asset.copyWith(
+                      cullFlag: asset.cullFlag == CullFlag.reject
+                          ? CullFlag.unflagged
+                          : CullFlag.reject,
+                    ),
+                  ),
+                ),
+                FilterChip(
+                  key: const Key('cull_favorite_chip'),
+                  selected: asset.isFavorite,
+                  avatar: Icon(
+                    asset.isFavorite ? Icons.favorite : Icons.favorite_border,
+                    size: 18,
+                  ),
+                  label: const Text('Favorite'),
+                  onSelected: (v) => _update(asset.copyWith(isFavorite: v)),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 2,
+              children: [
+                for (var star = 1; star <= 5; star++)
+                  IconButton(
+                    key: Key('star_button_$star'),
+                    tooltip: 'Rate $star stars',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: () => _update(
+                      asset.copyWith(
+                        rating: asset.rating == star ? 0 : star,
+                      ),
+                    ),
+                    icon: Icon(
+                      star <= asset.rating ? Icons.star : Icons.star_border,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: OhSpacing.xs),
+
+            // Compact Non-Destructive Edit Card
             Card(
               child: Padding(
-                padding: OhSpacing.insetMd,
+                padding: OhSpacing.insetSm,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -409,7 +396,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                       children: [
                         Expanded(
                           child: Text(
-                            'Non-Destructive Film & Edit',
+                            'Edit',
                             style: theme.textTheme.titleSmall,
                           ),
                         ),
@@ -567,26 +554,18 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
             ),
             const SizedBox(height: OhSpacing.sm),
 
-            // Decoupled PunctumTemporis Day Highlight Bridge Card
+            // Compact Punctum Temporis toggle
             if (state.punctumBridgeEnabled)
               Card(
                 child: Padding(
-                  padding: OhSpacing.insetMd,
+                  padding: OhSpacing.insetSm,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'PunctumTemporis Day Handoff (${asset.dayKey})',
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: OhSpacing.xs),
                       SwitchListTile(
                         key: const Key('punctum_highlight_switch'),
                         contentPadding: EdgeInsets.zero,
-                        title: const Text("Pick as Day's Highlight"),
-                        subtitle: const Text(
-                          'Marks this photo for open YYYY-MM-DD JSON handoff.',
-                        ),
+                        title: Text('Day highlight (${asset.dayKey})'),
                         value: asset.punctumHighlight,
                         onChanged: (v) => _update(
                           asset.copyWith(punctumHighlight: v),
@@ -599,22 +578,22 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                           minimumSize: const Size(48, 48),
                         ),
                         icon: const Icon(Icons.today_outlined),
-                        label: const Text('Send to PunctumTemporis (Day Key)'),
+                        label: const Text('Punctum handoff'),
                       ),
                     ],
                   ),
                 ),
               ),
-            const SizedBox(height: OhSpacing.sm),
+            const SizedBox(height: OhSpacing.xs),
 
-            // Expandable Corporate DAM Metadata, Rights & EXIF Inspector
+            // Collapsible Tags, Rights & Info Inspector
             Card(
               child: ExpansionTile(
                 key: const Key('dam_inspector_tile'),
-                initiallyExpanded: true,
-                title: const Text('DAM Rights, Tags & EXIF Inspector'),
+                initiallyExpanded: false,
+                title: const Text('Tags & Info'),
                 subtitle: Text(
-                  '${asset.clearance.label} | ${asset.exif.cameraSummary}',
+                  '${asset.clearance.label} | Rev ${asset.revisionCount}',
                 ),
                 childrenPadding: OhSpacing.insetMd,
                 children: [
@@ -841,35 +820,43 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
             ),
             const SizedBox(height: OhSpacing.md),
 
-            // Privacy & Calm Memory Controls (3 cleanly separated tiers)
+            // Compact Privacy & Share Controls
             Card(
               child: Padding(
-                padding: OhSpacing.insetMd,
+                padding: OhSpacing.insetSm,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Privacy & Calm Memory',
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: OhSpacing.xs),
                     SwitchListTile(
                       key: const Key('detail_mute_memories_switch'),
                       contentPadding: EdgeInsets.zero,
-                      title: const Text("Don't feature in Memories"),
-                      subtitle: const Text(
-                        'Keeps this photo in Library & Search, but excludes it from Throwbacks.',
-                      ),
+                      title: const Text('Mute in Memories'),
                       value: state.memoryMutes.isAssetDirectlyMuted(asset.id),
                       onChanged: (v) => ref
                           .read(lucidaProvider.notifier)
                           .setAssetMutedInMemories(asset.id, v),
                     ),
+                    SwitchListTile(
+                      key: const Key('strip_exif_share_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Strip EXIF on share'),
+                      value: _stripExifOnShare,
+                      onChanged: (v) => setState(() => _stripExifOnShare = v),
+                    ),
                     const SizedBox(height: OhSpacing.xs),
                     Wrap(
-                      spacing: OhSpacing.sm,
-                      runSpacing: OhSpacing.sm,
+                      spacing: OhSpacing.xs,
+                      runSpacing: OhSpacing.xs,
                       children: [
+                        FilledButton.icon(
+                          key: const Key('privacy_share_button'),
+                          onPressed: () => _handlePrivacyShare(asset),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          icon: const Icon(Icons.ios_share_outlined),
+                          label: const Text('Share'),
+                        ),
                         if (asset.isArchived)
                           FilledButton.tonalIcon(
                             key: const Key('detail_unarchive_button'),
@@ -881,7 +868,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    'Restored "${asset.displayTitle}" to Library.',
+                                    'Restored "${asset.displayTitle}"',
                                   ),
                                 ),
                               );
@@ -890,7 +877,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                               minimumSize: const Size(48, 48),
                             ),
                             icon: const Icon(Icons.unarchive_outlined),
-                            label: const Text('Restore to Library'),
+                            label: const Text('Unarchive'),
                           )
                         else
                           OutlinedButton.icon(
@@ -906,7 +893,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                               minimumSize: const Size(48, 48),
                             ),
                             icon: const Icon(Icons.archive_outlined),
-                            label: const Text('Move to Archive (Out of Sight)'),
+                            label: const Text('Archive'),
                           ),
                         OutlinedButton.icon(
                           key: const Key('detail_lock_button'),
@@ -915,50 +902,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                             minimumSize: const Size(48, 48),
                           ),
                           icon: const Icon(Icons.lock_outline),
-                          label: const Text('Move to Locked Folder'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: OhSpacing.md),
-
-            // 1-Tap EXIF-Strip Privacy Share & Delete Actions
-            Card(
-              child: Padding(
-                padding: OhSpacing.insetMd,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SwitchListTile(
-                      key: const Key('strip_exif_share_switch'),
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Strip EXIF & GPS on Share'),
-                      subtitle: const Text(
-                        'Removes location coordinates and camera telemetry.',
-                      ),
-                      value: _stripExifOnShare,
-                      onChanged: (v) => setState(() => _stripExifOnShare = v),
-                    ),
-                    const SizedBox(height: OhSpacing.xs),
-                    Wrap(
-                      spacing: OhSpacing.sm,
-                      runSpacing: OhSpacing.sm,
-                      children: [
-                        FilledButton.icon(
-                          key: const Key('privacy_share_button'),
-                          onPressed: () => _handlePrivacyShare(asset),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          icon: const Icon(Icons.shield_outlined),
-                          label: Text(
-                            _stripExifOnShare
-                                ? 'Share (EXIF Stripped)'
-                                : 'Share with EXIF',
-                          ),
+                          label: const Text('Lock'),
                         ),
                         TextButton.icon(
                           key: const Key('detail_delete_button'),
@@ -968,7 +912,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                             minimumSize: const Size(48, 48),
                           ),
                           icon: const Icon(Icons.delete_outline),
-                          label: const Text('Remove from Library'),
+                          label: const Text('Remove'),
                         ),
                       ],
                     ),

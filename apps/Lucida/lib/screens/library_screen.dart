@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
+import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
 import '../services/dam_service.dart';
 import '../services/device_photo_importer.dart';
 import '../services/memory_search_service.dart';
 import '../state/lucida_providers.dart';
+import '../widgets/memory_reel_player.dart';
 import '../widgets/photo_thumbnail_card.dart';
 import 'archived_screen.dart';
 import 'locked_folder_screen.dart';
@@ -123,107 +125,23 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  void _openThrowbackSheet(ThrowbackMemory memory) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: OhSpacing.insetMd,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  memory.headline,
-                  style: Theme.of(ctx).textTheme.headlineSmall,
-                ),
-                const SizedBox(height: OhSpacing.xs),
-                Text(
-                  memory.subtitle,
-                  style: Theme.of(ctx).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: OhSpacing.sm),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      _openMemoryMutes();
-                    },
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    icon: const Icon(Icons.notifications_off_outlined),
-                    label: const Text('Manage Memory Mutes'),
-                  ),
-                ),
-                const SizedBox(height: OhSpacing.md),
-                for (final asset in memory.assets)
-                  Card(
-                    margin: const EdgeInsets.only(bottom: OhSpacing.sm),
-                    child: Padding(
-                      padding: OhSpacing.insetSm,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: SizedBox(
-                              width: 56,
-                              height: 56,
-                              child: ClipRRect(
-                                borderRadius: OhRadii.sm,
-                                child: PhotoCanvasView(
-                                  asset: asset,
-                                  compact: true,
-                                ),
-                              ),
-                            ),
-                            title: Text(asset.displayTitle),
-                            subtitle: Text(
-                              '${asset.dayKey}${asset.exif.placeLabel.isNotEmpty ? ' | ${asset.exif.placeLabel}' : ''}',
-                            ),
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              _openDetail(asset.id);
-                            },
-                          ),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton.icon(
-                              key: Key('throwback_mute_asset_${asset.id}'),
-                              onPressed: () async {
-                                await ref
-                                    .read(lucidaProvider.notifier)
-                                    .setAssetMutedInMemories(asset.id, true);
-                                if (!ctx.mounted) return;
-                                Navigator.of(ctx).pop();
-                                _undoController.show(
-                                  message:
-                                      'Muted "${asset.displayTitle}" in Memories',
-                                  onUndo: () => ref
-                                      .read(lucidaProvider.notifier)
-                                      .setAssetMutedInMemories(asset.id, false),
-                                );
-                              },
-                              style: TextButton.styleFrom(
-                                minimumSize: const Size(48, 48),
-                              ),
-                              icon: const Icon(
-                                Icons.notifications_off_outlined,
-                              ),
-                              label: const Text("Don't feature in Memories"),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+  void _openThrowbackReel(ThrowbackMemory memory) {
+    final reel = MemoryReel(
+      id: 'throwback_${memory.id}',
+      title: memory.headline,
+      subtitle: memory.badge,
+      assetIds: [for (final a in memory.assets) a.id],
+      createdAt: memory.cover.capturedAt,
+      isLocked: false,
+      isAutoGenerated: true,
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MemoryReelPlayerScreen(
+          reel: reel,
+          assets: memory.assets,
+          isLockedVault: false,
+          onOpenAsset: (asset) => _openDetail(asset.id),
         ),
       ),
     );
@@ -353,8 +271,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       appBar: AppBar(
         title: Text(
           state.batchMode
-              ? '${state.selectedIds.length} Selected'
-              : 'Lucida',
+              ? '${state.selectedIds.length} selected'
+              : 'Photos',
         ),
         actions: [
           OhBarActions(
@@ -403,21 +321,19 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   itemBuilder: (_) => [
                     const PopupMenuItem(
                       value: 'add_photos',
-                      child: Text('Add or scan photos'),
+                      child: Text('Add photos'),
                     ),
                     PopupMenuItem(
                       value: 'toggle_stacks',
                       child: Text(
                         state.collapseBurstStacks
-                            ? 'Expand all burst stacks'
-                            : 'Collapse burst stacks',
+                            ? 'Expand stacks'
+                            : 'Collapse stacks',
                       ),
                     ),
                     PopupMenuItem(
                       value: 'open_archived',
-                      child: Text(
-                        'Archived (Out of Sight) (${state.archivedAssets.length})',
-                      ),
+                      child: Text('Archived (${state.archivedAssets.length})'),
                     ),
                     const PopupMenuItem(
                       value: 'open_mutes',
@@ -425,17 +341,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                     const PopupMenuItem(
                       value: 'open_locked',
-                      child: Text('Locked Folder'),
+                      child: Text('Locked'),
                     ),
                     if (state.hasSamplePhotos)
                       const PopupMenuItem(
                         value: 'remove_sample',
-                        child: Text('Remove example photos'),
+                        child: Text('Remove examples'),
                       )
                     else
                       const PopupMenuItem(
                         value: 'load_sample',
-                        child: Text('Try with example photos'),
+                        child: Text('Try examples'),
                       ),
                   ],
                 ),
@@ -495,70 +411,32 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                     ),
                                   ),
 
-                                // Snapchat / Apple Photos local "On This Day" strip
+                                // Compact local Memories strip (tap plays animated reel)
                                 if (state.throwbacks.isNotEmpty)
                                   SliverToBoxAdapter(
                                     child: Padding(
                                       padding: const EdgeInsets.only(
-                                        top: OhSpacing.sm,
-                                        bottom: OhSpacing.sm,
+                                        top: OhSpacing.xs,
+                                        bottom: OhSpacing.xs,
                                       ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  'On This Day & Highlights',
-                                                  style:
-                                                      theme.textTheme.titleSmall,
+                                      child: SingleChildScrollView(
+                                        key: const Key('memories_strip'),
+                                        scrollDirection: Axis.horizontal,
+                                        child: Row(
+                                          children: [
+                                            for (final mem in state.throwbacks)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                  right: OhSpacing.xs,
+                                                ),
+                                                child: _ThrowbackCard(
+                                                  memory: mem,
+                                                  onTap: () =>
+                                                      _openThrowbackReel(mem),
                                                 ),
                                               ),
-                                              TextButton.icon(
-                                                key: const Key(
-                                                  'open_memory_mutes_button',
-                                                ),
-                                                onPressed: _openMemoryMutes,
-                                                style: TextButton.styleFrom(
-                                                  minimumSize:
-                                                      const Size(48, 48),
-                                                ),
-                                                icon: const Icon(
-                                                  Icons
-                                                      .notifications_off_outlined,
-                                                  size: 18,
-                                                ),
-                                                label: const Text('Mutes'),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: OhSpacing.xs),
-                                          SingleChildScrollView(
-                                            key: const Key('memories_strip'),
-                                            scrollDirection: Axis.horizontal,
-                                            child: Row(
-                                              children: [
-                                                for (final mem
-                                                    in state.throwbacks)
-                                                  Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                      right: OhSpacing.sm,
-                                                    ),
-                                                    child: _ThrowbackCard(
-                                                      memory: mem,
-                                                      onTap: () =>
-                                                          _openThrowbackSheet(
-                                                        mem,
-                                                      ),
-                                                    ),
-                                                  ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -881,72 +759,56 @@ class _ThrowbackCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     return SizedBox(
-      width: 210,
+      width: 172,
+      height: 108,
       child: Card(
         clipBehavior: Clip.antiAlias,
+        margin: EdgeInsets.zero,
         child: InkWell(
           key: Key('throwback_${memory.id}'),
           onTap: onTap,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              SizedBox(
-                height: 80,
-                width: double.infinity,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    PhotoCanvasView(
-                      asset: memory.cover,
-                      compact: true,
-                      showDateStampOverlay: false,
-                    ),
-                    Positioned(
-                      top: 6,
-                      left: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.primary,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          memory.badge,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: scheme.onPrimary,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+              PhotoCanvasView(
+                asset: memory.cover,
+                compact: true,
+                showDateStampOverlay: false,
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.72),
+                    ],
+                  ),
                 ),
               ),
-              Padding(
-                padding: OhSpacing.insetSm,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      memory.headline,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      memory.subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ],
+              const Positioned(
+                top: 6,
+                right: 6,
+                child: Icon(
+                  Icons.play_circle_fill,
+                  size: 22,
+                  color: Colors.white,
+                ),
+              ),
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: 8,
+                child: Text(
+                  memory.headline,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],
@@ -977,51 +839,35 @@ class _ExamplePhotosBanner extends StatelessWidget {
       color: scheme.secondaryContainer,
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: OhSpacing.insetSm,
+        padding: const EdgeInsets.fromLTRB(
+          OhSpacing.sm,
+          OhSpacing.xs,
+          OhSpacing.xs,
+          OhSpacing.xs,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Icon(
-                    Icons.auto_awesome_outlined,
-                    size: 20,
-                    color: scheme.onSecondaryContainer,
-                  ),
+                Icon(
+                  Icons.auto_awesome_outlined,
+                  size: 18,
+                  color: scheme.onSecondaryContainer,
                 ),
                 const SizedBox(width: OhSpacing.xs),
                 Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Showing example photos',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: scheme.onSecondaryContainer,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '$sampleCount example '
-                          '${sampleCount == 1 ? 'photo' : 'photos'} loaded. '
-                          'Your own photos are never touched.',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSecondaryContainer,
-                          ),
-                        ),
-                      ],
+                  child: Text(
+                    'Showing example photos ($sampleCount)',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: scheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
                 IconButton(
                   key: const Key('dismiss_examples_banner_button'),
-                  tooltip: 'Hide example banner',
+                  tooltip: 'Hide banner',
                   constraints: const BoxConstraints(
                     minWidth: 48,
                     minHeight: 48,
@@ -1034,21 +880,13 @@ class _ExamplePhotosBanner extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: OhSpacing.xs),
-            Wrap(
-              spacing: OhSpacing.xs,
-              runSpacing: OhSpacing.xs,
-              children: [
-                FilledButton.icon(
-                  key: const Key('remove_examples_banner_button'),
-                  onPressed: onRemove,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  icon: const Icon(Icons.delete_sweep_outlined),
-                  label: const Text('Remove examples'),
-                ),
-              ],
+            FilledButton(
+              key: const Key('remove_examples_banner_button'),
+              onPressed: onRemove,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(48, 48),
+              ),
+              child: const Text('Remove examples'),
             ),
           ],
         ),
@@ -1195,12 +1033,12 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Add Photos',
-                      style: theme.textTheme.headlineSmall,
+                      'Add photos',
+                      style: theme.textTheme.titleLarge,
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Close add photos sheet',
+                    tooltip: 'Close',
                     constraints: const BoxConstraints(
                       minWidth: 48,
                       minHeight: 48,
@@ -1212,7 +1050,7 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
               ),
               const SizedBox(height: OhSpacing.xs),
 
-              // Transparent Dual-Mode Originals Switcher
+              // Compact Dual-Mode Originals Switcher
               Card(
                 key: const Key('import_mode_card'),
                 margin: EdgeInsets.zero,
@@ -1222,14 +1060,6 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        state.storageMode.shortBadge,
-                        key: const Key('import_active_mode_badge'),
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: OhSpacing.xs),
                       Wrap(
                         spacing: OhSpacing.xs,
                         runSpacing: OhSpacing.xs,
@@ -1238,7 +1068,7 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                             key: const Key('import_mode_index_in_place'),
                             selected: state.storageMode ==
                                 LibraryStorageMode.indexInPlace,
-                            label: const Text('Index in Place'),
+                            label: const Text('Keep in place'),
                             onSelected: (_) => notifier
                                 .setStorageMode(LibraryStorageMode.indexInPlace),
                           ),
@@ -1246,7 +1076,7 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                             key: const Key('import_mode_managed_versioned'),
                             selected: state.storageMode ==
                                 LibraryStorageMode.managedVersioned,
-                            label: const Text('Manage & Organize'),
+                            label: const Text('Organize copies'),
                             onSelected: (_) => notifier.setStorageMode(
                               LibraryStorageMode.managedVersioned,
                             ),
@@ -1256,6 +1086,7 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                       const SizedBox(height: OhSpacing.xs),
                       Text(
                         state.storageMode.description,
+                        key: const Key('import_active_mode_badge'),
                         style: theme.textTheme.bodySmall,
                       ),
                     ],
@@ -1264,7 +1095,7 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
               ),
               const SizedBox(height: OhSpacing.md),
 
-              // Primary Phone-First Action 1: Native System Photo Picker
+              // Primary Phone-First Actions
               FilledButton.icon(
                 key: const Key('import_pick_photos_button'),
                 onPressed: _busy ? null : _pickPhotos,
@@ -1272,16 +1103,9 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                   minimumSize: const Size(48, 52),
                 ),
                 icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('Pick Photos from Phone'),
+                label: const Text('Pick photos'),
               ),
-              const SizedBox(height: OhSpacing.xs),
-              Text(
-                'Uses your phone photo picker. Works immediately with zero storage permission.',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: OhSpacing.md),
-
-              // Primary Phone-First Action 2: Scan Camera (DCIM) & Pictures
+              const SizedBox(height: OhSpacing.sm),
               OutlinedButton.icon(
                 key: const Key('import_scan_camera_button'),
                 onPressed: _busy ? null : _scanCamera,
@@ -1289,16 +1113,11 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                   minimumSize: const Size(48, 52),
                 ),
                 icon: const Icon(Icons.folder_copy_outlined),
-                label: const Text('Scan Phone Camera & Pictures'),
-              ),
-              const SizedBox(height: OhSpacing.xs),
-              Text(
-                'Scans DCIM and Pictures on this phone after read-only photo permission.',
-                style: theme.textTheme.bodySmall,
+                label: const Text('Scan device'),
               ),
 
               if (_statusMessage != null) ...[
-                const SizedBox(height: OhSpacing.md),
+                const SizedBox(height: OhSpacing.sm),
                 Container(
                   key: const Key('import_status_banner'),
                   padding: OhSpacing.insetSm,
@@ -1318,28 +1137,23 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                   ),
                 ),
               ],
-              const SizedBox(height: OhSpacing.md),
+              const SizedBox(height: OhSpacing.sm),
 
-              // Collapsed Secondary Section: Custom local/mounted path (zero prefilled /nas/)
+              // Collapsed Secondary Section: Custom folder/path (zero prefilled /nas/)
               Card(
                 margin: EdgeInsets.zero,
                 child: ExpansionTile(
                   key: const Key('advanced_custom_path_tile'),
                   initiallyExpanded: false,
-                  title: const Text(
-                    'Advanced: Custom folder or mounted NAS path',
-                  ),
-                  subtitle: const Text(
-                    'For Linux, desktop, or mounted network drives',
-                  ),
-                  childrenPadding: OhSpacing.insetMd,
+                  title: const Text('Advanced: Custom path'),
+                  childrenPadding: OhSpacing.insetSm,
                   children: [
                     TextField(
                       key: const Key('custom_path_field'),
                       controller: _customPathCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Folder or image path',
-                        hintText: 'e.g. /storage/emulated/0/Pictures',
+                        labelText: 'Folder path',
+                        hintText: '/storage/emulated/0/Pictures',
                       ),
                     ),
                     if (_customPathError != null) ...[
@@ -1365,7 +1179,7 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
                           minimumSize: const Size(48, 48),
                         ),
                         icon: const Icon(Icons.search),
-                        label: const Text('Scan Custom Path'),
+                        label: const Text('Scan path'),
                       ),
                     ),
                   ],
@@ -1406,31 +1220,23 @@ class _EmptyLibraryView extends StatelessWidget {
             children: [
               Icon(
                 Icons.photo_library_outlined,
-                size: 56,
+                size: 52,
                 color: theme.colorScheme.primary,
               ),
-              const SizedBox(height: OhSpacing.md),
+              const SizedBox(height: OhSpacing.sm),
               Text(
-                'Your Local Photo Vault Is Ready',
+                'No photos yet',
                 style: theme.textTheme.headlineSmall,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: OhSpacing.xs),
-              Text(
-                'Browse, search, and organize photos completely offline with '
-                'zero cloud upload. Originals stay untouched in your folders '
-                'unless you turn on versioned organization.',
-                style: theme.textTheme.bodyMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: OhSpacing.sm),
               ActionChip(
                 key: const Key('empty_storage_mode_chip'),
                 avatar: const Icon(Icons.tune, size: 16),
                 label: Text(storageMode.shortBadge),
                 onPressed: onOpenAddOptions,
               ),
-              const SizedBox(height: OhSpacing.lg),
+              const SizedBox(height: OhSpacing.md),
               Wrap(
                 spacing: OhSpacing.sm,
                 runSpacing: OhSpacing.sm,
@@ -1443,7 +1249,7 @@ class _EmptyLibraryView extends StatelessWidget {
                       minimumSize: const Size(48, 48),
                     ),
                     icon: const Icon(Icons.photo_library_outlined),
-                    label: const Text('Pick Photos from Phone'),
+                    label: const Text('Pick photos'),
                   ),
                   OutlinedButton.icon(
                     key: const Key('empty_scan_camera_button'),
@@ -1452,11 +1258,11 @@ class _EmptyLibraryView extends StatelessWidget {
                       minimumSize: const Size(48, 48),
                     ),
                     icon: const Icon(Icons.folder_copy_outlined),
-                    label: const Text('Scan Camera & Pictures'),
+                    label: const Text('Scan device'),
                   ),
                 ],
               ),
-              const SizedBox(height: OhSpacing.md),
+              const SizedBox(height: OhSpacing.sm),
               TextButton.icon(
                 key: const Key('empty_load_sample_button'),
                 onPressed: onLoadSamples,
@@ -1464,10 +1270,10 @@ class _EmptyLibraryView extends StatelessWidget {
                   minimumSize: const Size(48, 48),
                 ),
                 icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                label: const Text('Try with example photos'),
+                label: const Text('Try examples'),
               ),
               Text(
-                'Removable in 1 tap. Never touches your own photos.',
+                'Removable in 1 tap',
                 style: theme.textTheme.bodySmall,
                 textAlign: TextAlign.center,
               ),

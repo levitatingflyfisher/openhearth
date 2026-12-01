@@ -86,29 +86,6 @@ class _ArchivedScreenState extends ConsumerState<ArchivedScreen> {
                   bottom: OhSpacing.xl,
                 ),
                 children: [
-                  Card(
-                    child: Padding(
-                      padding: OhSpacing.insetMd,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Non-Destructive Clutter Shelf',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: OhSpacing.xs),
-                          Text(
-                            'Archived photos stay intact in-place on your device. '
-                            'They stay hidden from the main Library grid, default '
-                            'Search, Smart Burst Stacks, and Memories until you '
-                            'restore them.',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: OhSpacing.sm),
                   if (archived.isEmpty)
                     Card(
                       child: Padding(
@@ -118,20 +95,13 @@ class _ArchivedScreenState extends ConsumerState<ArchivedScreen> {
                           children: [
                             Icon(
                               Icons.archive_outlined,
-                              size: 48,
+                              size: 44,
                               color: theme.colorScheme.primary,
                             ),
                             const SizedBox(height: OhSpacing.sm),
                             Text(
                               'No Archived Photos',
                               style: theme.textTheme.titleMedium,
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: OhSpacing.xs),
-                            Text(
-                              'Move screenshots, receipts, or clutter to Archive '
-                              'from Photo Detail or Library multi-select.',
-                              style: theme.textTheme.bodySmall,
                               textAlign: TextAlign.center,
                             ),
                           ],
