@@ -11,7 +11,7 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
 
-  static const _channelId = 'one_second_reminder';
+  static const _channelId = 'punctum_temporis_reminder';
   static const _channelName = 'Daily Reminder';
   static const _notificationId = 1001;
 
@@ -71,7 +71,7 @@ class NotificationService {
 
     await _plugin.zonedSchedule(
       id: _notificationId,
-      title: 'Punctum Temporis',
+      title: 'PunctumTemporis',
       body: _buildNotificationText(),
       scheduledDate: scheduled,
       notificationDetails: details,

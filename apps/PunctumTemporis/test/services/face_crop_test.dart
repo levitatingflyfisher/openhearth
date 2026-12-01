@@ -3,7 +3,7 @@ import 'dart:ui' show Rect;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
-import 'package:one_second_a_day/services/face_crop.dart';
+import 'package:punctum_temporis/services/face_crop.dart';
 
 void main() {
   // A solid 100x80 source image encoded as JPEG.

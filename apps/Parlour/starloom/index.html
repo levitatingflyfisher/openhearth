@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#070b18">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Starloom">
+  <meta name="description" content="An offline night-sky constellation puzzle and pocket myth atlas for stargazing families.">
+  <title>Starloom - Night-Sky Constellation &amp; Myth Atlas</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar" role="banner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <circle cx="14" cy="14" r="12" stroke="currentColor" stroke-width="1.2" opacity="0.55"/>
+            <path d="M14 4 L16.2 11.8 L24 14 L16.2 16.2 L14 24 L11.8 16.2 L4 14 L11.8 11.8 Z" fill="currentColor"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">Starloom</h1>
+          <span id="woven-count" class="brand-sub">0 / 16 woven</span>
+        </div>
+      </div>
+
+      <nav class="mode-switch" aria-label="View mode">
+        <button id="btn-mode-weave" class="mode-btn is-active" type="button" aria-pressed="true">Weave</button>
+        <button id="btn-mode-explore" class="mode-btn" type="button" aria-pressed="false">Sky Map</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="btn-sound" class="icon-btn" type="button" aria-label="Toggle chime sound" aria-pressed="true" title="Sound On">
+          <svg class="ic-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+            <path d="M19 5.5a9.5 9.5 0 0 1 0 13"/>
+          </svg>
+          <svg class="ic-sound-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="22" y1="9" x2="16" y2="15"/>
+            <line x1="16" y1="9" x2="22" y2="15"/>
+          </svg>
+        </button>
+        <button id="btn-red-vision" class="icon-btn" type="button" aria-label="Toggle Red Night-Vision Mode" aria-pressed="false" title="Red Night-Vision">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+        <button id="btn-journal" class="icon-btn" type="button" aria-label="Open Constellation Journal" title="Atlas Journal">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage" role="main">
+      <canvas id="sky-canvas" aria-label="Interactive night sky dome"></canvas>
+
+      <div id="weave-hud" class="floating-hud">
+        <div class="constellation-banner">
+          <button id="btn-prev-con" class="step-btn" type="button" aria-label="Previous constellation">&#8249;</button>
+          <div class="con-heading">
+            <span id="con-season-tag" class="con-tag">Winter Sky</span>
+            <h2 id="con-name" class="con-title">Orion</h2>
+            <p id="con-subtitle" class="con-meaning">The Hunter</p>
+          </div>
+          <button id="btn-next-con" class="step-btn" type="button" aria-label="Next constellation">&#8250;</button>
+        </div>
+
+        <div id="weave-status" class="weave-status" aria-live="polite">
+          Tap or drag star to star to weave golden threads (0 / 8)
+        </div>
+      </div>
+
+      <div id="explore-hud" class="floating-hud is-hidden">
+        <div class="sky-clock-pill">
+          <span id="sky-date-label">November Sky</span>
+          <span class="pill-dot" aria-hidden="true">&middot;</span>
+          <span id="sky-time-label">10:00 PM</span>
+          <span class="pill-dot" aria-hidden="true">&middot;</span>
+          <span id="sky-lat-label">40&deg;N</span>
+        </div>
+        <div id="star-info-pill" class="star-info-pill is-hidden" role="status">
+          <div class="star-info-main">
+            <strong id="info-star-name">Betelgeuse</strong>
+            <span id="info-star-meta">Orion &middot; Mag 0.4 &middot; 548 ly</span>
+          </div>
+          <button id="btn-info-weave" class="mini-gold-btn" type="button">Weave</button>
+        </div>
+      </div>
+
+      <div id="weave-dock" class="bottom-dock">
+        <div class="dock-row weave-actions">
+          <button id="btn-hint" class="pill-btn" type="button">Guide Light</button>
+          <button id="btn-reset-con" class="pill-btn" type="button">Unweave</button>
+          <button id="btn-open-story" class="pill-btn pill-gold" type="button">Campfire Story</button>
+        </div>
+        <div id="con-strip" class="con-strip" role="listbox" aria-label="Select constellation"></div>
+      </div>
+
+      <div id="explore-dock" class="bottom-dock is-hidden">
+        <div class="sliders-grid">
+          <label class="slider-control" for="slider-time">
+            <span class="slider-head">
+              <span>Time of Night</span>
+              <strong id="val-time">22:00</strong>
+            </span>
+            <input id="slider-time" type="range" min="0" max="12" step="0.25" value="4">
+          </label>
+          <label class="slider-control" for="slider-month">
+            <span class="slider-head">
+              <span>Season</span>
+              <strong id="val-month">Nov</strong>
+            </span>
+            <input id="slider-month" type="range" min="1" max="12" step="1" value="11">
+          </label>
+        </div>
+        <div class="dock-row explore-toggles">
+          <button id="toggle-names" class="pill-btn is-on" type="button" aria-pressed="true">Star Names</button>
+          <button id="toggle-lines" class="pill-btn is-on" type="button" aria-pressed="true">Myth Lines</button>
+          <button id="toggle-art" class="pill-btn is-on" type="button" aria-pressed="true">Star Art</button>
+          <button id="toggle-red-dock" class="pill-btn" type="button" aria-pressed="false">Red Vision</button>
+        </div>
+      </div>
+    </main>
+
+    <aside id="story-sheet" class="sheet is-hidden" role="dialog" aria-modal="true" aria-labelledby="story-title">
+      <div class="sheet-backdrop" id="story-backdrop"></div>
+      <div class="sheet-card">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="sheet-header">
+          <div>
+            <span id="story-kicker" class="story-kicker">Constellation Woven</span>
+            <h2 id="story-title" class="story-title">Orion</h2>
+            <p id="story-latin" class="story-latin">The Hunter &middot; Best in January</p>
+          </div>
+          <button id="btn-close-story" class="close-btn" type="button" aria-label="Close story card">&times;</button>
+        </div>
+
+        <div class="facts-grid">
+          <div class="fact-box">
+            <span class="fact-label">Brightest Star</span>
+            <strong id="fact-star" class="fact-value">Rigel</strong>
+            <span id="fact-temp" class="fact-sub">Blue-white &middot; 12,100 K</span>
+          </div>
+          <div class="fact-box">
+            <span class="fact-label">Starlight Travel</span>
+            <strong id="fact-distance" class="fact-value">863 ly</strong>
+            <span id="fact-mag" class="fact-sub">Apparent mag 0.13</span>
+          </div>
+        </div>
+
+        <div class="story-section">
+          <h3>How to Find It Tonight</h3>
+          <p id="story-hop" class="story-prose"></p>
+        </div>
+
+        <div class="story-section">
+          <h3>Campfire Myth &amp; Wayfinding</h3>
+          <p id="story-myth" class="story-prose"></p>
+        </div>
+
+        <div class="sheet-footer">
+          <button id="btn-story-explore" class="pill-btn" type="button">Find on Sky Map</button>
+          <button id="btn-story-next" class="pill-btn pill-gold" type="button">Next Constellation &rarr;</button>
+        </div>
+      </div>
+    </aside>
+
+    <aside id="journal-sheet" class="sheet is-hidden" role="dialog" aria-modal="true" aria-labelledby="journal-title">
+      <div class="sheet-backdrop" id="journal-backdrop"></div>
+      <div class="sheet-card">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="sheet-header">
+          <div>
+            <span class="story-kicker">Pocket Atlas</span>
+            <h2 id="journal-title" class="story-title">Constellation Journal</h2>
+            <p id="journal-summary" class="story-latin">0 of 16 constellations woven</p>
+          </div>
+          <button id="btn-close-journal" class="close-btn" type="button" aria-label="Close journal">&times;</button>
+        </div>
+
+        <div class="journal-tip">
+          All star positions use real J2000 right ascension and declination. Turn on <strong>Red Vision</strong> before stepping outside so your night-adapted eyes stay sharp.
+        </div>
+
+        <div id="journal-grid" class="journal-grid"></div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="./catalog.js" defer></script>
+  <script src="./audio.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

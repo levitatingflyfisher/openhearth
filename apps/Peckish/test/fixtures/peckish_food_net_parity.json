@@ -1,0 +1,426 @@
+{
+  "model": "peckish_food_net_int8.onnx",
+  "sha256": "49ffe482528e34cd1a108f65feb7e3f2d82092501d580b167a39e745d27121f9",
+  "cases": [
+    {
+      "text": "2 honeycrisp apples",
+      "aisleIndex": 0,
+      "aisle": "produce",
+      "confidence": 0.999962,
+      "logits": [
+        10.605476,
+        -8.498802,
+        -4.583282,
+        -7.947945,
+        -3.645056,
+        0.410572,
+        -7.333633
+      ],
+      "macrosPer100g": {
+        "kcal": 135.0675,
+        "proteinG": 4.2799,
+        "carbG": 30.7084,
+        "fatG": 4.9792
+      }
+    },
+    {
+      "text": "1 lb ground beef",
+      "aisleIndex": 1,
+      "aisle": "meat",
+      "confidence": 0.999688,
+      "logits": [
+        -6.951103,
+        6.87541,
+        -4.114111,
+        -3.316736,
+        -3.294804,
+        -1.590416,
+        -4.835583
+      ],
+      "macrosPer100g": {
+        "kcal": 244.1857,
+        "proteinG": 24.3342,
+        "carbG": 0.0,
+        "fatG": 17.434
+      }
+    },
+    {
+      "text": "rotisserie chicken",
+      "aisleIndex": 1,
+      "aisle": "meat",
+      "confidence": 0.999988,
+      "logits": [
+        -9.178816,
+        9.419289,
+        -3.316257,
+        -2.510475,
+        -3.602415,
+        -5.598146,
+        -8.484066
+      ],
+      "macrosPer100g": {
+        "kcal": 233.3388,
+        "proteinG": 21.5598,
+        "carbG": 4.0481,
+        "fatG": 13.6496
+      }
+    },
+    {
+      "text": "2 cups whole milk",
+      "aisleIndex": 2,
+      "aisle": "dairy",
+      "confidence": 0.999985,
+      "logits": [
+        -5.179655,
+        -8.066822,
+        9.465485,
+        -6.252205,
+        -4.453648,
+        -1.758976,
+        -5.87886
+      ],
+      "macrosPer100g": {
+        "kcal": 49.4386,
+        "proteinG": 1.8828,
+        "carbG": 3.8325,
+        "fatG": 3.985
+      }
+    },
+    {
+      "text": "shredded cheddar cheese",
+      "aisleIndex": 2,
+      "aisle": "dairy",
+      "confidence": 0.998034,
+      "logits": [
+        -9.382294,
+        -3.969378,
+        5.372604,
+        -1.060402,
+        -3.332142,
+        -6.672102,
+        -3.814648
+      ],
+      "macrosPer100g": {
+        "kcal": 320.1064,
+        "proteinG": 28.8518,
+        "carbG": 0.0,
+        "fatG": 25.6829
+      }
+    },
+    {
+      "text": "frozen peas",
+      "aisleIndex": 4,
+      "aisle": "frozen",
+      "confidence": 1.0,
+      "logits": [
+        -1.285297,
+        -12.904148,
+        -7.688084,
+        -12.43874,
+        14.615726,
+        -2.67524,
+        -0.650909
+      ],
+      "macrosPer100g": {
+        "kcal": 85.3331,
+        "proteinG": 4.8235,
+        "carbG": 14.2394,
+        "fatG": 1.3222
+      }
+    },
+    {
+      "text": "frozen chicken tenders",
+      "aisleIndex": 4,
+      "aisle": "frozen",
+      "confidence": 0.999993,
+      "logits": [
+        -4.38633,
+        -3.793428,
+        -4.945744,
+        -6.107538,
+        9.423773,
+        -3.64287,
+        -4.596992
+      ],
+      "macrosPer100g": {
+        "kcal": 118.007,
+        "proteinG": 15.1672,
+        "carbG": 6.8075,
+        "fatG": 14.825
+      }
+    },
+    {
+      "text": "sourdough bread",
+      "aisleIndex": 3,
+      "aisle": "bakery",
+      "confidence": 0.999992,
+      "logits": [
+        -6.65501,
+        -4.82852,
+        -6.633448,
+        9.296204,
+        -2.990088,
+        -5.18825,
+        -4.002136
+      ],
+      "macrosPer100g": {
+        "kcal": 286.5895,
+        "proteinG": 11.2187,
+        "carbG": 48.4666,
+        "fatG": 9.9862
+      }
+    },
+    {
+      "text": "1 can black beans",
+      "aisleIndex": 5,
+      "aisle": "pantry",
+      "confidence": 0.999825,
+      "logits": [
+        -2.683235,
+        -3.514177,
+        -4.50849,
+        -8.165335,
+        -2.968304,
+        6.961262,
+        -3.721664
+      ],
+      "macrosPer100g": {
+        "kcal": 116.092,
+        "proteinG": 8.5845,
+        "carbG": 17.8484,
+        "fatG": 3.1961
+      }
+    },
+    {
+      "text": "olive oil",
+      "aisleIndex": 5,
+      "aisle": "pantry",
+      "confidence": 1.0,
+      "logits": [
+        -4.761871,
+        -5.979376,
+        -5.221252,
+        -9.570343,
+        -5.635824,
+        12.747765,
+        -2.268208
+      ],
+      "macrosPer100g": {
+        "kcal": 898.6464,
+        "proteinG": 2.8263,
+        "carbG": 0.0,
+        "fatG": 99.0348
+      }
+    },
+    {
+      "text": "birthday candles",
+      "aisleIndex": 6,
+      "aisle": "other",
+      "confidence": 0.998365,
+      "logits": [
+        -5.55608,
+        -2.437994,
+        -5.808601,
+        -4.476942,
+        -3.969639,
+        -0.039209,
+        6.497257
+      ],
+      "macrosPer100g": {
+        "kcal": 188.1019,
+        "proteinG": 12.7072,
+        "carbG": 27.7693,
+        "fatG": 2.7046
+      }
+    },
+    {
+      "text": "whole milk ricotta",
+      "aisleIndex": 2,
+      "aisle": "dairy",
+      "confidence": 0.999999,
+      "logits": [
+        -7.249397,
+        -5.849039,
+        10.069859,
+        -5.333725,
+        -4.623363,
+        -4.449839,
+        -6.772934
+      ],
+      "macrosPer100g": {
+        "kcal": 111.3472,
+        "proteinG": 3.0456,
+        "carbG": 4.5334,
+        "fatG": 4.5405
+      }
+    },
+    {
+      "text": "bok choy",
+      "aisleIndex": 0,
+      "aisle": "produce",
+      "confidence": 0.994014,
+      "logits": [
+        4.297794,
+        -2.462168,
+        -2.614466,
+        -5.220247,
+        -6.393658,
+        -1.727549,
+        -2.306717
+      ],
+      "macrosPer100g": {
+        "kcal": 0.0,
+        "proteinG": 8.4173,
+        "carbG": 0.299,
+        "fatG": 0.0
+      }
+    },
+    {
+      "text": "ribeye steak",
+      "aisleIndex": 1,
+      "aisle": "meat",
+      "confidence": 0.999535,
+      "logits": [
+        -3.394089,
+        6.216837,
+        -4.727205,
+        -5.43655,
+        -2.696117,
+        -2.603451,
+        -3.108688
+      ],
+      "macrosPer100g": {
+        "kcal": 272.5923,
+        "proteinG": 23.7493,
+        "carbG": 3.2972,
+        "fatG": 19.6272
+      }
+    },
+    {
+      "text": "brioche buns",
+      "aisleIndex": 3,
+      "aisle": "bakery",
+      "confidence": 0.988275,
+      "logits": [
+        -9.043951,
+        -1.161701,
+        0.538834,
+        5.169601,
+        -3.862242,
+        -6.785844,
+        -3.294554
+      ],
+      "macrosPer100g": {
+        "kcal": 366.351,
+        "proteinG": 2.5673,
+        "carbG": 33.0953,
+        "fatG": 23.3245
+      }
+    },
+    {
+      "text": "tahini paste",
+      "aisleIndex": 5,
+      "aisle": "pantry",
+      "confidence": 0.99223,
+      "logits": [
+        -2.414421,
+        -3.416576,
+        -2.990299,
+        -7.869562,
+        -1.710108,
+        4.228226,
+        -1.69611
+      ],
+      "macrosPer100g": {
+        "kcal": 382.4644,
+        "proteinG": 0.0,
+        "carbG": 66.5098,
+        "fatG": 12.016
+      }
+    },
+    {
+      "text": "paper towels",
+      "aisleIndex": 6,
+      "aisle": "other",
+      "confidence": 0.646003,
+      "logits": [
+        0.608152,
+        -4.270154,
+        -2.481024,
+        -0.152201,
+        -3.479007,
+        -4.098447,
+        1.645647
+      ],
+      "macrosPer100g": {
+        "kcal": 259.2385,
+        "proteinG": 9.3182,
+        "carbG": 33.4545,
+        "fatG": 10.7176
+      }
+    },
+    {
+      "text": "grilled salmon fillet",
+      "aisleIndex": 1,
+      "aisle": "meat",
+      "confidence": 0.983272,
+      "logits": [
+        -5.510059,
+        3.99482,
+        -2.581638,
+        -5.481728,
+        -8.874817,
+        -0.949455,
+        -0.791611
+      ],
+      "macrosPer100g": {
+        "kcal": 188.1906,
+        "proteinG": 22.8423,
+        "carbG": 0.0,
+        "fatG": 11.5295
+      }
+    },
+    {
+      "text": "rolled oats",
+      "aisleIndex": 5,
+      "aisle": "pantry",
+      "confidence": 0.99755,
+      "logits": [
+        -1.881676,
+        -7.24832,
+        -6.396261,
+        0.161507,
+        -5.227404,
+        6.300688,
+        -5.881004
+      ],
+      "macrosPer100g": {
+        "kcal": 348.2513,
+        "proteinG": 6.4463,
+        "carbG": 75.9819,
+        "fatG": 0.0
+      }
+    },
+    {
+      "text": "avocado",
+      "aisleIndex": 0,
+      "aisle": "produce",
+      "confidence": 0.991978,
+      "logits": [
+        4.490242,
+        -3.849173,
+        -2.091684,
+        -2.131132,
+        -6.289087,
+        -4.659418,
+        -0.807171
+      ],
+      "macrosPer100g": {
+        "kcal": 154.3428,
+        "proteinG": 2.7003,
+        "carbG": 8.6559,
+        "fatG": 13.8716
+      }
+    }
+  ]
+}

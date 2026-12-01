@@ -12,7 +12,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
-import 'package:one_second_a_day/services/backup_stream_cipher.dart';
+import 'package:punctum_temporis/services/backup_stream_cipher.dart';
 
 Future<Uint8List> _benchKey(Uint8List salt) async {
   final key = await Hkdf(hmac: Hmac.sha256(), outputLength: 32).deriveKey(

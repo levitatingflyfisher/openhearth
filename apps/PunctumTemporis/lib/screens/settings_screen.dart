@@ -591,9 +591,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
               Center(
                 child: Text(
-                  'ONE SECOND A DAY',
+                  'PunctumTemporis',
                   style: AppTheme.pixelFont(
                     fontSize: 11,
+                    color: AppTheme.dimInk(theme),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 4),
+
+              Center(
+                child: Text(
+                  'Daily Video Journal',
+                  style: AppTheme.monoFont(
+                    fontSize: 12,
                     color: AppTheme.dimInk(theme),
                   ),
                 ),

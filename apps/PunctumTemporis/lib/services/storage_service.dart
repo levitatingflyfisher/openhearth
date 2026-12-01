@@ -80,7 +80,7 @@ class StorageService {
     final externalBase = await FileStorage.externalStorageDir();
     if (externalBase != null) {
       final basePath = externalBase.split('Android')[0];
-      _compiledDir = '${basePath}Movies/OneSecondADay/compilations';
+      _compiledDir = '${basePath}Movies/PunctumTemporis/compilations';
     } else {
       _compiledDir = '$appDoc/compiled';
     }
@@ -453,8 +453,9 @@ class StorageService {
       HomeWidget.saveWidgetData<bool>('captured_today', capturedToday)
           .catchError((_) => null);
       HomeWidget.updateWidget(
-        name: 'OneSecondWidget',
-        qualifiedAndroidName: 'com.openhearth.punctumtemporis.OneSecondWidget',
+        name: 'PunctumTemporisWidget',
+        qualifiedAndroidName:
+            'com.openhearth.punctumtemporis.PunctumTemporisWidget',
       ).catchError((_) => null);
     } catch (_) {}
   }
@@ -516,7 +517,7 @@ class StorageService {
   /// Moved only by [reload]: a restore or a rollback replaced the journal
   /// and the settings on disk, so every copy of them held in memory outside
   /// this service is old. The app's reset listens here
-  /// (`_OneSecondAppState._forgetCachedData` in main.dart), and so does
+  /// (`_PunctumTemporisAppState._forgetCachedData` in main.dart), and so does
   /// Settings, which sits under Backup & Restore.
   final ValueNotifier<int> reloads = ValueNotifier<int>(0);
 

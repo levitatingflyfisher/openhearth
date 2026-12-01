@@ -9,6 +9,8 @@ import 'package:peckish/shared/providers/settled_query.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:peckish/core/providers/core_providers.dart';
+import 'package:peckish/features/ai/on_device/food_net.dart';
+import 'package:peckish/features/ai/on_device/food_net_provider.dart';
 import 'package:peckish/features/diary/domain/day_stamp.dart';
 import 'package:peckish/features/diary/domain/diary_entry.dart';
 import 'package:peckish/features/diary/presentation/day_format.dart';
@@ -326,6 +328,7 @@ class _QuickAddDialogState extends ConsumerState<_QuickAddDialog> {
   /// A double-tapped Log it must land ONE line — the second pop would
   /// otherwise cascade past the + sheet into whatever is beneath it.
   bool _saving = false;
+  bool _estimated = false;
 
   @override
   void dispose() {
@@ -335,6 +338,20 @@ class _QuickAddDialogState extends ConsumerState<_QuickAddDialog> {
     _carbs.dispose();
     _fat.dispose();
     super.dispose();
+  }
+
+  void _estimateOffline(PeckishFoodNet model) {
+    final name = _label.text.trim();
+    if (name.isEmpty) return;
+    final pred = model.predict(name);
+    final m = pred.macrosPer100g;
+    setState(() {
+      _kcal.text = (m.kcal ?? 0).round().toString();
+      _protein.text = (m.proteinG ?? 0).toStringAsFixed(1);
+      _carbs.text = (m.carbG ?? 0).toStringAsFixed(1);
+      _fat.text = (m.fatG ?? 0).toStringAsFixed(1);
+      _estimated = true;
+    });
   }
 
   static double? _num(TextEditingController c) => parseFlexibleDouble(c.text);
@@ -386,15 +403,43 @@ class _QuickAddDialogState extends ConsumerState<_QuickAddDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final foodNet = ref.watch(foodNetProvider).value;
     return AlertDialog(
       title: const Text('Quick add'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             TextField(
-                controller: _label,
-                decoration: const InputDecoration(labelText: 'What was it?')),
+              controller: _label,
+              decoration: const InputDecoration(labelText: 'What was it?'),
+              onChanged: (_) => setState(() => _estimated = false),
+            ),
+            if (foodNet != null) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                  label: const Text('Estimate per 100 g'),
+                  onPressed: _label.text.trim().isEmpty
+                      ? null
+                      : () => _estimateOffline(foodNet),
+                ),
+              ),
+              if (_estimated)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+                  child: Text(
+                    'Offline estimate per 100 g. Edit any number before logging.',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: AppColors.secondaryText(context)),
+                  ),
+                ),
+            ],
             _numField(_kcal, 'kcal'),
             _numField(_protein, 'Protein g'),
             _numField(_carbs, 'Carbs g'),

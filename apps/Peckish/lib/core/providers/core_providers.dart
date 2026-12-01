@@ -6,6 +6,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:peckish/core/providers/retry_policy.dart';
 import 'package:peckish/core/storage/app_database.dart' hide UserPrefs;
+import 'package:peckish/features/ai/on_device/food_net.dart';
+import 'package:peckish/features/ai/on_device/food_net_provider.dart';
 import 'package:peckish/features/diary/data/diary_repository.dart';
 import 'package:peckish/features/diary/data/saved_meal_repository.dart';
 import 'package:peckish/features/diary/data/targets_repository.dart';
@@ -71,8 +73,14 @@ PlanRepository planRepository(Ref ref) =>
     PlanRepository(ref.watch(appDatabaseProvider));
 
 @riverpod
-GroceryRepository groceryRepository(Ref ref) =>
-    GroceryRepository(ref.watch(appDatabaseProvider));
+GroceryRepository groceryRepository(Ref ref) {
+  final model = ref.watch(foodNetProvider).value;
+  return GroceryRepository(
+    ref.watch(appDatabaseProvider),
+    aisleClassifier: (line) =>
+        PeckishFoodNet.classifyAisleOrFallback(line, model: model),
+  );
+}
 
 /// Boot-time spine import: loads the bundled USDA asset and imports it if the
 /// shipped version is newer than what's in the database. Idempotent and

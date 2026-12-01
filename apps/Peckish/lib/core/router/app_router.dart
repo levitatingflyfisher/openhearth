@@ -7,6 +7,7 @@ import 'package:peckish/features/diary/presentation/history_screen.dart';
 import 'package:peckish/features/diary/presentation/today_screen.dart';
 import 'package:peckish/features/groceries/presentation/groceries_screen.dart';
 import 'package:peckish/features/plan/presentation/plan_screen.dart';
+import 'package:peckish/features/recipe_scanner/presentation/recipe_card_scanner_screen.dart';
 import 'package:peckish/features/recipes/presentation/recipes_screen.dart';
 import 'package:peckish/features/barcode/presentation/barcode_db_screen.dart';
 import 'package:peckish/features/barcode/presentation/scan_screen.dart';
@@ -68,6 +69,13 @@ GoRouter appRouter(Ref ref) {
                 _fade(key: s.pageKey, child: const HistoryScreen()),
           ),
         ],
+      ),
+      GoRoute(
+        path: '/recipes/scan',
+        pageBuilder: (c, s) => _fade(
+          key: s.pageKey,
+          child: const RecipeCardScannerScreen(),
+        ),
       ),
       GoRoute(
         path: '/settings',

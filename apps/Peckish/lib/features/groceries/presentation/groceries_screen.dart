@@ -6,6 +6,8 @@ import 'package:peckish/shared/widgets/read_failure.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
 import 'package:peckish/core/providers/core_providers.dart';
+import 'package:peckish/features/ai/on_device/food_net.dart';
+import 'package:peckish/features/ai/on_device/food_net_provider.dart';
 import 'package:peckish/features/groceries/domain/grocery_item.dart';
 import 'package:peckish/features/plan/domain/week.dart';
 import 'package:peckish/shared/theme/app_colors.dart';
@@ -157,6 +159,7 @@ class _AddField extends ConsumerStatefulWidget {
 
 class _AddFieldState extends ConsumerState<_AddField> {
   final _controller = TextEditingController();
+  String _typed = '';
 
   @override
   void dispose() {
@@ -166,18 +169,28 @@ class _AddFieldState extends ConsumerState<_AddField> {
 
   @override
   Widget build(BuildContext context) {
+    final model = ref.watch(foodNetProvider).value;
+    final trimmed = _typed.trim();
+    final previewAisle = trimmed.isEmpty
+        ? null
+        : PeckishFoodNet.classifyAisleOrFallback(trimmed, model: model);
     return TextField(
       controller: _controller,
-      decoration: const InputDecoration(
-        prefixIcon: Icon(Icons.add),
+      decoration: InputDecoration(
+        prefixIcon: const Icon(Icons.add),
         hintText: 'Add something…',
-        border: OutlineInputBorder(),
+        helperText: previewAisle == null
+            ? null
+            : 'Aisle: ${GroceriesScreen._aisleNames[previewAisle]}',
+        border: const OutlineInputBorder(),
       ),
       textInputAction: TextInputAction.done,
+      onChanged: (value) => setState(() => _typed = value),
       onSubmitted: (value) async {
         final name = value.trim();
         if (name.isEmpty) return;
         _controller.clear();
+        setState(() => _typed = '');
         await ref.read(groceryRepositoryProvider).addManual(name);
       },
     );

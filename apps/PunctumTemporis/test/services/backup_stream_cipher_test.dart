@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/services/backup_stream_cipher.dart';
+import 'package:punctum_temporis/services/backup_stream_cipher.dart';
 
 /// A real HKDF over a fixed test secret, the same parameters the app uses.
 FileKeyDeriver deriverFor(int seedByte) => (salt) async {

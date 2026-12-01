@@ -12,9 +12,9 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';

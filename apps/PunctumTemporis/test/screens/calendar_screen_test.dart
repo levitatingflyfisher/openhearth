@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/screens/calendar_screen.dart';
-import 'package:one_second_a_day/widgets/crt_effects.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/screens/calendar_screen.dart';
+import 'package:punctum_temporis/widgets/crt_effects.dart';
 
 void main() {
   late StorageService storageService;
@@ -42,7 +42,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // Header
-    expect(find.text('ONE SECOND'), findsOneWidget);
+    expect(find.text(CalendarScreen.wordmark), findsOneWidget);
+    expect(find.text(CalendarScreen.subtitle), findsOneWidget);
 
     // Weekday headers — each letter appears at least once
     for (final day in ['S', 'M', 'T', 'W', 'F']) {

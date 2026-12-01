@@ -1,0 +1,34 @@
+{
+  "modelFile": "assets/models/peckish_food_net_int8.onnx",
+  "sizeBytes": 206075,
+  "sizeKb": 201.25,
+  "sha256": "49ffe482528e34cd1a108f65feb7e3f2d82092501d580b167a39e745d27121f9",
+  "opset": 17,
+  "quantization": "per-channel-symmetric-int8",
+  "params": 203627,
+  "trainSamples": 21527,
+  "heldOutUsdaSamples": 2678,
+  "heldOutHouseholdSamples": 45,
+  "usdaAisleAccuracy": 0.9328,
+  "usdaAisleMacroF1": 0.9201,
+  "keywordBaselineUsdaAccuracy": 0.7308,
+  "keywordBaselineUsdaMacroF1": 0.7457,
+  "householdAisleAccuracy": 0.7556,
+  "keywordBaselineHouseholdAccuracy": 0.7778,
+  "heldOutMacroMae": {
+    "kcal": 44.96,
+    "proteinG": 2.88,
+    "carbG": 5.7,
+    "fatG": 3.98
+  },
+  "heldOutMacroR2": {
+    "kcal": 0.7886,
+    "proteinG": 0.7918,
+    "carbG": 0.807,
+    "fatG": 0.7599
+  },
+  "cpu1ThreadLatencyMs": {
+    "p50": 0.369,
+    "p95": 0.3928
+  }
+}

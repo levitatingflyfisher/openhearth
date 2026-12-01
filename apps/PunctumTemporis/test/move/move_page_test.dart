@@ -7,13 +7,13 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/move/move_page.dart';
-import 'package:one_second_a_day/screens/backup_restore_screen.dart';
-import 'package:one_second_a_day/screens/onboarding_screen.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/move/move_page.dart';
+import 'package:punctum_temporis/screens/backup_restore_screen.dart';
+import 'package:punctum_temporis/screens/onboarding_screen.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -81,7 +81,7 @@ void main() {
     await tester.pumpWidget(MovePageApp(storage: storage));
     await tester.pumpAndSettle();
     expect(find.byType(OhMoveDataScreen), findsOneWidget);
-    expect(find.byType(OneSecondApp), findsNothing);
+    expect(find.byType(PunctumTemporisApp), findsNothing);
     expect(
         find.text('Punctum Temporis now lives at '
             'punctum.familyflourishing.org.'),

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:peckish/core/providers/core_providers.dart';
 import 'package:peckish/core/providers/retry_policy.dart';
 import 'package:peckish/core/router/app_router.dart';
+import 'package:peckish/features/ai/on_device/food_net_provider.dart';
 import 'package:peckish/features/move/move_page.dart';
 import 'package:peckish/features/sanctuary_backup/backup_config.dart';
 import 'package:peckish/features/sanctuary_backup/data/backup_serializer.dart';
@@ -80,6 +81,8 @@ class _PeckishAppState extends ConsumerState<PeckishApp> {
       // forget: first boot imports ~13.6k foods in the background; every
       // later boot is a single version-stamp read.
       ref.read(spineReadyProvider.future).ignore();
+      // Warm-load the compact bundled INT8 ONNX food/aisle model offline.
+      ref.read(foodNetProvider.future).ignore();
     });
   }
 

@@ -81,7 +81,7 @@ pick date range + filters (tag / location / people / weekday)
    → concat demuxer list → concatenateClips → single MP4
    → optional addDateOverlay (per-clip date + location)
    → optional addBackgroundMusic / addMultipleAudioTracks
-   → written to Movies/OneSecondADay/compilations/  (public, shareable)
+   → written to Movies/PunctumTemporis/compilations/  (public, shareable)
 ```
 
 The multi-track graph is built by the **pure function**
@@ -161,4 +161,4 @@ sends data off the device (see [privacy-model.md](../privacy-model.md)).
 | Video engine | `FFmpegKit` (native binary) | `ffmpeg.wasm` (single-threaded, no COOP/COEP needed, see how-to) |
 | File I/O | `dart:io` filesystem | Origin Private File System (OPFS) |
 | Face detect / recognize | ML Kit + MobileFaceNet | **disabled** (stub) |
-| Compilation output | `Movies/OneSecondADay/compilations/` | browser download |
+| Compilation output | `Movies/PunctumTemporis/compilations/` | browser download |

@@ -18,12 +18,12 @@ import 'package:sanctuary_auth_core/sanctuary_auth_core.dart'
     show OpenHearthMnemonic;
 import 'package:sanctuary_backup_ui/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/screens/backup_restore_screen.dart';
-import 'package:one_second_a_day/services/backup_key.dart';
-import 'package:one_second_a_day/services/backup_stream_cipher.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/screens/backup_restore_screen.dart';
+import 'package:punctum_temporis/services/backup_key.dart';
+import 'package:punctum_temporis/services/backup_stream_cipher.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 
 class _FakePathProvider extends PathProviderPlatform {
   _FakePathProvider(this.base);
@@ -97,7 +97,7 @@ void main() {
       List<File> backups() => tmp
           .listSync()
           .whereType<File>()
-          .where((f) => f.path.contains('onesecond_backup_'))
+          .where((f) => f.path.contains('punctum_temporis_backup_'))
           .toList();
       for (var i = 0; i < 200; i++) {
         final files = backups();

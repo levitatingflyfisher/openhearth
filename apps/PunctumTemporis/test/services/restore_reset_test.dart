@@ -20,15 +20,15 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/screens/day_view_screen.dart';
-import 'package:one_second_a_day/screens/settings_screen.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
-import 'package:one_second_a_day/widgets/undo_host.dart';
-import 'package:one_second_a_day/widgets/crt_effects.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/screens/day_view_screen.dart';
+import 'package:punctum_temporis/screens/settings_screen.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
+import 'package:punctum_temporis/widgets/undo_host.dart';
+import 'package:punctum_temporis/widgets/crt_effects.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
@@ -146,7 +146,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     reminderCalls.clear();
-    await tester.pumpWidget(OneSecondApp(
+    await tester.pumpWidget(PunctumTemporisApp(
       storageService: storage,
       backupServiceFactory: () => BackupService(storage,
           vault: BackupVault(InMemoryVaultStore(),

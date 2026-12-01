@@ -1,12 +1,12 @@
 {
-    "name": "Punctum Temporis",
-    "short_name": "Punctum",
+    "name": "PunctumTemporis: Daily Video Journal",
+    "short_name": "PunctumTemporis",
     "start_url": ".",
     "scope": ".",
     "display": "standalone",
     "background_color": "#0a0a0a",
     "theme_color": "#0a0a0a",
-    "description": "Capture one second of video every day and compile them into montage videos.",
+    "description": "OpenHearth PunctumTemporis: Daily Video Journal. Capture one second of video every day and compile them into montage videos.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

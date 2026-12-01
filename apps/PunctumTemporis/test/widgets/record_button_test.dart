@@ -7,7 +7,7 @@
 // read, what a tap will do now.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/widgets/record_button.dart';
+import 'package:punctum_temporis/widgets/record_button.dart';
 
 Widget _host(bool recording, VoidCallback onTap) => MaterialApp(
       home: Scaffold(

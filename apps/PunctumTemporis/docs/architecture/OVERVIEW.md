@@ -117,7 +117,7 @@ flowchart TB
         t[thumbnails/*.jpg]
         f[faces/&lt;name&gt;.jpg  cropped]
     end
-    movies[Movies/OneSecondADay/compilations/*.mp4<br/>public — shareable output]
+    movies[Movies/PunctumTemporis/compilations/*.mp4<br/>public: shareable output]
     prefs[shared_preferences<br/>theme · reminder · pins · onboarding]
     subgraph web [Web PWA]
         opfs[OPFS: same layout, browser-sandboxed]

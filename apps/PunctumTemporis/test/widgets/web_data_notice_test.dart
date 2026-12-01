@@ -1,14 +1,14 @@
 // On the web the household's clips and journal live in the browser, and
 // clearing the browser's website data erases them. The family opens the app
-// in a phone browser, so the real OneSecondApp must say so above every
+// in a phone browser, so the real PunctumTemporisApp must say so above every
 // screen on the web, and say nothing off it.
 
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
@@ -48,7 +48,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final storage = StorageService(prefs);
     await tester.runAsync(() async {
-      await tester.pumpWidget(OneSecondApp(
+      await tester.pumpWidget(PunctumTemporisApp(
         storageService: storage,
         backupServiceFactory: () => BackupService(storage,
             vault: BackupVault(InMemoryVaultStore(),

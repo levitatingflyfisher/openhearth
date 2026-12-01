@@ -7,7 +7,7 @@
 // now attaches the roles and points colorScheme.error at their urgency.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
 void main() {

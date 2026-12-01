@@ -9,7 +9,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/services/snapshot_serializer.dart';
+import 'package:punctum_temporis/services/snapshot_serializer.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart'
     show BackupSchemaException;
 

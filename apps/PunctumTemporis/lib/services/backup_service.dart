@@ -573,8 +573,8 @@ class BackupService {
       await FileStorage.downloadFile(
           out,
           encryptWith == null
-              ? 'onesecond_backup_$ts.zip'
-              : 'onesecond_backup_$ts.$encryptedExtension',
+              ? 'punctum_temporis_backup_$ts.zip'
+              : 'punctum_temporis_backup_$ts.$encryptedExtension',
           encryptWith == null ? 'application/zip' : 'application/octet-stream');
     }
     onProgress(1.0);

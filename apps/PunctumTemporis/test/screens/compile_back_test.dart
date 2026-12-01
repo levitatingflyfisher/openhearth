@@ -6,7 +6,7 @@
 // cancels FFmpeg and leaves the clips untouched.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/screens/compilation_screen.dart';
+import 'package:punctum_temporis/screens/compilation_screen.dart';
 
 void main() {
   Future<void> open(WidgetTester tester) async {

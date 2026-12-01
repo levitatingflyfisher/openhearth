@@ -3,6 +3,6 @@
     android:minWidth="110dp"
     android:minHeight="110dp"
     android:updatePeriodMillis="3600000"
-    android:initialLayout="@layout/one_second_widget"
+    android:initialLayout="@layout/punctum_temporis_widget"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen" />

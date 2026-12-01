@@ -119,6 +119,43 @@ class RecipeDetailScreen extends ConsumerWidget {
                     ],
                   ),
                 ),
+              if (r.ingredients.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.md),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52),
+                  ),
+                  icon: const Icon(Icons.shopping_basket_outlined),
+                  label: const Text('Add Ingredients to Grocery List'),
+                  onPressed: () async {
+                    final repo = ref.read(groceryRepositoryProvider);
+                    final undo = ref.read(undoControllerProvider);
+                    final inserted = await repo.addRecipeIngredients(
+                      r.ingredients.map((i) => i.text),
+                      sourceRecipeId: r.id,
+                    );
+                    if (inserted.isEmpty) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'All ingredients are already on your grocery list.',
+                            ),
+                          ),
+                        );
+                      }
+                      return;
+                    }
+                    final count = inserted.length;
+                    undo.show(
+                      message: count == 1
+                          ? 'Added 1 ingredient to Groceries'
+                          : 'Added $count ingredients to Groceries',
+                      onUndo: () => repo.removeIds(inserted),
+                    );
+                  },
+                ),
+              ],
               if (r.instructions.isNotEmpty) ...[
                 const SizedBox(height: AppSpacing.lg),
                 Text('Instructions', style: text.titleMedium),

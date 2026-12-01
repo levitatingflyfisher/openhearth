@@ -3,6 +3,7 @@ import 'dart:developer' as developer;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:peckish/core/providers/retry_policy.dart';
 import 'package:peckish/core/providers/shown_value.dart';
 import 'package:peckish/shared/widgets/read_failure.dart';
@@ -11,6 +12,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:peckish/core/providers/core_providers.dart';
+import 'package:peckish/features/recipe_scanner/presentation/recipe_card_scanner_screen.dart';
 import 'package:peckish/features/recipes/data/recipe_draft_store.dart';
 import 'package:peckish/features/recipes/domain/recipe.dart';
 import 'package:peckish/features/recipes/import/recipe_fetcher.dart';
@@ -49,16 +51,31 @@ class RecipesScreen extends ConsumerWidget {
                   title: 'Couldn’t read your recipes') ??
               ((recipes.shownValue ?? const []).isEmpty
               ? Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(AppSpacing.xl),
-                    child: Text(
-                      'An empty box. Paste a recipe link with +, or write one '
-                      'down yourself.',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.copyWith(color: AppColors.secondaryText(context)),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'An empty box. Scan a recipe card, paste a recipe '
+                          'link with +, or write one down yourself.',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(color: AppColors.secondaryText(context)),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(52),
+                          ),
+                          icon: const Icon(Icons.document_scanner_outlined),
+                          label: const Text('Scan recipe card'),
+                          onPressed: () => _openCardScanner(context),
+                        ),
+                      ],
                     ),
                   ),
                 )
@@ -117,6 +134,15 @@ class RecipesScreen extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
+                leading: const Icon(Icons.document_scanner_outlined),
+                title: const Text('Scan recipe card'),
+                subtitle: const Text('Parse a photo or card text offline'),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _openCardScanner(context);
+                },
+              ),
+              ListTile(
                 leading: const Icon(Icons.link),
                 title: const Text('Paste a recipe link'),
                 subtitle: const Text('Fetches that one page, nothing else'),
@@ -138,6 +164,17 @@ class RecipesScreen extends ConsumerWidget {
           ),
         ),
       );
+
+  void _openCardScanner(BuildContext context) {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      router.push('/recipes/scan');
+    } else {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const RecipeCardScannerScreen()),
+      );
+    }
+  }
 
   Future<void> _importFromUrl(BuildContext context, WidgetRef ref) async {
     final result = await showInputDialog<_ImportResult>(

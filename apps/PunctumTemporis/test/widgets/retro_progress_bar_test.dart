@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
-import 'package:one_second_a_day/widgets/crt_effects.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
+import 'package:punctum_temporis/widgets/crt_effects.dart';
 
 Widget _buildBar(String visualStyle, {double value = 0.5}) {
   AppTheme.visualStyle = visualStyle;

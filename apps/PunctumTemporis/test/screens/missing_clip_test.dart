@@ -8,10 +8,10 @@
 // clip isn't on this device with the actions that help.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/screens/clip_preview_screen.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/screens/clip_preview_screen.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {

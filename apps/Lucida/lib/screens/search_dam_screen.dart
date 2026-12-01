@@ -1,0 +1,502 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:openhearth_design/openhearth_design.dart';
+
+import '../services/dam_service.dart';
+import '../services/punctum_bridge.dart';
+import '../state/lucida_providers.dart';
+import '../widgets/photo_thumbnail_card.dart';
+import 'locked_folder_screen.dart';
+import 'photo_detail_screen.dart';
+
+/// Smart Search, People & Pets, Offline Places, Dynamic Corporate DAM Smart
+/// Albums, PunctumTemporis Month Coverage, and SHA-256 Integrity Audit screen.
+class SearchDamScreen extends ConsumerStatefulWidget {
+  const SearchDamScreen({super.key});
+
+  @override
+  ConsumerState<SearchDamScreen> createState() => _SearchDamScreenState();
+}
+
+class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _applyQuery(String q) {
+    _searchCtrl.text = q;
+    ref.read(lucidaProvider.notifier).setSearchQuery(q);
+  }
+
+  Future<void> _showCreateSmartAlbumDialog() async {
+    final nameCtrl = TextEditingController();
+    final exprCtrl = TextEditingController(
+      text: _searchCtrl.text.trim().isNotEmpty
+          ? _searchCtrl.text.trim()
+          : 'rating >= 4 AND clearance == grandparentsOk',
+    );
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Save Dynamic Smart Album'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                key: const Key('smart_album_name_field'),
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Album name'),
+              ),
+              const SizedBox(height: OhSpacing.sm),
+              TextField(
+                key: const Key('smart_album_query_field'),
+                controller: exprCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'DAM Query Expression',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('save_smart_album_confirm_button'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: const Text('Save Album'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true &&
+        nameCtrl.text.trim().isNotEmpty &&
+        exprCtrl.text.trim().isNotEmpty) {
+      await ref.read(lucidaProvider.notifier).addSmartAlbum(
+            name: nameCtrl.text.trim(),
+            queryExpression: exprCtrl.text.trim(),
+          );
+    }
+    nameCtrl.dispose();
+    exprCtrl.dispose();
+  }
+
+  Future<void> _showImportPunctumDialog() async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Import PunctumTemporis Snapshot'),
+        content: SingleChildScrollView(
+          child: TextField(
+            key: const Key('punctum_import_json_field'),
+            controller: ctrl,
+            maxLines: 5,
+            decoration: const InputDecoration(
+              labelText: 'Paste metadata.json or handoff JSON',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_punctum_import_button'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: const Text('Import Days'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && ctrl.text.trim().isNotEmpty) {
+      try {
+        final days = await ref
+            .read(lucidaProvider.notifier)
+            .importPunctumSnapshotJson(ctrl.text.trim());
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Linked ${days.length} PunctumTemporis day keys'),
+          ),
+        );
+      } on Object catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ohFriendlyErrorMessage(e))),
+        );
+      }
+    }
+    ctrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(lucidaProvider);
+    final notifier = ref.read(lucidaProvider.notifier);
+    final theme = Theme.of(context);
+    final roles = OhColorRoles.of(context);
+    final coverage = notifier.currentMonthPunctumCoverage();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Search & DAM'),
+        actions: [
+          OhBarActions(
+            children: [
+              OhBarAction(
+                key: const Key('new_smart_album_button'),
+                icon: Icons.playlist_add_outlined,
+                label: 'Save',
+                onPressed: _showCreateSmartAlbumDialog,
+              ),
+            ],
+          ),
+        ],
+      ),
+      body: OhPage(
+        child: ListView(
+          key: const Key('search_dam_list'),
+          padding: const EdgeInsets.only(
+            top: OhSpacing.sm,
+            bottom: OhSpacing.xl,
+          ),
+          children: [
+            // Natural-Language + Structured Corporate DAM Search Box
+            TextField(
+              key: const Key('dam_search_field'),
+              controller: _searchCtrl,
+              decoration: InputDecoration(
+                labelText: 'Natural language or DAM query',
+                hintText: 'e.g. rating >= 4 AND person == "Leo"',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: state.searchQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        onPressed: () => _applyQuery(''),
+                        icon: const Icon(Icons.clear),
+                      ),
+              ),
+              onChanged: notifier.setSearchQuery,
+            ),
+            const SizedBox(height: OhSpacing.xs),
+            Wrap(
+              spacing: OhSpacing.xs,
+              runSpacing: OhSpacing.xs,
+              children: [
+                ActionChip(
+                  label: const Text('rating >= 4'),
+                  onPressed: () => _applyQuery('rating >= 4'),
+                ),
+                ActionChip(
+                  label: const Text('Grandparents OK'),
+                  onPressed: () => _applyQuery('clearance == grandparentsOk'),
+                ),
+                ActionChip(
+                  label: const Text('flag == pick'),
+                  onPressed: () => _applyQuery('flag == pick'),
+                ),
+                ActionChip(
+                  label: const Text('tag:family'),
+                  onPressed: () => _applyQuery('tag:family'),
+                ),
+                FilterChip(
+                  key: const Key('search_include_archived_chip'),
+                  selected: state.includeArchivedInSearch,
+                  avatar: const Icon(Icons.archive_outlined, size: 16),
+                  label: const Text('Include Archived'),
+                  onSelected: notifier.setIncludeArchivedInSearch,
+                ),
+              ],
+            ),
+            const SizedBox(height: OhSpacing.md),
+
+            // Search Results when query active
+            if (state.searchQuery.trim().isNotEmpty) ...[
+              Text(
+                'Matching Photos (${state.searchHits.length})',
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              if (state.searchHits.isEmpty)
+                Card(
+                  child: Padding(
+                    padding: OhSpacing.insetMd,
+                    child: Text(
+                      'No photos matched "${state.searchQuery}". Try another keyword, person, place, or DAM filter.',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ),
+                )
+              else
+                for (final hit in state.searchHits)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: OhSpacing.xs),
+                    child: ListTile(
+                      key: Key('search_hit_${hit.asset.id}'),
+                      contentPadding: OhSpacing.insetSm,
+                      leading: SizedBox(
+                        width: 56,
+                        height: 56,
+                        child: ClipRRect(
+                          borderRadius: OhRadii.sm,
+                          child: PhotoCanvasView(
+                            asset: hit.asset,
+                            compact: true,
+                          ),
+                        ),
+                      ),
+                      title: Text(hit.asset.displayTitle),
+                      subtitle: Text(
+                        '${hit.asset.dayKey} | ${hit.asset.rating}★ | '
+                        '${hit.asset.clearance.label}'
+                        '${hit.matchedReasons.isNotEmpty ? ' | ${hit.matchedReasons.join(', ')}' : ''}',
+                      ),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                PhotoDetailScreen(assetId: hit.asset.id),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              const SizedBox(height: OhSpacing.md),
+            ],
+
+            // Saved Smart Albums
+            Text('Dynamic Smart Albums', style: theme.textTheme.titleMedium),
+            const SizedBox(height: OhSpacing.xs),
+            for (final album in state.smartAlbums)
+              Card(
+                margin: const EdgeInsets.only(bottom: OhSpacing.xs),
+                child: ListTile(
+                  key: Key('smart_album_${album.id}'),
+                  title: Text(album.name),
+                  subtitle: Text(
+                    '${DamService.filterByQuery(state.assets, album.queryExpression).length} matches | ${album.queryExpression}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: album.isBuiltIn
+                      ? const Icon(Icons.chevron_right)
+                      : IconButton(
+                          tooltip: 'Delete smart album',
+                          onPressed: () => notifier.deleteSmartAlbum(album.id),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                  onTap: () => _applyQuery(album.queryExpression),
+                ),
+              ),
+            const SizedBox(height: OhSpacing.md),
+
+            // People & Pets Clusters
+            Text('People & Pets (On-Device)', style: theme.textTheme.titleMedium),
+            const SizedBox(height: OhSpacing.xs),
+            if (state.peopleClusters.isEmpty)
+              Text(
+                'Tag people or pets on any photo to build local clusters.',
+                style: theme.textTheme.bodySmall,
+              )
+            else
+              Wrap(
+                spacing: OhSpacing.xs,
+                runSpacing: OhSpacing.xs,
+                children: [
+                  for (final person in state.peopleClusters)
+                    ActionChip(
+                      key: Key('person_chip_${person.name}'),
+                      avatar: const Icon(Icons.person_outline, size: 18),
+                      label: Text('${person.name} (${person.assetCount})'),
+                      onPressed: () =>
+                          _applyQuery('person == "${person.name}"'),
+                    ),
+                ],
+              ),
+            const SizedBox(height: OhSpacing.md),
+
+            // Offline Places Geo-Clustering (zero cloud tiles)
+            Text(
+              'Offline Places (Zero Cloud Maps)',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: OhSpacing.xs),
+            if (state.placeClusters.isEmpty)
+              Text(
+                'Photos with place labels or GPS coordinates group here offline.',
+                style: theme.textTheme.bodySmall,
+              )
+            else
+              Wrap(
+                spacing: OhSpacing.xs,
+                runSpacing: OhSpacing.xs,
+                children: [
+                  for (final place in state.placeClusters)
+                    ActionChip(
+                      key: Key('place_chip_${place.label}'),
+                      avatar: const Icon(Icons.place_outlined, size: 18),
+                      label: Text('${place.label} (${place.assetCount})'),
+                      onPressed: () =>
+                          _applyQuery('place == "${place.label}"'),
+                    ),
+                ],
+              ),
+            const SizedBox(height: OhSpacing.md),
+
+            // PunctumTemporis Decoupled Month Coverage Card
+            if (state.punctumBridgeEnabled)
+              Card(
+                child: Padding(
+                  padding: OhSpacing.insetMd,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'PunctumTemporis Month Coverage (${coverage.year}-${coverage.month.toString().padLeft(2, '0')})',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: OhSpacing.xs),
+                      Text(
+                        '${coverage.coveredDayKeys.length} of ${coverage.totalDays} days highlighted | '
+                        '${coverage.gapDayKeys.length} open gaps',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: OhSpacing.sm),
+                      Wrap(
+                        spacing: OhSpacing.xs,
+                        runSpacing: OhSpacing.xs,
+                        children: [
+                          OutlinedButton.icon(
+                            key: const Key('export_all_punctum_button'),
+                            onPressed: () async {
+                              final json = notifier.exportPunctumHandoffJson();
+                              await Clipboard.setData(
+                                ClipboardData(text: json),
+                              );
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Copied ${PunctumBridge.defaultFileName} to clipboard',
+                                  ),
+                                ),
+                              );
+                            },
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                            ),
+                            icon: const Icon(Icons.ios_share_outlined),
+                            label: const Text('Export Handoff'),
+                          ),
+                          OutlinedButton.icon(
+                            key: const Key('import_punctum_snapshot_button'),
+                            onPressed: _showImportPunctumDialog,
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                            ),
+                            icon: const Icon(Icons.download_outlined),
+                            label: const Text('Import Snapshot'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            const SizedBox(height: OhSpacing.md),
+
+            // Locked Folder quick entry (always isolated from Search & DAM)
+            Card(
+              child: ListTile(
+                key: const Key('search_open_locked_folder'),
+                leading: const Icon(Icons.lock_outline),
+                title: const Text('Locked Folder'),
+                subtitle: Text(
+                  !state.lockedFolderConfigured
+                      ? 'Set PIN for AEAD-encrypted sensitive photos (excluded from Search)'
+                      : '${state.lockedFolderCount} encrypted '
+                          '${state.lockedFolderCount == 1 ? 'item' : 'items'} '
+                          'hidden from Search & Smart Albums',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const LockedFolderScreen(),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: OhSpacing.md),
+
+            // SHA-256 Deduplication & Bit-Rot Integrity Audit Panel
+            Card(
+              child: Padding(
+                padding: OhSpacing.insetMd,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'SHA-256 Dedup & Bit-Rot Integrity Audit',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: OhSpacing.xs),
+                    Text(
+                      'Duplicate Groups: ${state.duplicateGroups.length}\n'
+                      '${state.lastIntegrityAudit == null ? 'No checksum sweep run this session.' : 'Last Sweep: ${state.lastIntegrityAudit!.verifiedCount}/${state.lastIntegrityAudit!.totalScanned} verified, ${state.lastIntegrityAudit!.corruptedIds.length} corrupted, ${state.lastIntegrityAudit!.missingFileIds.length} missing'}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: state.lastIntegrityAudit != null &&
+                                !state.lastIntegrityAudit!.isHealthy
+                            ? roles.urgency
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: OhSpacing.sm),
+                    FilledButton.icon(
+                      key: const Key('run_integrity_audit_button'),
+                      onPressed: () async {
+                        final report = await notifier.runIntegrityAudit();
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Integrity sweep complete: ${report.verifiedCount} verified, '
+                              '${report.corruptedIds.length} bit-rot alerts, '
+                              '${report.missingFileIds.length} missing files',
+                            ),
+                          ),
+                        );
+                      },
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      icon: const Icon(Icons.verified_outlined),
+                      label: const Text('Run Integrity Audit'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

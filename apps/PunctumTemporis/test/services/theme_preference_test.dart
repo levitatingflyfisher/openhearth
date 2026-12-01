@@ -11,9 +11,9 @@
 //   * 1 -> light, 2 -> follow phone, anything else -> follow phone.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
 import 'package:openhearth_design/openhearth_design.dart';
@@ -75,7 +75,7 @@ void main() {
         'onboarding_complete': true,
         'crt_effects': false,
       });
-      await tester.pumpWidget(OneSecondApp(
+      await tester.pumpWidget(PunctumTemporisApp(
         storageService: svc,
         backupServiceFactory: () => BackupService(svc,
             vault: BackupVault(InMemoryVaultStore(),

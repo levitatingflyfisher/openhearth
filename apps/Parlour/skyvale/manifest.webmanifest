@@ -1,0 +1,26 @@
+{
+  "name": "Skyvale 2.0: Isles of the Wind",
+  "short_name": "Skyvale 2.0",
+  "description": "A stacked-voxel 2.5D pixel-art open-world sky island action-adventure with elemental combat, paragliding, ancient puzzles, and 12 magical companions.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#3A7FB8",
+  "theme_color": "#3A7FB8",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -28,8 +28,7 @@ cloud video diary. It records a daily clip, recognizes faces on device, and
 stitches date ranges into montage films with FFmpeg. It ships as an Android app
 and an installable web PWA. All user data stays on the device.
 
-*(The internal Dart package is still named `one_second_a_day` — legacy history,
-not a separate product. The product name is Punctum Temporis.)*
+*(The internal Dart package is `punctum_temporis`; the full product name is OpenHearth PunctumTemporis: Daily Video Journal.)*
 
 ## Non-negotiables (breaking one is a regression, not a feature)
 

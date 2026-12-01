@@ -7,9 +7,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
@@ -80,7 +80,7 @@ void main() {
       'when the vault is empty', (tester) async {
     // runAsync: the hook does real file I/O, which needs a real event loop.
     final entries = await tester.runAsync(() async {
-      await tester.pumpWidget(OneSecondApp(
+      await tester.pumpWidget(PunctumTemporisApp(
         storageService: storage,
         backupServiceFactory: () =>
             BackupService(storage, vault: vault(), prefs: prefs),
@@ -100,7 +100,7 @@ void main() {
       await BackupService(storage, vault: vault(), prefs: prefs)
           .maybeFreshnessSnapshot();
 
-      await tester.pumpWidget(OneSecondApp(
+      await tester.pumpWidget(PunctumTemporisApp(
         storageService: storage,
         backupServiceFactory: () =>
             BackupService(storage, vault: vault(), prefs: prefs),
@@ -116,7 +116,7 @@ void main() {
   testWidgets('a dead vault store never surfaces an error to the UI',
       (tester) async {
     await tester.runAsync(() async {
-      await tester.pumpWidget(OneSecondApp(
+      await tester.pumpWidget(PunctumTemporisApp(
         storageService: storage,
         backupServiceFactory: () => BackupService(storage,
             vault: vault(_FailingVaultStore()), prefs: prefs),

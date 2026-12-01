@@ -24,6 +24,7 @@ const Map<String, String> _holdsNoStoredData = {
   'sharedPreferencesProvider': 'the store itself, not a copy of it',
   'appRouterProvider': 'navigation only',
   'spineReadyProvider': 'the shipped food database, which erase keeps',
+  'foodNetProvider': 'the shipped offline ONNX food model, which erase keeps',
   'undoControllerProvider': 'a pending write; both paths end it separately',
   'aiKeyStoreProvider': 'reads secure storage on every call',
   'stoveSecretStoreProvider': 'reads secure storage on every call',

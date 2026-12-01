@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/services/ffmpeg_service.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/services/ffmpeg_service.dart';
 
 void main() {
   group('buildMultiTrackFilterGraph', () {

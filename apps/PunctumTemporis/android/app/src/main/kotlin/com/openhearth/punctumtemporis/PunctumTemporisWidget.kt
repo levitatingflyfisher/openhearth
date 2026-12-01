@@ -7,7 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
 
-class OneSecondWidget : AppWidgetProvider() {
+class PunctumTemporisWidget : AppWidgetProvider() {
 
     override fun onUpdate(
         context: Context,
@@ -31,7 +31,7 @@ class OneSecondWidget : AppWidgetProvider() {
             val streak = prefs.getInt("streak", 0)
             val capturedToday = prefs.getBoolean("captured_today", false)
 
-            val views = RemoteViews(context.packageName, R.layout.one_second_widget)
+            val views = RemoteViews(context.packageName, R.layout.punctum_temporis_widget)
 
             views.setTextViewText(R.id.streak_text, streak.toString())
             views.setTextViewText(

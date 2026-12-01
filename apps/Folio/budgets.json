@@ -1,0 +1,5 @@
+{
+  "_comment": "Initial OpenHearth Folio size ratchet (oh_fleet_conformance C3). Measure after first release build and ratchet deliberately.",
+  "main_dart_js_gz_max_bytes": 1200000,
+  "apk_arm64_max_bytes": 24000000
+}

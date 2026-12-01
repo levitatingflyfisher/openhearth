@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/screens/compilation_screen.dart';
+import 'package:punctum_temporis/screens/compilation_screen.dart';
 
 void main() {
   group('season label', () {

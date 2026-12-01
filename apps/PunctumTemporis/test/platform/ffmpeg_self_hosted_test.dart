@@ -13,7 +13,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/platform/ffmpeg_web_assets.dart';
+import 'package:punctum_temporis/platform/ffmpeg_web_assets.dart';
 
 final _url = RegExp(r'''https?://[^\s"'`)\\]+''');
 
@@ -25,7 +25,7 @@ const _neverFetched = {
   'https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base',
   // Placeholder links in web/version.json, which nothing in lib/ reads
   // (asserted below).
-  'https://[C3_DOMAIN].org/downloads/one-second-a-day-v1.1.0.apk',
+  'https://[C3_DOMAIN].org/downloads/punctum-temporis-v1.1.0.apk',
   'https://[C3_DOMAIN].org/apps/video-journal#changelog',
 };
 

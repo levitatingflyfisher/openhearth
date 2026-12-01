@@ -1,5 +1,5 @@
-name: one_second_a_day
-description: Capture one second of video every day. Retro aesthetic, local-first.
+name: punctum_temporis
+description: "OpenHearth PunctumTemporis: Daily Video Journal. Capture a daily clip and compile montage films, local-first."
 publish_to: none
 version: 1.5.0+8
 environment:

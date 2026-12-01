@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/screens/media_picker_screen.dart';
+import 'package:punctum_temporis/screens/media_picker_screen.dart';
 
 void main() {
   group('getMediaPickerItemCount', () {

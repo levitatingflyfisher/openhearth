@@ -20,10 +20,9 @@ import 'package:openhearth_design/openhearth_design.dart'
     show OhThemeToggle, OhPage;
 
 class CalendarScreen extends StatefulWidget {
-  /// The name the home screen carries. Which of the app's names belongs here
-  /// is an open decision (lens audit, Contested: the wordmark); what is
-  /// settled is that it is never cut.
-  static const wordmark = 'ONE SECOND';
+  /// The product name and subtitle the home screen carries; never cut.
+  static const wordmark = 'PunctumTemporis';
+  static const subtitle = 'Daily Video Journal';
 
   final StorageService storageService;
   final void Function(int mode, Color accent) onThemeChanged;
@@ -705,19 +704,37 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 child: Row(
                   children: [
                     Expanded(
-                      // A wordmark scales down to fit rather than ellipsize:
-                      // the app must always be able to say its own name.
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          CalendarScreen.wordmark,
-                          maxLines: 1,
-                          style: AppTheme.displayFont(
-                            fontSize: 20,
-                            color: theme.colorScheme.primary,
+                      // The wordmark and subtitle scale down to fit rather than
+                      // ellipsize: the app must always say its own name.
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              CalendarScreen.wordmark,
+                              maxLines: 1,
+                              style: AppTheme.displayFont(
+                                fontSize: 20,
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
                           ),
-                        ),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              CalendarScreen.subtitle,
+                              maxLines: 1,
+                              style: AppTheme.monoFont(
+                                fontSize: 11,
+                                color: AppTheme.dimInk(theme),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     OhThemeToggle(

@@ -13,10 +13,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
@@ -92,7 +92,7 @@ void main() {
     addTearDown(tester.view.reset);
     // A new tree, so the calendar's state starts over like a real start.
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpWidget(OneSecondApp(
+    await tester.pumpWidget(PunctumTemporisApp(
       storageService: storage,
       backupServiceFactory: () => BackupService(storage,
           vault: BackupVault(InMemoryVaultStore(),

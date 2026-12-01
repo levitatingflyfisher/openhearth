@@ -1,0 +1,9 @@
+OpenHearth Folio Document Vault & PDF Signer keeps your household's vital records encrypted on your own device and lets you sign forms completely offline.
+
+- Encrypted at rest with ChaCha20-Poly1305 AEAD and HKDF key separation.
+- Organize Identity & Passports, Tax & Finance, Insurance & Legal, Medical & School, Home & Warranties, and Signed Forms.
+- 60-day renewal alerts for expiring passports, insurance policies, and warranties.
+- Fast offline full-text BM25 search over titles, tags, notes, and extracted OCR text.
+- Handwritten touch signature pad with reusable encrypted vault signatures and pure-Dart PDF 1.4 stamping with SHA-256 tamper-evident audit footers.
+- Encrypted .ohbk recovery-word backups via OpenHearth Sanctuary.
+- Zero internet permission: Folio cannot send your files anywhere.

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/utils/date_arithmetic.dart';
+import 'package:punctum_temporis/utils/date_arithmetic.dart';
 
 /// Run under a DST zone to see the old defect:
 /// `TZ=America/New_York flutter test test/utils/calendar_day_bounds_test.dart`.

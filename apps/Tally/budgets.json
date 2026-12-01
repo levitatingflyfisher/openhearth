@@ -1,0 +1,5 @@
+{
+  "_comment": "Fleet size ratchet (oh_fleet_conformance C3): initial budget for OpenHearth Tally Receipt Scanner. Re-measure and ratchet after release builds.",
+  "main_dart_js_gz_max_bytes": 1200000,
+  "apk_arm64_max_bytes": 24000000
+}

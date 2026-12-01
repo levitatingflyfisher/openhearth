@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 
 // Test notes: StorageService.reorderClips() calls _saveMetadata() which requires
 // filesystem initialization. In a unit test context, this may throw LateInitializationError

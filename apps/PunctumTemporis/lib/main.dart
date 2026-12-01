@@ -63,10 +63,10 @@ void main() async {
   // Initialize visual style
   AppTheme.visualStyle = storageService.getVisualStyle();
 
-  runApp(OneSecondApp(storageService: storageService));
+  runApp(PunctumTemporisApp(storageService: storageService));
 }
 
-class OneSecondApp extends StatefulWidget {
+class PunctumTemporisApp extends StatefulWidget {
   final StorageService storageService;
 
   /// Builds the [BackupService] the post-first-frame freshness hook uses.
@@ -80,17 +80,17 @@ class OneSecondApp extends StatefulWidget {
   /// same pair of calls Settings makes.
   final Future<void> Function(bool enabled, TimeOfDay time)? syncReminder;
 
-  const OneSecondApp(
+  const PunctumTemporisApp(
       {super.key,
       required this.storageService,
       this.backupServiceFactory,
       this.syncReminder});
 
   @override
-  State<OneSecondApp> createState() => _OneSecondAppState();
+  State<PunctumTemporisApp> createState() => _PunctumTemporisAppState();
 }
 
-class _OneSecondAppState extends State<OneSecondApp> {
+class _PunctumTemporisAppState extends State<PunctumTemporisApp> {
   late int _themeMode;
   late Color _accentColor;
   late bool _showOnboarding;
@@ -221,7 +221,7 @@ class _OneSecondAppState extends State<OneSecondApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Punctum Temporis',
+      title: 'PunctumTemporis: Daily Video Journal',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.buildTheme(Brightness.light, _accentColor),
       darkTheme: AppTheme.buildTheme(Brightness.dark, _accentColor),

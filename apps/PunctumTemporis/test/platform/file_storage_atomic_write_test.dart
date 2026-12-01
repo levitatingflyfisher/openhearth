@@ -9,7 +9,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/platform/file_storage_native.dart';
+import 'package:punctum_temporis/platform/file_storage_native.dart';
 
 enum _Fault { none, tornWrite, failedRename }
 

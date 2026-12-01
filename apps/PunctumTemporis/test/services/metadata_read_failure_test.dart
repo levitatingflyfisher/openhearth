@@ -9,10 +9,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
@@ -252,7 +252,7 @@ void main() {
         WidgetTester tester, Future<void> Function(StorageService) init) async {
       final storage = StorageService(prefs);
       await tester.runAsync(() => init(storage));
-      await tester.pumpWidget(OneSecondApp(
+      await tester.pumpWidget(PunctumTemporisApp(
         storageService: storage,
         backupServiceFactory: () => BackupService(storage,
             vault: BackupVault(InMemoryVaultStore(),

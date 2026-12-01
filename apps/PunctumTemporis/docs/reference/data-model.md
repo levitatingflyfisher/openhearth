@@ -37,7 +37,7 @@ A rendered montage over a set of clips.
 |---|---|---|
 | `id` | `String` | UUID |
 | `title` | `String` | display title |
-| `filePath` | `String` | rendered MP4 (public `Movies/OneSecondADay/compilations/`; restored rows are re-pinned to the app-private `compiled/`) |
+| `filePath` | `String` | rendered MP4 (public `Movies/PunctumTemporis/compilations/`; restored rows are re-pinned to the app-private `compiled/`) |
 | `clipIds` | `List<String>` | clips included, in order |
 | `createdAt` | `DateTime` | render time |
 | `startDate` / `endDate` | `String?` | covered range |

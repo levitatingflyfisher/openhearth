@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/utils/date_arithmetic.dart';
-import 'package:one_second_a_day/widgets/date_range_picker_dialog.dart';
-import 'package:one_second_a_day/widgets/thumbnail_image.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/utils/date_arithmetic.dart';
+import 'package:punctum_temporis/widgets/date_range_picker_dialog.dart';
+import 'package:punctum_temporis/widgets/thumbnail_image.dart';
 
 Future<StorageService> _makeSvc() async {
   SharedPreferences.setMockInitialValues({});

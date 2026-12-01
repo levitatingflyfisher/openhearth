@@ -12,11 +12,11 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/main.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/screens/recently_deleted_screen.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
+import 'package:punctum_temporis/main.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/screens/recently_deleted_screen.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
@@ -106,7 +106,7 @@ void main() {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(OneSecondApp(
+    await tester.pumpWidget(PunctumTemporisApp(
       storageService: storage,
       backupServiceFactory: () => BackupService(storage,
           vault: BackupVault(InMemoryVaultStore(),

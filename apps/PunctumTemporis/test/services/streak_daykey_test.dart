@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/models/clip.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/utils/date_arithmetic.dart';
+import 'package:punctum_temporis/models/clip.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/utils/date_arithmetic.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Streak day-walk correctness across DST transitions.

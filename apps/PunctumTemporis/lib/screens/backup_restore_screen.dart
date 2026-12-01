@@ -338,7 +338,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     if (!kIsWeb) {
       final appDir = await FileStorage.appDocDir();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      outputPath = '$appDir/onesecond_backup_$timestamp.'
+      outputPath = '$appDir/punctum_temporis_backup_$timestamp.'
           '${BackupService.encryptedExtension}';
     }
 
@@ -707,7 +707,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     } else if (action == 'share') {
       final res = await SharePlus.instance.share(ShareParams(
         files: [XFile(outputPath)],
-        subject: 'Punctum Temporis Backup',
+        subject: 'PunctumTemporis Backup',
       ));
       return res.status != ShareResultStatus.dismissed;
     }

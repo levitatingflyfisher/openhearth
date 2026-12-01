@@ -10,11 +10,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oh_fleet_conformance/oh_fleet_conformance.dart';
-import 'package:one_second_a_day/screens/calendar_screen.dart';
-import 'package:one_second_a_day/screens/compilation_screen.dart';
-import 'package:one_second_a_day/screens/day_view_screen.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/screens/calendar_screen.dart';
+import 'package:punctum_temporis/screens/compilation_screen.dart';
+import 'package:punctum_temporis/screens/day_view_screen.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {

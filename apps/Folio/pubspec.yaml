@@ -1,0 +1,37 @@
+name: folio
+description: "OpenHearth Folio Document Vault & PDF Signer - local-first encrypted household vault and offline PDF signer."
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.10.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.1.0
+  uuid: ^4.5.1
+  intl: ^0.20.2
+  clock: ^1.1.1
+  crypto: 3.0.8
+  shared_preferences: ^2.5.4
+  path_provider: ^2.1.5
+  file_picker: ^10.3.8
+  share_plus: ^12.0.2
+  openhearth_design:
+    path: ../../packages/ohStyle/openhearth_design
+  sanctuary_auth_core:
+    path: ../../packages/sanctuary_auth_core
+  sanctuary_backup_ui:
+    path: ../../packages/sanctuary_backup_ui
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  oh_fleet_conformance:
+    path: ../../packages/oh_fleet_conformance
+
+flutter:
+  uses-material-design: true
+resolution: workspace

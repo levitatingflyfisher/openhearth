@@ -102,7 +102,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   // nothing uploads, and that missing days is normal.
                   _OnboardingPage(
                     icon: Icons.phone_android,
-                    title: 'ONE SECOND A DAY, ON THIS PHONE',
+                    title: 'DAILY VIDEO JOURNAL, ON THIS PHONE',
                     subtitle: 'Each day’s second is a file on this phone. '
                         'Nothing is uploaded, and there is no account. '
                         'Missing a day is normal: the calendar just leaves '

@@ -6,23 +6,26 @@ No ads. No telemetry. No mandatory cloud accounts. Primary data stays on your de
 
 ## Repository Map
 
-### `apps/` (14 Flutter apps)
+### `apps/` (17 Flutter apps)
 
 | Path | App | What it is |
 |---|---|---|
 | [`apps/Bulwark`](apps/Bulwark/) | Bulwark | Local-first health-habit operating system. |
+| [`apps/Folio`](apps/Folio/) | Folio | Offline encrypted household document vault, built-in multi-page PDF reader, scan assembler, and vector PDF signer. |
 | [`apps/Furrow`](apps/Furrow/) | Furrow | Local-first daily-virtue and habit tracker. |
 | [`apps/Glass`](apps/Glass/) | WeatherGlass | Calm, local-first FLOSS weather app. |
 | [`apps/Hatch`](apps/Hatch/) | Hatch | Local-first times-tables mastery app for kids. |
 | [`apps/Lilt`](apps/Lilt/) | Lilt | Local-first baby name ranking for couples. |
+| [`apps/Lucida`](apps/Lucida/) | Lucida | Local-first in-place photo vault & DAM with Out-of-Sight Archive, Memory Mutes, AEAD Locked Folder, and decoupled PunctumTemporis handoff. |
 | [`apps/Lullaby`](apps/Lullaby/) | Lullaby | FLOSS baby tracker for exhausted parents. |
 | [`apps/Mantle`](apps/Mantle/) | Mantle | Discover a family's shared aesthetic, local-first and account-free. |
-| [`apps/Peckish`](apps/Peckish/) | Peckish | Family recipe box, weekly dinner plan, and grocery list. |
-| [`apps/porch`](apps/porch/) | Porch | Close-friend presence signal (Flutter `app/` + blind Go `relay/`). Pre-release; see [`apps/porch/HONEST-STATUS.md`](apps/porch/HONEST-STATUS.md). |
-| [`apps/PunctumTemporis`](apps/PunctumTemporis/) | Punctum Temporis | Capture one second of video every day, local-first. |
+| [`apps/Peckish`](apps/Peckish/) | Peckish | Family recipe box, Recipe Card Scanner, weekly dinner plan, and grocery list. |
+| [`apps/porch`](apps/porch/) | Porch: Chat Availability | Close-friend chat coordination and availability notifications (Flutter `app/` + blind Go `relay/`). Pre-release; see [`apps/porch/HONEST-STATUS.md`](apps/porch/HONEST-STATUS.md). |
+| [`apps/PunctumTemporis`](apps/PunctumTemporis/) | PunctumTemporis: Daily Video Journal | Daily video journal capturing one second of video every day, local-first. |
 | [`apps/Reckon`](apps/Reckon/) | Reckon | Local-first personal decision journal with an on-device model. |
 | [`apps/StillLife`](apps/StillLife/) | Still Life | Offline-first home inventory management system. |
 | [`apps/Sundial`](apps/Sundial/) | Sundial | Local-first outdoor time tracker. |
+| [`apps/Tally`](apps/Tally/) | Tally | Offline thermal receipt scanner and balanced Glean/hledger `.journal` exporter. |
 | [`apps/Trellis`](apps/Trellis/) | Trellis | Local-first reader, podcast inbox, and spaced-repetition study app. |
 
 ### `packages/` (7 shared Dart/Flutter libraries)

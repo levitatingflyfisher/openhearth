@@ -11,11 +11,13 @@ workspace:
 - packages/elo_engine
 - packages/domovoi
 - apps/Bulwark
+- apps/Folio
 - apps/Furrow
 - apps/Glass
 - apps/Hatch
 - apps/Hatch/packages/mastery_core
 - apps/Lilt
+- apps/Lucida
 - apps/Lullaby
 - apps/Mantle
 - apps/Peckish
@@ -24,6 +26,7 @@ workspace:
 - apps/Reckon/relay
 - apps/StillLife
 - apps/Sundial
+- apps/Tally
 - apps/Trellis/app
 - apps/Trellis/packages/backup_core
 - apps/Trellis/packages/brain_wiring

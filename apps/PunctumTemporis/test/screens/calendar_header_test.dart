@@ -10,9 +10,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/screens/calendar_screen.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/screens/calendar_screen.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -74,6 +74,12 @@ void main() {
         final drawn = tester.getRect(find.text(CalendarScreen.wordmark));
         expect(drawn.left, greaterThanOrEqualTo(0));
         expect(drawn.right, lessThanOrEqualTo(size.width + 0.5));
+        final subParagraph = tester.renderObject<RenderParagraph>(
+            find.text(CalendarScreen.subtitle));
+        expect(subParagraph.didExceedMaxLines, isFalse);
+        final subDrawn = tester.getRect(find.text(CalendarScreen.subtitle));
+        expect(subDrawn.left, greaterThanOrEqualTo(0));
+        expect(subDrawn.right, lessThanOrEqualTo(size.width + 0.5));
       });
     }
   }

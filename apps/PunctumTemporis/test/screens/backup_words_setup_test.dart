@@ -7,9 +7,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/screens/backup_restore_screen.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/screens/backup_restore_screen.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -53,7 +53,7 @@ void main() {
 
   bool anyBackupFile() => tmp
       .listSync()
-      .any((e) => e.path.contains('onesecond_backup_'));
+      .any((e) => e.path.contains('punctum_temporis_backup_'));
 
   testWidgets('the first backup shows the 12 words before any file exists',
       (tester) async {

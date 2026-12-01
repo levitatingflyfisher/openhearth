@@ -44,7 +44,18 @@ abstract final class BackupFiles {
         final entry = entries[i];
         final source = entry.sourcePath;
         if (source != null) {
-          await encoder.addFile(File(source), entry.name, ZipFileEncoder.store);
+          final file = File(source);
+          final fileStream = InputFileStream(file.path);
+          try {
+            final archiveFile = ArchiveFile.stream(entry.name, fileStream)
+              ..compression = CompressionType.none
+              ..lastModTime =
+                  (await file.lastModified()).millisecondsSinceEpoch ~/ 1000
+              ..mode = (await file.stat()).mode;
+            encoder.addArchiveFile(archiveFile);
+          } finally {
+            await fileStream.close();
+          }
         } else {
           final bytes = entry.bytes!;
           encoder.addArchiveFile(ArchiveFile(entry.name, bytes.length, bytes)

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/screens/backup_restore_screen.dart';
+import 'package:punctum_temporis/screens/backup_restore_screen.dart';
 
 /// The replace-mode confirmation must be EXACTLY true. A restore never
 /// deletes clip files (backup_service.dart documents this: UUID names

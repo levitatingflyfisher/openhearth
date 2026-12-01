@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Skyvale 2.0">
+  <meta name="theme-color" content="#3A7FB8">
+  <meta name="description" content="Skyvale 2.0: Isles of the Wind - A stacked-voxel 2.5D pixel-art open-world sky island action-adventure PWA.">
+  <title>Skyvale 2.0: Isles of the Wind</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas" aria-label="Skyvale 2.0 3D Stacked-Voxel World"></canvas>
+
+    <!-- TITLE OVERLAY -->
+    <section id="title-screen" class="overlay active" aria-label="Title Screen">
+      <div class="title-card">
+        <div class="title-badge">STACKED-VOXEL 3D EDITION</div>
+        <h1 class="title-heading">SKYVALE <span>2.0</span></h1>
+        <p class="title-sub">Isles of the Wind</p>
+        <p class="title-blurb">
+          Soar across floating islands, master Wind, Ember &amp; Frost combos,
+          topple three ancient guardians, and befriend 12 voxel companions.
+        </p>
+        <div class="title-actions">
+          <button id="btn-play" class="btn-primary" type="button">Set Sail into the Sky</button>
+          <button id="btn-new-game" class="btn-secondary hidden" type="button">New Journey</button>
+        </div>
+        <div class="title-meta">
+          <span class="meta-pill">100% Offline PWA</span>
+          <span class="meta-pill">3D Rotatable World</span>
+          <span class="meta-pill">12 Voxel Pets</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- IN-GAME HUD -->
+    <div id="hud" class="hud hidden" aria-label="Game HUD">
+      <!-- TOP BAR -->
+      <div class="hud-top">
+        <div class="hud-stats">
+          <button id="btn-heal-hearts" class="hearts-bar" type="button" title="Tap to eat a Moonberry (+2 Hearts)" aria-label="Hearts">
+            <span id="hearts-row" class="hearts-row"></span>
+          </button>
+          <div class="resource-pills">
+            <button id="btn-berry-chip" class="res-pill berry-pill" type="button" title="Eat Moonberry (+2 Hearts)">
+              <span class="dot berry-dot"></span>
+              <span id="hud-berries">5</span>
+            </button>
+            <div class="res-pill shard-pill" title="Starlight Shards">
+              <span class="dot shard-dot"></span>
+              <span id="hud-shards">0</span>
+            </div>
+            <div class="res-pill puzzle-pill" title="Puzzles Solved">
+              <span class="dot puzzle-dot"></span>
+              <span id="hud-puzzles">0/8</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-center-top">
+          <div id="island-banner" class="island-banner">Sunmeadow Sanctuary</div>
+          <div id="boss-bar" class="boss-bar hidden" role="status">
+            <div class="boss-bar-head">
+              <span id="boss-name" class="boss-name">Mossback Stone Golem</span>
+              <span id="boss-state" class="boss-state">GUARDIAN</span>
+            </div>
+            <div class="boss-track">
+              <div id="boss-fill" class="boss-fill"></div>
+            </div>
+          </div>
+          <div id="toast-banner" class="toast-banner hidden" role="status"></div>
+        </div>
+
+        <div class="hud-tools">
+          <button id="btn-rot-left" class="icon-btn" type="button" title="Rotate 3D Camera Left (Q)" aria-label="Rotate Camera Left">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          </button>
+          <button id="btn-rot-right" class="icon-btn" type="button" title="Rotate 3D Camera Right (R)" aria-label="Rotate Camera Right">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+          </button>
+          <button id="btn-sanctuary" class="icon-btn pet-btn" type="button" title="Open Pet Sanctuary Vivarium (P)" aria-label="Pet Sanctuary">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="#FFE494"><circle cx="7" cy="9" r="2.2"/><circle cx="12" cy="6.8" r="2.2"/><circle cx="17" cy="9" r="2.2"/><path d="M12 11.2c-3.4 0-5.6 2.5-5.6 5.2 0 1.7 1.3 2.8 3 2.8 1.2 0 1.8-.5 2.6-.5s1.4.5 2.6.5c1.7 0 3-1.1 3-2.8 0-2.7-2.2-5.2-5.6-5.2z"/></svg>
+            <span id="hud-pet-count" class="badge-mini">1/12</span>
+          </button>
+          <button id="btn-time" class="icon-btn" type="button" title="Cycle Sky Lighting (T)" aria-label="Cycle Time of Day">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="#FFE175" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5" fill="#FFE175"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+          </button>
+          <button id="btn-audio" class="icon-btn" type="button" title="Toggle Music & SFX (M)" aria-label="Toggle Audio">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5" fill="currentColor"/><circle cx="17.5" cy="16" r="2.5" fill="currentColor"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- CONTEXT PROMPT -->
+      <div id="context-pill" class="context-pill hidden"></div>
+
+      <!-- ACTIVE COMPANION CHIP (Bottom-Left above joystick / desktop corner) -->
+      <div id="companion-chip" class="companion-chip" role="button" tabindex="0" title="Open Sky Sanctuary Vivarium">
+        <canvas id="companion-mini-canvas" width="36" height="36"></canvas>
+        <div class="companion-chip-text">
+          <div id="companion-chip-name" class="comp-name">Cloud Fox</div>
+          <div id="companion-chip-perk" class="comp-perk">Gale Boost + Swirl</div>
+        </div>
+      </div>
+
+      <!-- TOUCH CONTROLS (Mobile / Tablet Portrait & Landscape) -->
+      <div id="touch-layer" class="touch-layer">
+        <!-- Left Floating Virtual Joystick -->
+        <div id="joy-zone" class="joy-zone" aria-label="Movement Joystick">
+          <div id="joy-base" class="joy-base">
+            <div id="joy-knob" class="joy-knob"></div>
+          </div>
+        </div>
+
+        <!-- Right Ergonomic Action Arc -->
+        <div class="action-arc" aria-label="Action Controls">
+          <button id="btn-interact" class="act-btn act-interact" type="button" aria-label="Interact">
+            <svg class="act-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.6 7.4L22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6L12 2z"/></svg>
+            <span id="interact-label" class="act-lbl">ACT</span>
+          </button>
+
+          <div class="skill-wrap">
+            <button id="btn-elem-cycle" class="elem-cycle-btn elem-wind" type="button" title="Cycle Element (1/2/3 or Tab)" aria-label="Switch Element">
+              <svg class="cycle-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.3"/><path d="M3 12a9 9 0 0 1 15.5-6.3"/><path d="M19 3v5h-5"/><path d="M5 21v-5h5"/></svg>
+            </button>
+            <button id="btn-skill" class="act-btn act-skill elem-wind" type="button" aria-label="Elemental Skill">
+              <span id="skill-icon" class="act-icon">&#9784;</span>
+              <span id="skill-label" class="act-lbl">GALE</span>
+              <span id="skill-cd" class="cd-mask"></span>
+            </button>
+          </div>
+
+          <button id="btn-dodge" class="act-btn act-dodge" type="button" aria-label="Dodge Dash">
+            <svg class="act-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg>
+            <span class="act-lbl">DASH</span>
+          </button>
+
+          <button id="btn-glide" class="act-btn act-glide" type="button" aria-label="Jump and Glide">
+            <svg class="act-svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 4C6.5 4 2.5 7 2 10.5c2.2-.8 4.4-.5 6 .5 1.3-1 2.7-1.4 4-1.4s2.7.4 4 1.4c1.6-1 3.8-1.3 6-.5C21.5 7 17.5 4 12 4zm-1 7.2V19l1 1.5 1-1.5v-7.8h-2z"/></svg>
+            <span id="glide-label" class="act-lbl">JUMP</span>
+          </button>
+
+          <button id="btn-attack" class="act-btn act-attack" type="button" aria-label="Starblade Attack">
+            <svg class="act-svg act-svg-lg" viewBox="0 0 24 24" fill="currentColor"><path d="M20.5 3.5l-4.2.8-8.9 8.9-1.9-1.9-1.4 1.4 2.6 2.6-2.7 2.7 1.5 1.5 2.7-2.7 2.6 2.6 1.4-1.4-1.9-1.9 8.9-8.9.8-4.2z"/></svg>
+            <span id="attack-label" class="act-lbl">SLASH</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- DESKTOP KEYBIND BAR -->
+      <div id="desktop-bar" class="desktop-bar">
+        <span class="kb"><b>WASD</b> Move</span>
+        <span class="kb"><b>J</b> Slash / Plunge</span>
+        <span class="kb"><b>K</b> Skill (<span id="kb-elem">Wind</span>)</span>
+        <span class="kb"><b>1-3</b> Element</span>
+        <span class="kb"><b>L</b> Dash</span>
+        <span class="kb"><b>Space</b> Jump / Glide</span>
+        <span class="kb"><b>E</b> Interact</span>
+        <span class="kb"><b>Q/R</b> Spin 3D</span>
+        <span class="kb"><b>P</b> Pets</span>
+      </div>
+    </div>
+
+    <!-- SKY SANCTUARY VIVARIUM MODAL -->
+    <section id="vivarium-modal" class="overlay hidden" aria-label="Sky Sanctuary Vivarium">
+      <div class="vivarium-panel">
+        <div class="viv-header">
+          <div>
+            <h2 class="viv-title">Sky Sanctuary Vivarium</h2>
+            <p class="viv-sub">Befriended <span id="viv-count">1</span> / 12 Stacked-Voxel Companions</p>
+          </div>
+          <button id="btn-close-vivarium" class="icon-btn close-btn" type="button" aria-label="Close Sanctuary">&#10005;</button>
+        </div>
+
+        <div class="viv-body">
+          <div class="viv-stage-col">
+            <div class="viv-stage-wrap">
+              <canvas id="vivarium-canvas" width="260" height="220"></canvas>
+              <div id="viv-mood-pill" class="viv-mood-pill">Bond Lv. 1</div>
+            </div>
+
+            <div class="viv-info">
+              <div class="viv-name-row">
+                <input id="viv-name-input" class="viv-name-input" type="text" maxlength="18" aria-label="Companion Name">
+                <button id="btn-viv-rename" class="btn-chip" type="button">Save Name</button>
+              </div>
+              <div id="viv-species" class="viv-species">Cloud Fox - Sunmeadow Sanctuary</div>
+              <div id="viv-perk" class="viv-perk">Boosts updraft lift and casts Gale Swirl beside you in combat.</div>
+              <div class="bond-bar-wrap">
+                <div class="bond-bar-track"><div id="viv-bond-fill" class="bond-bar-fill"></div></div>
+                <span id="viv-bond-text" class="bond-text">Bond 20 / 100</span>
+              </div>
+            </div>
+
+            <div class="viv-actions">
+              <button id="btn-viv-pet" class="btn-viv" type="button"><svg class="viv-svg" viewBox="0 0 20 20" fill="#FF7CA8"><path d="M10 17.2L8.7 16C4.2 11.9 1.6 9.5 1.6 6.5 1.6 4.2 3.5 2.4 5.8 2.4c1.4 0 2.8.7 4.2 1.9 1.4-1.2 2.8-1.9 4.2-1.9 2.3 0 4.2 1.8 4.2 4.1 0 3-2.6 5.4-7.1 9.5L10 17.2z"/></svg> Pet &amp; Brush</button>
+              <button id="btn-viv-feed" class="btn-viv" type="button"><svg class="viv-svg" viewBox="0 0 20 20"><circle cx="10" cy="11.5" r="5.5" fill="#F062A8"/><path d="M10 6c.4-2 2.2-3.4 4-3.4-.3 1.8-1.6 3.2-3.4 3.4" fill="#78E28A"/></svg><span>Feed Berry (<span id="viv-berries">5</span>)</span></button>
+              <button id="btn-viv-fetch" class="btn-viv" type="button"><svg class="viv-svg" viewBox="0 0 20 20" fill="#FFE175"><path d="M10 1.5l2.2 6.3L18.5 10l-6.3 2.2L10 18.5l-2.2-6.3L1.5 10l6.3-2.2L10 1.5z"/></svg> Sky-Fetch</button>
+              <button id="btn-viv-active" class="btn-viv btn-viv-primary" type="button">Active Partner</button>
+            </div>
+          </div>
+
+          <div class="viv-roster-col">
+            <div id="viv-roster" class="viv-roster"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="./voxels.js"></script>
+  <script src="./audio.js"></script>
+  <script src="./world.js"></script>
+  <script src="./pets.js"></script>
+  <script src="./puzzles.js"></script>
+  <script src="./combat.js"></script>
+  <script src="./renderer.js"></script>
+  <script src="./game.js"></script>
+</body>
+</html>

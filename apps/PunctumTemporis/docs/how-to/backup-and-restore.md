@@ -13,7 +13,7 @@ In-app: **Settings → Backup / Restore → Create Backup**.
   them back from paper (the shared sheets every OpenHearth app uses). Stop at
   either step and no backup is made. The words then stay in this phone's
   keychain, and every later backup uses them.
-- **Native:** writes `onesecond_backup_<timestamp>.ohbs` into the app's own
+- **Native:** writes `punctum_temporis_backup_<timestamp>.ohbs` into the app's own
   storage, then offers two choices: **Save to Device** (a folder you pick) or
   **Share** (the system share sheet, which can hand the file to any app, cloud
   or email you choose).

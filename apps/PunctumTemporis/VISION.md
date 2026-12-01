@@ -141,7 +141,4 @@ distilled to one second is exactly that: a punctum temporis. The phrase also
 nods to the *punctum* of photography — the small, piercing detail in an image
 that stays with you — which is what a one-second diary is built to catch.
 
-*(A factual note for maintainers: the internal Dart package is still named
-`one_second_a_day`, and some class names — `OneSecondApp`, storage paths under
-`OneSecondADay` — reflect that history. The product is **Punctum Temporis**; the
-package name is legacy, not a second identity.)*
+*(A factual note for maintainers: the internal Dart package is `punctum_temporis`, the main app widget is `PunctumTemporisApp`, and compiled montages write to `Movies/PunctumTemporis/compilations`. The full product name is **OpenHearth PunctumTemporis: Daily Video Journal**.)*

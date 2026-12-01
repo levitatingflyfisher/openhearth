@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/models/clip.dart';
+import 'package:punctum_temporis/models/clip.dart';
 
 void main() {
   group('AudioSegment', () {

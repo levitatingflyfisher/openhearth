@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/services/backup_service.dart';
+import 'package:punctum_temporis/services/backup_service.dart';
 
 void main() {
   group('BackupService.sanitizeRestoredMetadata (path-traversal guard)', () {

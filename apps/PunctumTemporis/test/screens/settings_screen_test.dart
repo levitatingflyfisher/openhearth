@@ -3,9 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openhearth_design/openhearth_design.dart'
     show OhPublisherLine, ohPublisherLine;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
-import 'package:one_second_a_day/services/storage_service.dart';
-import 'package:one_second_a_day/screens/settings_screen.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
+import 'package:punctum_temporis/services/storage_service.dart';
+import 'package:punctum_temporis/screens/settings_screen.dart';
 
 void main() {
   setUp(() {

@@ -12,7 +12,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:one_second_a_day/platform/ffmpeg_args.dart';
+import 'package:punctum_temporis/platform/ffmpeg_args.dart';
 
 void main() {
   group('escapeDrawtextText', () {

@@ -38,7 +38,7 @@ const _notUnderRestore =
 
 /// Every State class in lib/ that names the storage service.
 const _states = <String, _Ruling>{
-  'lib/main.dart _OneSecondAppState': _Listens(),
+  'lib/main.dart _PunctumTemporisAppState': _Listens(),
   'lib/screens/calendar_screen.dart _CalendarScreenState': _Listens(),
   'lib/screens/settings_screen.dart _SettingsScreenState': _Listens(),
   'lib/screens/day_view_screen.dart _DayViewScreenState': _Listens(),

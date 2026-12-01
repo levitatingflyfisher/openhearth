@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:openhearth_design/openhearth_design.dart'
     show OhColorRoles, OhColors;
 
-/// Design tokens for the One Second A Day app
+/// Design tokens for the PunctumTemporis Daily Video Journal app
 /// Supports Retro (CRT aesthetic), Modern (Material 3), and Hearth (OpenHearth warm) visual styles
 class AppTheme {
   /// Hearth's Lora and Nunito are openhearth_design's package fonts (0.7.1+);

@@ -1,4 +1,4 @@
-# Punctum Temporis
+# PunctumTemporis: Daily Video Journal
 
 Capture one second of video every day and compile them into montage films. Built
 with Flutter — **local-first, no accounts, no telemetry**. The private, offline,
@@ -17,8 +17,7 @@ document life one moment at a time. All data stays on your device — no account
 cloud, no tracking. It records a daily one-second clip, recognizes faces on device,
 and stitches date ranges into montage films with FFmpeg. MIT-licensed.
 
-*(The internal Dart package is still named `one_second_a_day` — legacy history.
-The product is Punctum Temporis.)*
+*(The internal Dart package is `punctum_temporis`; the full name is OpenHearth PunctumTemporis: Daily Video Journal.)*
 
 ## Features
 

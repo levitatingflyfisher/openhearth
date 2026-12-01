@@ -213,6 +213,7 @@ class _MediaPickerScreenState extends State<MediaPickerScreen> {
         final filtered = assets
             .where((a) =>
                 a.relativePath == null ||
+                !a.relativePath!.contains('PunctumTemporis') &&
                 !a.relativePath!.contains('OneSecondADay'))
             .toList();
         _targetDateAssets = filtered;
@@ -255,6 +256,7 @@ class _MediaPickerScreenState extends State<MediaPickerScreen> {
     final nearbyFiltered = nearbyRaw
         .where((a) =>
             (a.relativePath == null ||
+                !a.relativePath!.contains('PunctumTemporis') &&
                 !a.relativePath!.contains('OneSecondADay')) &&
             !_targetDateIds.contains(a.id))
         .toList();
@@ -301,6 +303,7 @@ class _MediaPickerScreenState extends State<MediaPickerScreen> {
     final filtered = assets
         .where((a) =>
             (a.relativePath == null ||
+                !a.relativePath!.contains('PunctumTemporis') &&
                 !a.relativePath!.contains('OneSecondADay')) &&
             !_targetDateIds.contains(a.id) &&
             !_nearbyAssetIds.contains(a.id))
@@ -343,6 +346,7 @@ class _MediaPickerScreenState extends State<MediaPickerScreen> {
     final filtered = assets
         .where((a) =>
             (a.relativePath == null ||
+                !a.relativePath!.contains('PunctumTemporis') &&
                 !a.relativePath!.contains('OneSecondADay')) &&
             !_targetDateIds.contains(a.id) &&
             !_nearbyAssetIds.contains(a.id))

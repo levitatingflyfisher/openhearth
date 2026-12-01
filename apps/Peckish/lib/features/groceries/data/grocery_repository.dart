@@ -21,11 +21,16 @@ import 'package:peckish/features/sync/data/sync_clock.dart';
 /// line, so two devices regenerating the same plan converge on the same rows
 /// instead of duplicating them.
 class GroceryRepository {
-  GroceryRepository(this._db, {String Function()? idGenerator})
-      : _newId = idGenerator ?? const Uuid().v4;
+  GroceryRepository(
+    this._db, {
+    String Function()? idGenerator,
+    GroceryAisle Function(String)? aisleClassifier,
+  })  : _newId = idGenerator ?? const Uuid().v4,
+        _classifyAisle = aisleClassifier ?? classifyAisle;
 
   final AppDatabase _db;
   final String Function() _newId;
+  final GroceryAisle Function(String) _classifyAisle;
 
   SyncClock get _clock => SyncClock.of(_db);
 
@@ -39,13 +44,69 @@ class GroceryRepository {
     await _db.into(_db.groceryItems).insert(GroceryItemsCompanion(
           id: Value(_newId()),
           name: Value(name),
-          aisle: Value(GroceryAisleDb.values[classifyAisle(name).index]),
+          aisle: Value(GroceryAisleDb.values[_classifyAisle(name).index]),
           checked: const Value(false),
           manual: const Value(true),
           createdAt: Value(DateTime.now()),
           hlc: Value(s.hlc),
           nodeId: Value(s.nodeId),
         ));
+  }
+
+  /// Adds selected ingredient [lines] (for example from the Recipe Card
+  /// Scanner) directly to the grocery list, classified by [_classifyAisle]
+  /// (wired to `PeckishFoodNet` in production). Marks items as manual so they
+  /// survive weekly-plan regenerations, skips duplicates already on the list,
+  /// and returns the inserted item ids so the caller can wire Undo.
+  Future<List<String>> addRecipeIngredients(
+    Iterable<String> lines, {
+    String? sourceRecipeId,
+  }) async {
+    final s = await _clock.stamp();
+    final inserted = <String>[];
+    await _db.transaction(() async {
+      final existing = await (_db.select(_db.groceryItems)
+            ..where((g) => g.isDeleted.equals(false)))
+          .get();
+      final seen = <String>{
+        for (final row in existing) _normalize(row.name),
+      };
+      for (final raw in lines) {
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty) continue;
+        final norm = _normalize(trimmed);
+        if (norm.isEmpty || !seen.add(norm)) continue;
+        final id = _newId();
+        await _db.into(_db.groceryItems).insert(GroceryItemsCompanion(
+              id: Value(id),
+              name: Value(trimmed),
+              aisle:
+                  Value(GroceryAisleDb.values[_classifyAisle(trimmed).index]),
+              checked: const Value(false),
+              manual: const Value(true),
+              sourceRecipeId: Value(sourceRecipeId),
+              createdAt: Value(DateTime.now()),
+              hlc: Value(s.hlc),
+              nodeId: Value(s.nodeId),
+            ));
+        inserted.add(id);
+      }
+    });
+    return inserted;
+  }
+
+  /// Tombstones a batch of grocery items by id (used by Undo after a batch
+  /// ingredient add).
+  Future<void> removeIds(Iterable<String> ids) async {
+    final list = ids.toList();
+    if (list.isEmpty) return;
+    final s = await _clock.stamp();
+    await (_db.update(_db.groceryItems)..where((g) => g.id.isIn(list)))
+        .write(GroceryItemsCompanion(
+      isDeleted: const Value(true),
+      hlc: Value(s.hlc),
+      nodeId: Value(s.nodeId),
+    ));
   }
 
   /// Re-insert a whole item verbatim (the backup-restore path): every field
@@ -198,8 +259,8 @@ class GroceryRepository {
               GroceryItemsCompanion(
                 id: Value(id),
                 name: Value(name),
-                aisle: Value(
-                    GroceryAisleDb.values[classifyAisle(display[norm]!).index]),
+                aisle: Value(GroceryAisleDb
+                    .values[_classifyAisle(display[norm]!).index]),
                 checked: const Value(false),
                 manual: const Value(false),
                 sourceRecipeId: Value(source[norm]),

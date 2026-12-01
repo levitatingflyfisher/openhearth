@@ -6,7 +6,7 @@
 //  * analysisOptionsOverrideRecorded — PT's analysis_options adds
 //    avoid_print on top of the stock template (deliberately tighter).
 import 'package:oh_fleet_conformance/oh_fleet_conformance.dart';
-import 'package:one_second_a_day/theme/app_theme.dart';
+import 'package:punctum_temporis/theme/app_theme.dart';
 
 void main() => runFleetConformance(FleetAppConfig(
       appId: 'punctumtemporis',
