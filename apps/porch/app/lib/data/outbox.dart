@@ -23,6 +23,8 @@ import 'package:sodium/sodium.dart' show Sodium;
 
 import '../domain/domain.dart'
     show
+        BulletinWriterId,
+        PresenceSlotId,
         b64,
         b64decode,
         deriveBulletinWriterId,
@@ -30,6 +32,7 @@ import '../domain/domain.dart'
         presenceMaxTtlSeconds;
 import 'porch_state.dart';
 import 'relay_api.dart';
+import 'state_store.dart';
 
 abstract final class Outbox {
   static int _counter = 0;
@@ -75,7 +78,7 @@ abstract final class Outbox {
           op: OutboxOp.bulletin,
           payload: {
             'channelId': deriveChannelId(sodium, gk),
-            'slotId': deriveBulletinWriterId(sodium, gk, writerSignPk),
+            'slotId': deriveBulletinWriterId(sodium, gk, writerSignPk).value,
             'blob': b64(blob),
             if (pinned) 'pinned': true,
             if (pinned) 'ttlSec': ttlSec,
@@ -121,30 +124,89 @@ abstract final class Outbox {
     return state.outbox.length;
   }
 
+  /// Snapshot due entries from [store], deliver them over [relay] without
+  /// holding any state transaction across network I/O, and apply delivery
+  /// outcomes by entry id in a fresh serialized [StateStore.updateIfPresent].
+  static Future<int> drainStore(
+    StateStore store,
+    RelayApi relay, {
+    required int now,
+  }) async {
+    final snapshot = await store.load();
+    if (snapshot == null) return 0;
+    final due = [
+      for (final e in snapshot.outbox)
+        if (e.notBefore <= now) e,
+    ];
+    if (due.isEmpty) return snapshot.outbox.length;
+
+    final removedIds = <String>{};
+    String? failedId;
+    for (final entry in due) {
+      try {
+        await _deliver(entry, relay, now);
+        removedIds.add(entry.id);
+      } on RelayUnreachable {
+        failedId = entry.id;
+        break; // offline: stop, keep order
+      } on RelayRateLimited {
+        failedId = entry.id;
+        break; // back off: stop, keep order
+      } on RelayServerError {
+        failedId = entry.id;
+        break; // relay trouble: stop, keep order
+      } on RelayError {
+        removedIds.add(entry.id); // permanent rejection: poison, drop
+      } on FormatException {
+        removedIds.add(entry.id); // unparseable payload: poison, drop
+      }
+    }
+
+    if (removedIds.isEmpty && failedId == null) {
+      return snapshot.outbox.length;
+    }
+    final remaining = await store.updateIfPresent((state) {
+      if (removedIds.isNotEmpty) {
+        state.outbox.removeWhere((e) => removedIds.contains(e.id));
+      }
+      if (failedId != null) {
+        for (final e in state.outbox) {
+          if (e.id == failedId) {
+            e.attempts++;
+            break;
+          }
+        }
+      }
+      return state.outbox.length;
+    });
+    return remaining ?? 0;
+  }
+
   /// Returns false when the entry was consciously NOT sent (stale).
   static Future<bool> _deliver(
       OutboxEntry entry, RelayApi relay, int now) async {
     final p = entry.payload;
     switch (entry.op) {
       case OutboxOp.presence:
-        // ttl is recomputed at DELIVERY time from the absolute expiry —
+        // ttl is recomputed at DELIVERY time from the absolute expiry:
         // an event that expired while queued must never be resurrected.
         final expiresAt = p['expiresAt'] as int;
         final ttlSec = expiresAt - now;
         if (ttlSec <= 0) return false;
         await relay.presencePost(
           channelId: p['channelId'] as String,
-          slotId: p['slotId'] as String,
+          slotId: PresenceSlotId(p['slotId'] as String),
           blob: b64decode(p['blob'] as String),
           ttlSec: ttlSec.clamp(1, presenceMaxTtlSeconds),
         );
       case OutboxOp.bulletin:
+        final writer = p['slotId'] as String?;
         await relay.bulletinPost(
           channelId: p['channelId'] as String,
           blob: b64decode(p['blob'] as String),
           pinned: p['pinned'] as bool? ?? false,
           ttlSec: p['ttlSec'] as int? ?? 0,
-          slotId: p['slotId'] as String?,
+          writerId: writer == null ? null : BulletinWriterId(writer),
         );
       case OutboxOp.mailbox:
         await relay.mailboxPost(

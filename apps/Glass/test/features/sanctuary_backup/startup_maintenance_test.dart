@@ -12,7 +12,6 @@ import 'package:go_router/go_router.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 const _validPhrase =
     'abandon abandon abandon abandon abandon abandon abandon abandon '
@@ -23,7 +22,7 @@ const _validPhrase =
 /// stack (HTTP client, geolocation, sky animation) into the test harness.
 Override _stubRouter() => appRouterProvider.overrideWith(
       (ref) => GoRouter(routes: [
-        GoRoute(path: '/', builder: (_, __) => const SizedBox()),
+        GoRoute(path: '/', builder: (_, _) => const SizedBox()),
       ]),
     );
 
@@ -35,14 +34,10 @@ void main() {
       'GlassApp boot runs startup maintenance — an empty vault gains a '
       'freshness snapshot when a key exists', (tester) async {
     final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     final vault = InMemoryVaultStore();
 
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
         _stubRouter(),
         appDatabaseProvider.overrideWithValue(db),
         sanctuaryAppDomainProvider.overrideWithValue('weatherglass'),
@@ -66,19 +61,19 @@ void main() {
     expect(entries, hasLength(1),
         reason: 'boot must vault a freshness snapshot when none exists');
     expect(entries.single.label, VaultLabel.freshness);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    await tester.runAsync(db.close);
   });
 
   testWidgets('GlassApp boot takes NO snapshot when no key exists (ghost)',
       (tester) async {
     final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     final vault = InMemoryVaultStore();
 
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
         _stubRouter(),
         appDatabaseProvider.overrideWithValue(db),
         sanctuaryAppDomainProvider.overrideWithValue('weatherglass'),
@@ -98,5 +93,9 @@ void main() {
 
     expect(await vault.list(), isEmpty,
         reason: 'a ghost-state boot must never mint key material or vault');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    await tester.runAsync(db.close);
   });
 }

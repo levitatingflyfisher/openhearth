@@ -63,6 +63,22 @@ class Profiles extends Table {
   /// own, not a [readerPrefsJson] field: the reader rewrites that blob
   /// while Latest is a tab away.
   IntColumn get latestSeenAtMs => integer().nullable()();
+
+  /// Per-profile learning language tag (moved from DeviceSettings in v38 so
+  /// household profiles stay isolated and travel in backups).
+  TextColumn get learningLanguage => text().nullable()();
+
+  /// Per-profile spoken audio clearness preference (moved from DeviceSettings
+  /// in v38).
+  TextColumn get listenClearness => text().nullable()();
+
+  /// Whether Read Aloud speaks inline citations for this profile.
+  BoolColumn get speakCitations =>
+      boolean().withDefault(const Constant(false))();
+
+  /// Whether this profile keeps frozen copies of linked pages.
+  BoolColumn get keepLinkedPages =>
+      boolean().withDefault(const Constant(false))();
 }
 
 class Works extends Table {
@@ -231,6 +247,16 @@ class Alignments extends Table {
   IntColumn get tStartMs => integer()();
   IntColumn get tEndMs => integer()();
   BlobColumn get wordTimings => blob().nullable()();
+
+  /// For spoken translation versions: the original work's segment index that
+  /// produced this spoken segment, persisted at synthesis time so follow-along
+  /// never has to re-simulate sentence splitting at read time.
+  IntColumn get sourceSegmentIdx => integer().nullable()();
+
+  /// For spoken translation versions: the original sentence index within
+  /// [sourceSegmentIdx], if applicable.
+  IntColumn get sourceSentenceIdx => integer().nullable()();
+
   @override
   Set<Column> get primaryKey => {workId, segmentIdx};
 }
@@ -242,6 +268,15 @@ class Positions extends Table {
   IntColumn get wordIdx => integer()();
   TextColumn get lastModality => text()();
   IntColumn get updatedAtMs => integer()();
+
+  /// Unified playback audio offset in milliseconds across both aligned
+  /// (transcribed / spoken) and unaligned works so eviction immunity,
+  /// make-ahead protection, and stats share one source of truth.
+  IntColumn get audioMs => integer().nullable()();
+
+  /// File index within a multi-file audiobook (0 for single-file works).
+  IntColumn get audioFileIdx => integer().withDefault(const Constant(0))();
+
   @override
   Set<Column> get primaryKey => {profileId, workId};
 }
@@ -661,6 +696,7 @@ class WordLedger extends Table {
     #id,
     onDelete: KeyAction.setNull,
   )();
+  IntColumn get segmentIdx => integer().nullable()();
   IntColumn get addedAtMs => integer()();
 
   @override
@@ -787,6 +823,69 @@ class JobsTable extends Table {
   /// never a stack trace. Null unless [state] is failed: any other save
   /// clears it, so a retried job can't show yesterday's failure.
   TextColumn get failureReason => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// First-class backed-up Knowledge Notebook captures (notes, 1-tap cards,
+/// and Steward questions), migrated out of DeviceSettings in v38.
+@DataClassName('KnowledgeCaptureRow')
+class KnowledgeCaptures extends Table {
+  TextColumn get id => text()();
+  IntColumn get profileId => integer().references(Profiles, #id)();
+  TextColumn get kind => text()();
+  TextColumn get textBody => text()();
+  TextColumn get highlight => text().nullable()();
+  TextColumn get question => text().nullable()();
+  IntColumn get workId => integer().nullable().references(
+    Works,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
+  TextColumn get workTitle => text()();
+  IntColumn get segmentIdx => integer().nullable()();
+  TextColumn get topic => text()();
+  TextColumn get cardItemId => text().nullable()();
+  IntColumn get createdAtMs => integer()();
+  BoolColumn get resolved => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// Per-profile, per-day, per-work listening aggregates, migrated out of
+/// DeviceSettings JSON blobs in v38 for O(1) upserts and full backup parity.
+@DataClassName('ListeningBucketRow')
+class ListeningBuckets extends Table {
+  IntColumn get profileId => integer().references(Profiles, #id)();
+  IntColumn get epochDay => integer()();
+  IntColumn get workId => integer()();
+  IntColumn get feedId => integer().nullable()();
+  TextColumn get feedTitle => text().withDefault(const Constant(''))();
+  IntColumn get listenedMs => integer()();
+  IntColumn get savedBySpeedMs => integer().withDefault(const Constant(0))();
+
+  @override
+  Set<Column> get primaryKey => {profileId, epochDay, workId};
+}
+
+/// Transactional soft-deleted transcript/translation snapshots, migrated out
+/// of loose external JSON files in v38 for restore isolation and web parity.
+@DataClassName('DeletedSnapshotRow')
+class DeletedSnapshots extends Table {
+  TextColumn get id => text()();
+  IntColumn get workId => integer().references(
+    Works,
+    #id,
+    onDelete: KeyAction.cascade,
+  )();
+  TextColumn get workTitle => text()();
+  TextColumn get kind => text()();
+  TextColumn get lang => text().nullable()();
+  IntColumn get deletedAtMs => integer()();
+  IntColumn get bytes => integer()();
+  TextColumn get rowsJson => text()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -992,16 +1091,76 @@ class StudyDao extends DatabaseAccessor<AppDatabase> with _$StudyDaoMixin {
     });
   }
 
-  /// Drops every picture no course's text names. Run with each write
-  /// that can stop naming one, so a picture taken off a card, or one
-  /// picked in the editor and never saved, does not stay unseen. A
-  /// picture's name is a plain file name, so it appears in a course's
-  /// JSON exactly as `"name"`.
-  Future<void> _letGoOfUnnamedImages() => customStatement('''
-        DELETE FROM card_images WHERE NOT EXISTS (
-          SELECT 1 FROM courses
-          WHERE instr(courses.raw, '"' || card_images.name || '"') > 0)
-      ''');
+  /// Drops every picture no course's parsed items name. Uses structured
+  /// course parsing instead of raw SQL substring scanning.
+  Future<void> _letGoOfUnnamedImages() async {
+    final allCourses = await select(courses).get();
+    final referenced = <String>{};
+    for (final c in allCourses) {
+      try {
+        final parsed = study.parseCourseString(c.raw);
+        for (final node in parsed.nodes) {
+          for (final item in node.items) {
+            if (item.image != null) referenced.add(item.image!);
+          }
+        }
+      } on FormatException {
+        // Keep images referenced in unparseable rows untouched via fallback.
+        final images = await select(cardImages).get();
+        for (final img in images) {
+          if (c.raw.contains(jsonEncode(img.name))) referenced.add(img.name);
+        }
+      }
+    }
+    if (referenced.isEmpty) {
+      await delete(cardImages).go();
+    } else {
+      await (delete(cardImages)..where((i) => i.name.isNotIn(referenced))).go();
+    }
+  }
+
+  /// Removes a single card and its review history when an item is deleted
+  /// from a course.
+  Future<void> deleteCardByItemId(int courseRowId, String itemId) =>
+      transaction(() async {
+        final row = await (select(cards)
+              ..where((c) =>
+                  c.courseId.equals(courseRowId) & c.itemId.equals(itemId)))
+            .getSingleOrNull();
+        if (row == null) return;
+        await (delete(revlog)..where((r) => r.cardId.equals(row.id))).go();
+        await (delete(cards)..where((c) => c.id.equals(row.id))).go();
+      });
+
+  /// Canonical chronological review history for one item in a course.
+  Future<List<study.RevlogEvent>> revlogEventsOf(
+    int courseRowId,
+    String itemId,
+  ) async {
+    final card = await (select(cards)
+          ..where((c) =>
+              c.courseId.equals(courseRowId) & c.itemId.equals(itemId)))
+        .getSingleOrNull();
+    if (card == null) return const [];
+    final rows = await (select(revlog)
+          ..where((r) => r.cardId.equals(card.id))
+          ..orderBy([
+            (r) => OrderingTerm.asc(r.tsMs),
+            (r) => OrderingTerm.asc(r.id),
+          ]))
+        .get();
+    final out = <study.RevlogEvent>[];
+    for (final r in rows) {
+      final grade = study.Grade.values.asNameMap()[r.grade];
+      if (grade != null) {
+        out.add(study.RevlogEvent(
+          grade: grade,
+          epochDay: r.tsMs ~/ Duration.millisecondsPerDay,
+        ));
+      }
+    }
+    return out;
+  }
 
   /// Keeps [bytes] as the picture [name]; a name already kept stays as
   /// it is (the name is the bytes' hash).
@@ -1306,13 +1465,43 @@ class JobsDao extends DatabaseAccessor<AppDatabase> with _$JobsDaoMixin {
         JobsTableCompanion(totalUnits: Value(totalUnits)),
       );
 
-  /// Every job that is not done — running (possibly orphaned by a kill),
-  /// cancelled, failed. These are the resume cards the UI shows on reopen.
+  /// Every job that is not done (excluding internal queue state rows).
   Future<List<JobRow>> unfinished() =>
       (select(jobsTable)
-            ..where((j) => j.state.equals(jobs.JobState.done.name).not())
+            ..where((j) =>
+                j.state.equals(jobs.JobState.done.name).not() &
+                j.kind.equals(queueStateKind).not())
             ..orderBy([(j) => OrderingTerm.asc(j.createdAtMs)]))
           .get();
+
+  static const String queueStateKind = 'queue_state';
+
+  /// Reads a persistent device queue state blob stored in [JobsTable].
+  Future<String?> readQueueState(String queueId) async {
+    final r = await (select(jobsTable)
+          ..where((j) => j.id.equals('queue:$queueId')))
+        .getSingleOrNull();
+    return r?.checkpoint;
+  }
+
+  /// Writes a persistent device queue state blob into [JobsTable] so backup
+  /// restore clears it atomically along with all device-local jobs.
+  Future<void> writeQueueState(String queueId, String value) =>
+      into(jobsTable).insertOnConflictUpdate(
+        JobsTableCompanion.insert(
+          id: 'queue:$queueId',
+          kind: queueStateKind,
+          state: jobs.JobState.running.name,
+          checkpoint: Value(value),
+          totalUnits: 0,
+          doneUnits: 0,
+          createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+
+  /// Deletes a persistent device queue state blob from [JobsTable].
+  Future<void> clearQueueState(String queueId) =>
+      (delete(jobsTable)..where((j) => j.id.equals('queue:$queueId'))).go();
 }
 
 class _DriftJobStore implements jobs.JobStore {
@@ -1363,7 +1552,7 @@ class DeviceSettingsDao extends DatabaseAccessor<AppDatabase>
       id == null ? clear(_lastProfile) : write(_lastProfile, '$id');
 }
 
-@DriftAccessor(tables: [WordLedger])
+@DriftAccessor(tables: [WordLedger, DailyReviewCards])
 class LedgerDao extends DatabaseAccessor<AppDatabase> with _$LedgerDaoMixin {
   LedgerDao(super.db);
 
@@ -1376,6 +1565,7 @@ class LedgerDao extends DatabaseAccessor<AppDatabase> with _$LedgerDaoMixin {
     required String word,
     String? lang,
     int? sourceWorkId,
+    int? segmentIdx,
     required int nowMs,
   }) => transaction(() async {
     final existing =
@@ -1383,20 +1573,33 @@ class LedgerDao extends DatabaseAccessor<AppDatabase> with _$LedgerDaoMixin {
               (w) => w.profileId.equals(profileId) & w.word.equals(word),
             ))
             .getSingleOrNull();
-    if (existing != null) return existing.id;
+    if (existing != null) {
+      if (existing.segmentIdx == null && segmentIdx != null) {
+        await (update(wordLedger)..where((w) => w.id.equals(existing.id)))
+            .write(WordLedgerCompanion(segmentIdx: Value(segmentIdx)));
+      }
+      return existing.id;
+    }
     return into(wordLedger).insert(
       WordLedgerCompanion.insert(
         profileId: profileId,
         word: word,
         lang: Value(lang),
         sourceWorkId: Value(sourceWorkId),
+        segmentIdx: Value(segmentIdx),
         addedAtMs: nowMs,
       ),
     );
   });
 
-  Future<void> remove(int id) =>
-      (delete(wordLedger)..where((w) => w.id.equals(id))).go();
+  /// Deletes the ledger word and cascades deletion to its daily review card
+  /// so orphaned review rows never accumulate.
+  Future<void> remove(int id) => transaction(() async {
+    await (delete(dailyReviewCards)
+          ..where((c) => c.sourceType.equals('ledger') & c.sourceId.equals(id)))
+        .go();
+    await (delete(wordLedger)..where((w) => w.id.equals(id))).go();
+  });
 
   /// One profile's ledger, newest first — the most recent catch on top.
   Future<List<WordLedgerRow>> wordsOf(int profileId) =>
@@ -1540,12 +1743,51 @@ class ProfilesDao extends DatabaseAccessor<AppDatabase>
       .insert(
           ReadingDaysCompanion.insert(profileId: profileId, epochDay: epochDay),
           mode: InsertMode.insertOrIgnore);
+
+  Future<String?> learningLanguage(int profileId) async =>
+      (await (select(profiles)..where((p) => p.id.equals(profileId)))
+              .getSingleOrNull())
+          ?.learningLanguage;
+
+  Future<void> setLearningLanguage(int profileId, String? lang) =>
+      (update(profiles)..where((p) => p.id.equals(profileId)))
+          .write(ProfilesCompanion(learningLanguage: Value(lang)));
+
+  Future<String?> listenClearness(int profileId) async =>
+      (await (select(profiles)..where((p) => p.id.equals(profileId)))
+              .getSingleOrNull())
+          ?.listenClearness;
+
+  Future<void> setListenClearness(int profileId, String? clearness) =>
+      (update(profiles)..where((p) => p.id.equals(profileId)))
+          .write(ProfilesCompanion(listenClearness: Value(clearness)));
+
+  Future<bool> speakCitations(int profileId) async =>
+      (await (select(profiles)..where((p) => p.id.equals(profileId)))
+              .getSingleOrNull())
+          ?.speakCitations ??
+      false;
+
+  Future<void> setSpeakCitations(int profileId, bool value) =>
+      (update(profiles)..where((p) => p.id.equals(profileId)))
+          .write(ProfilesCompanion(speakCitations: Value(value)));
+
+  Future<bool> keepLinkedPages(int profileId) async =>
+      (await (select(profiles)..where((p) => p.id.equals(profileId)))
+              .getSingleOrNull())
+          ?.keepLinkedPages ??
+      false;
+
+  Future<void> setKeepLinkedPages(int profileId, bool value) =>
+      (update(profiles)..where((p) => p.id.equals(profileId)))
+          .write(ProfilesCompanion(keepLinkedPages: Value(value)));
 }
 
 @DriftAccessor(
     tables: [Works, Segments, Layers, Alignments, Positions, Episodes,
-        PlayerPositions, Captures, QueueTable, TranslationSentences,
-        Audiobooks, AudiobookFiles, WorkNotes, SegmentLinks])
+        PlayerPositions, Captures, DailyReviewCards, QueueTable,
+        TranslationSentences, Audiobooks, AudiobookFiles, WorkNotes,
+        SegmentLinks, DeletedSnapshots])
 class SpineDao extends DatabaseAccessor<AppDatabase> with _$SpineDaoMixin {
   SpineDao(super.db);
 
@@ -1943,6 +2185,8 @@ class SpineDao extends DatabaseAccessor<AppDatabase> with _$SpineDaoMixin {
     required int segmentIdx,
     required int wordIdx,
     required String lastModality,
+    int? audioMs,
+    int? audioFileIdx,
     int? readAtMs,
   }) {
     final row = PositionsCompanion.insert(
@@ -1952,11 +2196,64 @@ class SpineDao extends DatabaseAccessor<AppDatabase> with _$SpineDaoMixin {
       wordIdx: wordIdx,
       lastModality: lastModality,
       updatedAtMs: readAtMs ?? DateTime.now().millisecondsSinceEpoch,
+      audioMs: audioMs != null ? Value(audioMs) : const Value.absent(),
+      audioFileIdx:
+          audioFileIdx != null ? Value(audioFileIdx) : const Value.absent(),
     );
     if (readAtMs == null) return into(positions).insertOnConflictUpdate(row);
     return into(positions).insert(row,
         onConflict: DoUpdate((_) => row,
             where: (old) => old.updatedAtMs.isSmallerOrEqualValue(readAtMs)));
+  }
+
+  /// Every work currently in progress across both aligned ([Positions]) and
+  /// unaligned ([PlayerPositions]) playback, used as the single source of
+  /// truth for audio eviction and make-ahead immunity.
+  Future<Set<int>> allInProgressWorkIds() async {
+    final ids = <int>{};
+    for (final p in await select(positions).get()) {
+      if ((p.audioMs ?? 0) > 0 || p.segmentIdx > 0 || p.wordIdx > 0) {
+        ids.add(p.workId);
+      }
+    }
+    for (final p in await select(playerPositions).get()) {
+      if (p.tMs > 0) ids.add(p.workId);
+    }
+    return ids;
+  }
+
+  /// Unified audio positions for [profileId] across both aligned ([Positions])
+  /// and unaligned ([PlayerPositions]) works.
+  Future<Map<int, ({int tMs, int fileIdx, int updatedAtMs})>>
+      allAudioPositionsOf(int profileId) async {
+    final out = <int, ({int tMs, int fileIdx, int updatedAtMs})>{};
+    final raw = await (select(playerPositions)
+          ..where((p) => p.profileId.equals(profileId)))
+        .get();
+    for (final p in raw) {
+      out[p.workId] = (
+        tMs: p.tMs,
+        fileIdx: p.fileIdx,
+        updatedAtMs: p.updatedAtMs,
+      );
+    }
+    final unified = await (select(positions)
+          ..where((p) => p.profileId.equals(profileId)))
+        .get();
+    for (final p in unified) {
+      final ms = p.audioMs;
+      if (ms != null) {
+        final prev = out[p.workId];
+        if (prev == null || p.updatedAtMs >= prev.updatedAtMs) {
+          out[p.workId] = (
+            tMs: ms,
+            fileIdx: p.audioFileIdx,
+            updatedAtMs: p.updatedAtMs,
+          );
+        }
+      }
+    }
+    return out;
   }
 
   Future<Position?> position({required int profileId, required int workId}) =>
@@ -2038,6 +2335,32 @@ class SpineDao extends DatabaseAccessor<AppDatabase> with _$SpineDaoMixin {
           segmentIdx: r.segmentIdx,
           tStartMs: r.tStartMs,
           tEndMs: r.tEndMs,
+        ),
+    ]),
+  );
+
+  /// Inserts alignments for a spoken translation version, recording exact
+  /// source segment/sentence coordinates so follow-along needs no read-time
+  /// re-simulation.
+  Future<void> insertVersionAlignments(
+    int workId,
+    List<({
+      int segmentIdx,
+      int tStartMs,
+      int tEndMs,
+      int sourceSegmentIdx,
+      int? sourceSentenceIdx,
+    })> rows,
+  ) => batch(
+    (b) => b.insertAll(alignments, [
+      for (final r in rows)
+        AlignmentsCompanion.insert(
+          workId: workId,
+          segmentIdx: r.segmentIdx,
+          tStartMs: r.tStartMs,
+          tEndMs: r.tEndMs,
+          sourceSegmentIdx: Value(r.sourceSegmentIdx),
+          sourceSentenceIdx: Value(r.sourceSentenceIdx),
         ),
     ]),
   );
@@ -2127,6 +2450,13 @@ class SpineDao extends DatabaseAccessor<AppDatabase> with _$SpineDaoMixin {
         // violation instead of quietly taking the row with it.
         await (delete(queueTable)..where((q) => q.workId.isIn(c))).go();
         await (delete(playerPositions)..where((p) => p.workId.isIn(c))).go();
+        // Cascade capture review cards in a single set-based statement.
+        final placeholders = List.filled(c.length, '?').join(', ');
+        await customStatement(
+          "DELETE FROM daily_review_cards WHERE source_type = 'capture' "
+          'AND source_id IN (SELECT id FROM captures WHERE work_id IN ($placeholders))',
+          c,
+        );
         await (delete(captures)..where((x) => x.workId.isIn(c))).go();
         await (delete(workNotes)..where((n) => n.workId.isIn(c))).go();
         // Children before the parent audiobooks row — AudiobookFiles rows
@@ -3596,6 +3926,9 @@ class FeedsDao extends DatabaseAccessor<AppDatabase> with _$FeedsDaoMixin {
     await customStatement(
         "DELETE FROM device_settings WHERE key LIKE 'auto_download_after:%' "
         "OR key = 'make_ahead'");
+    await customStatement(
+        "DELETE FROM jobs WHERE kind = 'queue_state' "
+        "AND id IN ('queue:make_ahead', 'queue:make_ahead-unreadable')");
   }
 
   /// Every reader's opted-in shows: auto-download belongs to the device,
@@ -4172,21 +4505,50 @@ class FeedsDao extends DatabaseAccessor<AppDatabase> with _$FeedsDaoMixin {
     required int tMs,
     int fileIdx = 0,
     int? readAtMs,
-  }) {
+  }) => transaction(() async {
+    final ts = readAtMs ?? DateTime.now().millisecondsSinceEpoch;
     final row = PlayerPositionsCompanion.insert(
       profileId: profileId,
       workId: workId,
       tMs: tMs,
       fileIdx: Value(fileIdx),
-      updatedAtMs: readAtMs ?? DateTime.now().millisecondsSinceEpoch,
+      updatedAtMs: ts,
     );
     if (readAtMs == null) {
-      return into(playerPositions).insertOnConflictUpdate(row);
+      await into(playerPositions).insertOnConflictUpdate(row);
+    } else {
+      await into(playerPositions).insert(row,
+          onConflict: DoUpdate((_) => row,
+              where: (old) => old.updatedAtMs.isSmallerOrEqualValue(readAtMs)));
     }
-    return into(playerPositions).insert(row,
-        onConflict: DoUpdate((_) => row,
-            where: (old) => old.updatedAtMs.isSmallerOrEqualValue(readAtMs)));
-  }
+    // Keep unified Positions synchronized with audioMs/audioFileIdx.
+    final existingPos = await (select(db.positions)
+          ..where((p) => p.profileId.equals(profileId) & p.workId.equals(workId)))
+        .getSingleOrNull();
+    if (existingPos == null) {
+      await into(db.positions).insertOnConflictUpdate(
+        PositionsCompanion.insert(
+          profileId: profileId,
+          workId: workId,
+          segmentIdx: 0,
+          wordIdx: 0,
+          lastModality: 'listen',
+          updatedAtMs: ts,
+          audioMs: Value(tMs),
+          audioFileIdx: Value(fileIdx),
+        ),
+      );
+    } else if (readAtMs == null || existingPos.updatedAtMs <= readAtMs) {
+      await (update(db.positions)
+            ..where((p) =>
+                p.profileId.equals(profileId) & p.workId.equals(workId)))
+          .write(PositionsCompanion(
+        audioMs: Value(tMs),
+        audioFileIdx: Value(fileIdx),
+        updatedAtMs: Value(ts),
+      ));
+    }
+  });
 
   Future<PlayerPosition?> playerPosition({
     required int profileId,
@@ -4262,6 +4624,12 @@ typedef LifetimeBuilt = ({
     Revlog,
     WordLedger,
     ReadingDays,
+    KnowledgeCaptures,
+    ListeningBuckets,
+    DailyReviewCards,
+    SavedViews,
+    QueueTable,
+    Captures,
   ],
 )
 class HouseholdDao extends DatabaseAccessor<AppDatabase>
@@ -4324,6 +4692,24 @@ class HouseholdDao extends DatabaseAccessor<AppDatabase>
     await (delete(
       readingDays,
     )..where((r) => r.profileId.equals(profileId))).go();
+    await (delete(
+      knowledgeCaptures,
+    )..where((k) => k.profileId.equals(profileId))).go();
+    await (delete(
+      listeningBuckets,
+    )..where((b) => b.profileId.equals(profileId))).go();
+    await (delete(
+      dailyReviewCards,
+    )..where((d) => d.profileId.equals(profileId))).go();
+    await (delete(
+      savedViews,
+    )..where((s) => s.profileId.equals(profileId))).go();
+    await (delete(
+      queueTable,
+    )..where((q) => q.profileId.equals(profileId))).go();
+    await (delete(
+      captures,
+    )..where((c) => c.profileId.equals(profileId))).go();
     await (delete(profiles)..where((p) => p.id.equals(profileId))).go();
   });
 
@@ -4392,6 +4778,15 @@ class HouseholdDao extends DatabaseAccessor<AppDatabase>
     )..where((p) => p.profileId.equals(profileId))).get();
     for (final r in rawRows) {
       reached[r.workId] = r.tMs;
+    }
+    final unifiedRows = await (select(
+      positions,
+    )..where((p) => p.profileId.equals(profileId))).get();
+    for (final r in unifiedRows) {
+      final ms = r.audioMs;
+      if (ms != null && ms > (reached[r.workId] ?? 0)) {
+        reached[r.workId] = ms;
+      }
     }
     final aligned =
         await (select(positions).join([
@@ -4506,7 +4901,7 @@ class VersionsDao extends DatabaseAccessor<AppDatabase>
         WordLedger, HouseholdPin, Captures, DailyReviewCards, QueueTable,
         TranslationSentences, SavedViews, Audiobooks, AudiobookFiles,
         ReadingDays, DeviceSettings, WorkNotes, CardImages, SegmentLinks,
-        Versions],
+        Versions, KnowledgeCaptures, ListeningBuckets, DeletedSnapshots],
     daos: [ProfilesDao, SpineDao, FeedsDao, StudyDao, JobsDao, LedgerDao,
         HouseholdDao, CapturesDao, DailyReviewDao, QueueDao, LibraryDao,
         AudiobooksDao, DeviceSettingsDao, VersionsDao])
@@ -4515,7 +4910,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 37;
+  int get schemaVersion => 38;
   // There is no v14: it was reserved for the reader-depth campaign, which
   // landed as v18 after three sibling campaigns merged ahead of it, so the
   // guard chain skips from 13 to 15. Version gaps are harmless — an
@@ -4529,6 +4924,194 @@ class AppDatabase extends _$AppDatabase {
   // every gap above.
 
   static const _isWeb = bool.fromEnvironment('dart.library.js_interop');
+
+  /// Idempotent `ALTER TABLE ADD COLUMN` for v38 hops so both real historical
+  /// SQLite files and seed-and-strip migration fixtures upgrade cleanly.
+  Future<void> _addColumnIfMissing<T extends Table, D>(
+    Migrator m,
+    TableInfo<T, D> table,
+    GeneratedColumn column,
+  ) async {
+    final cols = await customSelect(
+      'PRAGMA table_info(${table.actualTableName})',
+    ).get();
+    final existing = {for (final r in cols) r.read<String>('name')};
+    if (!existing.contains(column.name)) {
+      await m.addColumn(table, column);
+    }
+  }
+
+  /// Migrates legacy JSON blobs and per-reader settings out of
+  /// `device_settings` into first-class v38 Drift tables and profile columns.
+  Future<void> _migrateDeviceSettingsToV38() async {
+    final rows = await select(deviceSettings).get();
+    final existingProfileIds = {
+      for (final p in await select(profiles).get()) p.id,
+    };
+    final existingWorkIds = {
+      for (final w in await select(works).get()) w.id,
+    };
+    final keysToDelete = <String>[];
+    String? legacyLearningLang;
+    String? legacyClearness;
+    bool? legacySpeakCitations;
+    bool? legacyKeepLinked;
+
+    for (final r in rows) {
+      if (r.key.startsWith('knowledge_notebook_v1_')) {
+        final pid =
+            int.tryParse(r.key.substring('knowledge_notebook_v1_'.length));
+        if (pid != null && existingProfileIds.contains(pid)) {
+          try {
+            final decoded = jsonDecode(r.value);
+            if (decoded is List) {
+              for (final item in decoded) {
+                if (item is! Map) continue;
+                final id = item['id'];
+                final kind = item['kind'];
+                final textBody = item['text'];
+                final workTitle = item['workTitle'];
+                final topic = item['topic'];
+                final createdAtMs = item['createdAtMs'];
+                if (id is! String ||
+                    kind is! String ||
+                    textBody is! String ||
+                    workTitle is! String ||
+                    topic is! String ||
+                    createdAtMs is! int) {
+                  continue;
+                }
+                final rawWorkId = item['workId'] is int
+                    ? item['workId'] as int
+                    : null;
+                final safeWorkId =
+                    rawWorkId != null && existingWorkIds.contains(rawWorkId)
+                        ? rawWorkId
+                        : null;
+                await into(knowledgeCaptures).insert(
+                  KnowledgeCapturesCompanion.insert(
+                    id: id,
+                    profileId: pid,
+                    kind: kind,
+                    textBody: textBody,
+                    highlight: Value(
+                      item['highlight'] is String
+                          ? item['highlight'] as String
+                          : null,
+                    ),
+                    question: Value(
+                      item['question'] is String
+                          ? item['question'] as String
+                          : null,
+                    ),
+                    workId: Value(safeWorkId),
+                    workTitle: workTitle,
+                    segmentIdx: Value(
+                      item['segmentIdx'] is int
+                          ? item['segmentIdx'] as int
+                          : null,
+                    ),
+                    topic: topic,
+                    cardItemId: Value(
+                      item['cardItemId'] is String
+                          ? item['cardItemId'] as String
+                          : null,
+                    ),
+                    createdAtMs: createdAtMs,
+                    resolved: Value(item['resolved'] == true),
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+              }
+            }
+          } catch (_) {}
+        }
+        keysToDelete.add(r.key);
+      } else if (r.key.startsWith('listening_stats_v1:')) {
+        final pid =
+            int.tryParse(r.key.substring('listening_stats_v1:'.length));
+        if (pid != null && existingProfileIds.contains(pid)) {
+          try {
+            final decoded = jsonDecode(r.value);
+            if (decoded is List) {
+              for (final item in decoded) {
+                if (item is! Map) continue;
+                final day = item['day'];
+                final workId = item['workId'];
+                final listened = item['listenedMs'];
+                if (day is! num || workId is! num || listened is! num) continue;
+                final feedId = item['feedId'];
+                final saved = item['savedBySpeedMs'];
+                await into(listeningBuckets).insert(
+                  ListeningBucketsCompanion.insert(
+                    profileId: pid,
+                    epochDay: day.toInt(),
+                    workId: workId.toInt(),
+                    feedId: Value(feedId is num ? feedId.toInt() : null),
+                    feedTitle: Value(
+                      item['feedTitle'] is String
+                          ? item['feedTitle'] as String
+                          : '',
+                    ),
+                    listenedMs: listened.toInt().clamp(0, 1 << 50),
+                    savedBySpeedMs: Value(
+                      saved is num ? saved.toInt().clamp(0, 1 << 50) : 0,
+                    ),
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+              }
+            }
+          } catch (_) {}
+        }
+        keysToDelete.add(r.key);
+      } else if (r.key == 'learning_language') {
+        legacyLearningLang = r.value;
+        keysToDelete.add(r.key);
+      } else if (r.key == 'listen_clearness') {
+        legacyClearness = r.value;
+        keysToDelete.add(r.key);
+      } else if (r.key == 'speak_citations') {
+        legacySpeakCitations = r.value == 'true' || r.value == '1';
+        keysToDelete.add(r.key);
+      } else if (r.key == 'keep_linked_pages') {
+        legacyKeepLinked = r.value == 'true' || r.value == '1';
+        keysToDelete.add(r.key);
+      } else if (r.key == 'listen_line' ||
+          r.key == 'make_ahead' ||
+          r.key == 'share_pending') {
+        await jobsDao.writeQueueState(r.key, r.value);
+        keysToDelete.add(r.key);
+      }
+    }
+
+    if (legacyLearningLang != null ||
+        legacyClearness != null ||
+        legacySpeakCitations != null ||
+        legacyKeepLinked != null) {
+      await update(profiles).write(
+        ProfilesCompanion(
+          learningLanguage: legacyLearningLang != null
+              ? Value(legacyLearningLang)
+              : const Value.absent(),
+          listenClearness: legacyClearness != null
+              ? Value(legacyClearness)
+              : const Value.absent(),
+          speakCitations: legacySpeakCitations != null
+              ? Value(legacySpeakCitations)
+              : const Value.absent(),
+          keepLinkedPages: legacyKeepLinked != null
+              ? Value(legacyKeepLinked)
+              : const Value.absent(),
+        ),
+      );
+    }
+
+    if (keysToDelete.isNotEmpty) {
+      await (delete(deviceSettings)..where((d) => d.key.isIn(keysToDelete)))
+          .go();
+    }
+  }
 
   /// Twin (feed, guid) rows keep the oldest. A twin nobody kept goes the
   /// way an unfollowed feed's ephemera go; a kept one stays in the library
@@ -4565,6 +5148,11 @@ class AppDatabase extends _$AppDatabase {
           await installIndexes(this);
         },
         onUpgrade: (m, from, to) async {
+          if (from < 38) {
+            await m.createTable(knowledgeCaptures);
+            await m.createTable(listeningBuckets);
+            await m.createTable(deletedSnapshots);
+          }
           if (from < 37) {
             // v37, one episode in every language: made first, like v36's
             // links, because every work removal (v26's fold among the hops
@@ -4996,6 +5584,61 @@ class AppDatabase extends _$AppDatabase {
                 DELETE FROM episodes
                 WHERE work_id IN (SELECT work_id FROM versions)
               ''');
+            });
+          }
+          if (from < 38) {
+            await transaction(() async {
+              await _addColumnIfMissing(m, profiles, profiles.learningLanguage);
+              await _addColumnIfMissing(m, profiles, profiles.listenClearness);
+              await _addColumnIfMissing(m, profiles, profiles.speakCitations);
+              await _addColumnIfMissing(m, profiles, profiles.keepLinkedPages);
+              await _addColumnIfMissing(
+                m,
+                alignments,
+                alignments.sourceSegmentIdx,
+              );
+              await _addColumnIfMissing(
+                m,
+                alignments,
+                alignments.sourceSentenceIdx,
+              );
+              await _addColumnIfMissing(m, positions, positions.audioMs);
+              await _addColumnIfMissing(m, positions, positions.audioFileIdx);
+              if (from >= 5) {
+                await _addColumnIfMissing(
+                  m,
+                  wordLedger,
+                  wordLedger.segmentIdx,
+                );
+              }
+              // Backfill unified Positions audioMs/audioFileIdx from PlayerPositions.
+              await customStatement('''
+                INSERT OR IGNORE INTO positions
+                  (profile_id, work_id, segment_idx, word_idx, last_modality,
+                   updated_at_ms, audio_ms, audio_file_idx)
+                SELECT profile_id, work_id, 0, 0, 'listen',
+                       updated_at_ms, t_ms, file_idx
+                FROM player_positions
+              ''');
+              await customStatement('''
+                UPDATE positions
+                SET audio_ms = (
+                      SELECT pp.t_ms FROM player_positions pp
+                      WHERE pp.profile_id = positions.profile_id
+                        AND pp.work_id = positions.work_id),
+                    audio_file_idx = COALESCE((
+                      SELECT pp.file_idx FROM player_positions pp
+                      WHERE pp.profile_id = positions.profile_id
+                        AND pp.work_id = positions.work_id), 0)
+                WHERE audio_ms IS NULL
+                  AND EXISTS (
+                    SELECT 1 FROM player_positions pp
+                    WHERE pp.profile_id = positions.profile_id
+                      AND pp.work_id = positions.work_id)
+              ''');
+              // Migrate Knowledge Notebook captures, listening buckets, and
+              // per-reader prefs out of device_settings into real tables.
+              await _migrateDeviceSettingsToV38();
             });
           }
         },

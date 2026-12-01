@@ -50,9 +50,10 @@ class ExportService {
     final rows = <_RawRow>[];
 
     for (final f in feedings) {
+      final duration = f.computedDuration;
       final details = [
         f.type.name,
-        if (f.durationMinutes != null) '${f.durationMinutes}min',
+        if (duration != null) '${duration.inMinutes}min',
         if (f.amountMl != null) '${f.amountMl}ml',
         if (f.side != null) f.side!.name,
       ].join(' ').trim();
@@ -60,9 +61,10 @@ class ExportService {
     }
 
     for (final s in sleeps) {
+      final duration = s.computedDuration;
       final details = [
         s.type.name,
-        if (s.durationMinutes != null) '${s.durationMinutes}min',
+        if (duration != null) '${duration.inMinutes}min',
         if (s.location != null) s.location!.name,
       ].join(' ').trim();
       rows.add(_RawRow('sleep', s.startTime.toIso8601String(), details));

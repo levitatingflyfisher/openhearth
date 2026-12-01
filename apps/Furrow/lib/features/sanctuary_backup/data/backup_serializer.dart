@@ -1,20 +1,17 @@
-import 'package:clock/clock.dart';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
 import 'package:drift/drift.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
 import '../../../core/storage/app_database.dart' hide UserPrefs;
+import '../../habits/domain/habit_enums.dart';
 
 /// Serializes all Furrow user data to/from a JSON [Uint8List] for encrypted
 /// backup via `sanctuary_backup_ui`.
 ///
-/// Furrow has no pre-existing plaintext export to reuse (there is no
-/// export/backup/import code anywhere in `lib/` today) — this is a fresh JSON
-/// envelope, following Lullaby's shape (`{app, schemaVersion, exportedAt,
-/// tables}`, SANCTUARY-BRIEF §2.8, §4.W2). Works directly off the
-/// [AppDatabase] handle the caller passes in — the app's existing
-/// `appDatabaseProvider` singleton, never a second connection.
+/// Works directly off the [AppDatabase] handle the caller passes in (the app's
+/// existing `appDatabaseProvider` singleton, never a second connection).
 class FurrowBackupSerializer
     implements BackupSerializer, PreviewableBackupSerializer {
   final AppDatabase _db;
@@ -22,20 +19,22 @@ class FurrowBackupSerializer
   const FurrowBackupSerializer(this._db);
 
   static const _appId = 'furrow';
+  static const _legacyWaitingKey = 'franklin_waiting';
+  static const _legacyFocusPrefix = 'focus_virtue_';
 
   /// Reads every user-data table and returns the JSON payload as bytes.
   ///
-  /// The shape is Furrow's SHIPPED one (`app`/`schemaVersion`/`exportedAt`/
-  /// top-level `tables`) with one ADDITIVE key the v2 retention spec needs
-  /// (`createdAt`, same instant as `exportedAt`). `schemaVersion` is the
-  /// database's: since schema v2 (soft-deleted habits carry `deletedAt`) an
-  /// older Furrow refuses these backups as newer rather than restoring
-  /// removed habits as live. Older backups still restore here.
+  /// The shape keeps Furrow's envelope keys (`app`, `schemaVersion`,
+  /// `exportedAt`, `createdAt`, top-level `tables`). `schemaVersion` matches
+  /// the database's current version so older builds refuse newer schemas while
+  /// this build still restores legacy v1 and v2 backups.
   @override
   Future<Uint8List> dumpAll() async {
     final allHabits = await _db.select(_db.habits).get();
-    final allMarks = await _db.select(_db.habitMarks).get();
+    final allDailyMarks = await _db.select(_db.dailyMarks).get();
+    final allDurationSessions = await _db.select(_db.durationSessions).get();
     final allBadges = await _db.select(_db.habitBadges).get();
+    final allFocusOverrides = await _db.select(_db.virtueFocusOverrides).get();
     final allPrefs = await _db.select(_db.userPrefs).get();
 
     final stamp = clock.now().toUtc().toIso8601String();
@@ -46,8 +45,11 @@ class FurrowBackupSerializer
       'createdAt': stamp,
       'tables': {
         'habits': allHabits.map((r) => r.toJson()).toList(),
-        'habitMarks': allMarks.map((r) => r.toJson()).toList(),
+        'dailyMarks': allDailyMarks.map((r) => r.toJson()).toList(),
+        'durationSessions': allDurationSessions.map((r) => r.toJson()).toList(),
         'habitBadges': allBadges.map((r) => r.toJson()).toList(),
+        'virtueFocusOverrides':
+            allFocusOverrides.map((r) => r.toJson()).toList(),
         'userPrefs': allPrefs.map((r) => r.toJson()).toList(),
       },
     };
@@ -55,17 +57,16 @@ class FurrowBackupSerializer
     return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
   }
 
-  /// The dry-run parse behind preview-before-restore and export
-  /// verify-by-read-back: validates exactly like [restoreAll] (wrong app,
-  /// future schema, missing tables) and reports row counts — never writes.
+  /// Dry-run parse behind preview-before-restore and export verify-by-read-back:
+  /// validates identically to [restoreAll] (wrong app, future schema, missing
+  /// tables) and reports row counts without writing.
   @override
   Future<BackupManifest> describeBackup(Uint8List plaintext) async {
     _requireTables(_unwrap(plaintext).payload);
     return BackupEnvelope.describe(plaintext);
   }
 
-  /// The tables gate [restoreAll] applies — shared (the Sundial/Lullaby
-  /// pattern) so describe and restore can never drift apart.
+  /// Shared tables gate used by both [describeBackup] and [restoreAll].
   static Map<String, dynamic> _requireTables(Map<String, Object?> payload) {
     final tables = payload['tables'];
     if (tables is! Map<String, dynamic>) {
@@ -74,12 +75,6 @@ class FurrowBackupSerializer
     return tables;
   }
 
-  /// Envelope validation via the shared fleet helper. Furrow has always
-  /// written the `app` key, so it stays required (the default) — a missing
-  /// or wrong `app`, a missing `schemaVersion`, or a future schema all
-  /// reject exactly as the hand-rolled v1 checks did. Legacy blobs without
-  /// `createdAt`/`payload` unwrap fine (stamp falls back to `exportedAt`,
-  /// payload to the whole envelope map).
   UnwrappedBackup _unwrap(Uint8List data) => BackupEnvelope.unwrap(
         data,
         expectedAppId: _appId,
@@ -87,114 +82,207 @@ class FurrowBackupSerializer
       );
 
   /// Restores all user data from a JSON [Uint8List] previously created by
-  /// [dumpAll].
+  /// [dumpAll], including legacy v1 and v2 backups.
   ///
-  /// **Destructive** — existing Habits/HabitMarks/UserPrefs are wiped before
-  /// inserting; HabitBadges (a fixed, code-defined catalog — see below) is
-  /// never wiped, only its earned status is reset and re-applied. Runs in a
-  /// single transaction: a bad row anywhere aborts the whole restore, leaving
-  /// the prior state untouched (SANCTUARY-BRIEF §2.5).
-  ///
-  /// Throws [FormatException] for a payload from a different app or missing
-  /// envelope fields. Throws [BackupSchemaException] when the payload's
-  /// schema version is newer than this app understands.
+  /// Runs in a single transaction: a bad row or FK failure aborts the whole
+  /// restore, leaving the prior state untouched.
   @override
   Future<void> restoreAll(Uint8List data) async {
-    // Defense in depth behind the AEAD context (SANCTUARY-BRIEF §2.8): a
-    // decrypted blob from a different app, or a hand-edited/corrupt file, is
-    // still rejected here — via the same shared gate describeBackup uses.
     final tables = _requireTables(_unwrap(data).payload);
 
     await _db.transaction(() async {
-      // Clear the (nullable, always-null in the shipped v1 catalog)
-      // HabitBadges.habitId FK before wiping Habits, so a future per-habit
-      // award type can never turn this into an FK violation (gotcha 3 in
-      // scout-Furrow.md).
-      await _db
-          .update(_db.habitBadges)
-          .write(const HabitBadgesCompanion(habitId: Value(null)));
-
-      // Wipe in reverse FK order: HabitMarks (child) before Habits (parent).
-      await _db.delete(_db.habitMarks).go();
+      // Wipe in reverse FK order. Deleting Habits triggers ON DELETE CASCADE
+      // on marks/sessions and ON DELETE SET NULL on HabitBadges.habitId.
+      await _db.delete(_db.dailyMarks).go();
+      await _db.delete(_db.durationSessions).go();
+      await _db.delete(_db.virtueFocusOverrides).go();
       await _db.delete(_db.habits).go();
       await _db.delete(_db.userPrefs).go();
 
-      // Insert in FK order: Habits first, then HabitMarks.
-      final habitsRows = [
-        for (final row in _jsonList(tables, 'habits'))
-          HabitsCompanion.insert(
-            id: row['id'] as String,
-            name: row['name'] as String,
-            cadence: row['cadence'] as String,
-            scheduleType: Value(row['scheduleType'] as String? ?? 'daily'),
-            targetValue: Value(row['targetValue'] as int? ?? 1),
-            unit: Value(row['unit'] as String?),
-            weekdayMask: Value(row['weekdayMask'] as int? ?? 127),
-            weeklyTarget: Value(row['weeklyTarget'] as int?),
-            icon: Value(row['icon'] as String?),
-            colorValue: Value(row['colorValue'] as int? ?? 0xFFB07A2E),
-            virtueKey: Value(row['virtueKey'] as String?),
-            archived: Value(row['archived'] as bool? ?? false),
-            // v2 soft delete; a v1 backup has no key, so every habit
-            // in it restores live.
-            deletedAt: Value(row['deletedAt'] as int?),
-            sortOrder: Value(row['sortOrder'] as int? ?? 0),
+      // Lift legacy v1/v2 domain keys out of UserPrefs into their v3 homes.
+      final legacyWaiting = <String>{};
+      final legacyFocusOverrides = <String, String>{};
+      final prefsRows = <UserPrefsCompanion>[];
+      for (final row in _jsonList(tables, 'userPrefs')) {
+        final key = row['key'] as String;
+        final value = row['value'] as String;
+        if (key == _legacyWaitingKey) {
+          for (final k in value.split(',')) {
+            if (k.isNotEmpty) legacyWaiting.add(k);
+          }
+          continue;
+        }
+        if (key.startsWith(_legacyFocusPrefix) &&
+            key.length > _legacyFocusPrefix.length) {
+          legacyFocusOverrides[key.substring(_legacyFocusPrefix.length)] =
+              value;
+          continue;
+        }
+        prefsRows.add(UserPrefsCompanion.insert(key: key, value: value));
+      }
+
+      // Habits (v3 lifecycleState, or legacy archived + franklin_waiting).
+      final cadenceByHabitId = <String, String>{};
+      final habitsRows = <HabitsCompanion>[];
+      for (final row in _jsonList(tables, 'habits')) {
+        final id = row['id'] as String;
+        final cadence = row['cadence'] as String;
+        cadenceByHabitId[id] = cadence;
+        final virtueKey = row['virtueKey'] as String?;
+        final rawLifecycle = row['lifecycleState'] as String?;
+        final String lifecycle;
+        if (rawLifecycle != null) {
+          lifecycle = HabitLifecycleState.fromName(rawLifecycle).name;
+        } else {
+          final archived = row['archived'] as bool? ?? false;
+          if (!archived) {
+            lifecycle = HabitLifecycleState.active.name;
+          } else if (virtueKey != null && legacyWaiting.contains(virtueKey)) {
+            lifecycle = HabitLifecycleState.waiting.name;
+          } else {
+            lifecycle = HabitLifecycleState.resting.name;
+          }
+        }
+        habitsRows.add(HabitsCompanion.insert(
+          id: id,
+          name: row['name'] as String,
+          cadence: cadence,
+          scheduleType: Value(row['scheduleType'] as String? ?? 'daily'),
+          targetValue: Value(row['targetValue'] as int? ?? 1),
+          unit: Value(row['unit'] as String?),
+          weekdayMask: Value(row['weekdayMask'] as int? ?? 127),
+          weeklyTarget: Value(row['weeklyTarget'] as int?),
+          icon: Value(row['icon'] as String?),
+          colorValue: Value(row['colorValue'] as int? ?? 0xFFB07A2E),
+          virtueKey: Value(virtueKey),
+          lifecycleState: Value(lifecycle),
+          deletedAt: Value(row['deletedAt'] as int?),
+          sortOrder: Value(row['sortOrder'] as int? ?? 0),
+          createdAt: row['createdAt'] as int,
+          updatedAt: row['updatedAt'] as int,
+        ));
+      }
+
+      // v3 dailyMarks and durationSessions.
+      final dailyMarkRows = <DailyMarksCompanion>[
+        for (final row in _jsonList(tables, 'dailyMarks'))
+          DailyMarksCompanion.insert(
+            habitId: row['habitId'] as String,
+            dateDay: row['dateDay'] as String,
+            value: Value(row['value'] as int? ?? 0),
             createdAt: row['createdAt'] as int,
             updatedAt: row['updatedAt'] as int,
           ),
       ];
 
-      final marksRows = [
-        for (final row in _jsonList(tables, 'habitMarks'))
-          HabitMarksCompanion.insert(
+      final durationSessionRows = <DurationSessionsCompanion>[
+        for (final row in _jsonList(tables, 'durationSessions'))
+          DurationSessionsCompanion.insert(
             id: row['id'] as String,
             habitId: row['habitId'] as String,
             dateDay: row['dateDay'] as String,
-            value: Value(row['value'] as int? ?? 0),
-            completed: Value(row['completed'] as bool? ?? false),
             startTime: Value(row['startTime'] as int?),
             endTime: Value(row['endTime'] as int?),
-            durationSecs: Value(row['durationSecs'] as int?),
+            durationSecs: row['durationSecs'] as int,
             notes: Value(row['notes'] as String?),
             createdAt: row['createdAt'] as int,
             updatedAt: row['updatedAt'] as int,
           ),
       ];
 
-      // HabitBadges is a fixed, code-defined catalog (`_seedAwards` in
-      // AppDatabase), not per-user data: never delete/reinsert it (a
-      // backup made on an older app version could have fewer rows than the
-      // running app's catalog, silently dropping a newer badge type). Reset
-      // every existing catalog row's earned status, then re-apply only what
-      // the backup recorded, matched by id; a backup row whose id no longer
-      // exists in the running catalog is ignored.
-      await _db
-          .update(_db.habitBadges)
-          .write(const HabitBadgesCompanion(earnedAt: Value(null)));
-
-      final earnedBadges = <(String, int)>[];
-      for (final row in _jsonList(tables, 'habitBadges')) {
-        final earnedAt = row['earnedAt'] as int?;
-        if (earnedAt == null) continue;
-        earnedBadges.add((row['id'] as String, earnedAt));
+      // Legacy v1/v2 habitMarks compatibility: split into DailyMarks and
+      // DurationSessions. Orphan habitIds are preserved here so SQLite's FK
+      // check fails closed and rolls back the transaction on corrupt backups.
+      final legacyDailyByKey = <(String, String), DailyMarksCompanion>{};
+      for (final row in _jsonList(tables, 'habitMarks')) {
+        final habitId = row['habitId'] as String;
+        final dateDay = row['dateDay'] as String;
+        final cadence = cadenceByHabitId[habitId];
+        final durationSecs = row['durationSecs'] as int?;
+        final isDuration =
+            cadence == Cadence.duration.name || durationSecs != null;
+        if (isDuration) {
+          durationSessionRows.add(DurationSessionsCompanion.insert(
+            id: row['id'] as String,
+            habitId: habitId,
+            dateDay: dateDay,
+            startTime: Value(row['startTime'] as int?),
+            endTime: Value(row['endTime'] as int?),
+            durationSecs: durationSecs ?? (row['value'] as int? ?? 0),
+            notes: Value(row['notes'] as String?),
+            createdAt: row['createdAt'] as int,
+            updatedAt: row['updatedAt'] as int,
+          ));
+        } else {
+          final rawValue = row['value'] as int? ?? 0;
+          final completed = row['completed'] as bool? ?? false;
+          final normalizedValue =
+              (cadence == Cadence.binary.name && completed && rawValue == 0)
+                  ? 1
+                  : rawValue;
+          legacyDailyByKey[(habitId, dateDay)] = DailyMarksCompanion.insert(
+            habitId: habitId,
+            dateDay: dateDay,
+            value: Value(normalizedValue),
+            createdAt: row['createdAt'] as int,
+            updatedAt: row['updatedAt'] as int,
+          );
+        }
       }
+      dailyMarkRows.addAll(legacyDailyByKey.values);
 
-      // UserPrefs: a simple key/value store, no FK (delete + reinsert).
-      final prefsRows = [
-        for (final row in _jsonList(tables, 'userPrefs'))
-          UserPrefsCompanion.insert(
-            key: row['key'] as String,
-            value: row['value'] as String,
+      // VirtueFocusOverrides (v3 table plus any lifted legacy keys).
+      final focusByWeek = <String, String>{...legacyFocusOverrides};
+      for (final row in _jsonList(tables, 'virtueFocusOverrides')) {
+        focusByWeek[row['weekMonday'] as String] = row['virtueKey'] as String;
+      }
+      final focusOverrideRows = [
+        for (final entry in focusByWeek.entries)
+          VirtueFocusOverridesCompanion.insert(
+            weekMonday: entry.key,
+            virtueKey: entry.value,
           ),
       ];
 
+      // HabitBadges is a fixed, code-defined catalog (`_seedAwards` in
+      // AppDatabase): never delete/reinsert it. Reset earned status and
+      // habitId, then re-apply earned entries matched by id.
+      await _db.update(_db.habitBadges).write(
+            const HabitBadgesCompanion(
+              earnedAt: Value(null),
+              habitId: Value(null),
+            ),
+          );
+
+      final earnedBadges = <(String, int, String?)>[];
+      for (final row in _jsonList(tables, 'habitBadges')) {
+        final earnedAt = row['earnedAt'] as int?;
+        if (earnedAt == null) continue;
+        earnedBadges.add((
+          row['id'] as String,
+          earnedAt,
+          row['habitId'] as String?,
+        ));
+      }
+
       await _db.batch((b) {
         if (habitsRows.isNotEmpty) b.insertAll(_db.habits, habitsRows);
-        if (marksRows.isNotEmpty) b.insertAll(_db.habitMarks, marksRows);
-        for (final (badgeId, earnedAt) in earnedBadges) {
+        if (dailyMarkRows.isNotEmpty) {
+          b.insertAll(_db.dailyMarks, dailyMarkRows);
+        }
+        if (durationSessionRows.isNotEmpty) {
+          b.insertAll(_db.durationSessions, durationSessionRows);
+        }
+        if (focusOverrideRows.isNotEmpty) {
+          b.insertAll(_db.virtueFocusOverrides, focusOverrideRows);
+        }
+        for (final (badgeId, earnedAt, habitId) in earnedBadges) {
           b.update(
             _db.habitBadges,
-            HabitBadgesCompanion(earnedAt: Value(earnedAt)),
+            HabitBadgesCompanion(
+              earnedAt: Value(earnedAt),
+              habitId: Value(habitId),
+            ),
             where: (t) => t.id.equals(badgeId),
           );
         }

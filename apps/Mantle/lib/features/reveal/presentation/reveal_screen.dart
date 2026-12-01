@@ -215,7 +215,7 @@ class _SpineTile extends StatelessWidget {
       child: Image.asset(
         assetPath,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => ImagePlaceholderTile(imageId: item.id),
+        errorBuilder: (_, _, _) => ImagePlaceholderTile(imageId: item.id),
       ),
     );
   }
@@ -271,7 +271,7 @@ class _ContestedList extends StatelessWidget {
                     ? Image.asset(
                         deckById[item.id]!.assetPath,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => ColoredBox(
+                        errorBuilder: (_, _, _) => ColoredBox(
                           color: theme.colorScheme.surfaceContainerHighest,
                         ),
                       )

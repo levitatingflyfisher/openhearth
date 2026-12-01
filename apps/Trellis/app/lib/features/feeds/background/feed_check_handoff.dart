@@ -21,10 +21,13 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
 
+import 'package:flutter/services.dart' show MethodChannel;
+
 import 'feed_check_settings.dart';
 
 const feedCheckAppPortName = 'trellis.feed-check.app';
 const feedCheckWorkerPortName = 'trellis.feed-check.worker';
+const feedCheckHostChannelName = 'com.openhearth.trellis/feed_check_host';
 
 /// The process-wide name table, behind a seam for tests.
 abstract class PortDirectory {
@@ -171,19 +174,19 @@ class FeedCheckHost {
   final Duration yieldTimeout;
 
   ReceivePort? _inbox;
+  MethodChannel? _hostChannel;
   Future<void> _queue = Future.value();
   final Map<String, StopSignal> _running = {};
 
-  /// Registers, then asks a worker already running to wind down. Completes
-  /// once it has, or after [yieldTimeout] if it doesn't answer. Call before
-  /// resuming jobs: a download the worker still holds must not get a
-  /// second owner.
+  /// Registers, attaches the single-engine Android MethodChannel bridge, then
+  /// asks any cold-started background worker to wind down before resuming jobs.
   Future<void> open() async {
     final inbox = ReceivePort();
     _inbox = inbox;
     inbox.listen(_onMessage);
     directory.remove(feedCheckAppPortName);
     directory.register(inbox.sendPort, feedCheckAppPortName);
+    _attachHostChannel();
     final worker = directory.lookup(feedCheckWorkerPortName);
     if (worker == null) return;
     if (await _ask(worker, ['ping'], pingTimeout) != true) {
@@ -194,7 +197,43 @@ class FeedCheckHost {
     await _ask(worker, ['yield'], yieldTimeout);
   }
 
+  void _attachHostChannel() {
+    try {
+      final ch = const MethodChannel(feedCheckHostChannelName);
+      _hostChannel = ch;
+      ch.setMethodCallHandler((call) async {
+        if (call.method == 'run') {
+          final taskName = call.arguments as String?;
+          final task = taskName == null ? null : FeedCheckTask.byName(taskName);
+          if (task == null) return true;
+          final runId = 'ch-${DateTime.now().microsecondsSinceEpoch}';
+          final stop = StopSignal();
+          _running[runId] = stop;
+          final run = _queue
+              .then((_) => stop.requested ? true : runTask(task, stop))
+              .then((ok) => ok, onError: (Object _) => false)
+              .whenComplete(() => _running.remove(runId));
+          _queue = run;
+          return run;
+        }
+        if (call.method == 'stop') {
+          for (final s in _running.values) {
+            s.request();
+          }
+          return null;
+        }
+        return null;
+      });
+    } catch (_) {
+      // Pure Dart / headless tests without Flutter binding.
+    }
+  }
+
   void close() {
+    try {
+      _hostChannel?.setMethodCallHandler(null);
+    } catch (_) {}
+    _hostChannel = null;
     final inbox = _inbox;
     if (inbox == null) return;
     if (directory.lookup(feedCheckAppPortName) == inbox.sendPort) {

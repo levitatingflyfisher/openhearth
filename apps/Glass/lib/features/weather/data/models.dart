@@ -1,8 +1,10 @@
 // lib/features/weather/data/models.dart
 import 'dart:math' as math;
 
-import 'package:glass/shared/extensions/datetime_ext.dart';
+import 'package:glass/features/weather/domain/wall_time.dart';
 import 'package:glass/features/weather/domain/weather_code.dart';
+
+export 'package:glass/features/weather/domain/wall_time.dart';
 
 /// A place from the geocoding search (also the shape we store as a saved
 /// location). Coordinates here are the *raw* geocoder result; they are rounded
@@ -50,7 +52,7 @@ class CurrentConditions {
     required this.precipMm,
   });
 
-  final DateTime time; // location-local wall clock
+  final WallDateTime time; // location-local civil wall clock
   final double temperatureC;
   final double apparentC;
   final int weatherCode;
@@ -70,7 +72,7 @@ class HourlyPoint {
     required this.precipProbability,
     required this.weatherCode,
   });
-  final DateTime time;
+  final WallDateTime time;
   final double temperatureC;
   final int precipProbability;
   final int weatherCode;
@@ -88,13 +90,13 @@ class DailyPoint {
     this.sunrise,
     this.sunset,
   });
-  final DateTime date;
+  final WallDate date;
   final int weatherCode;
   final double highC;
   final double lowC;
   final int precipProbabilityMax;
-  final DateTime? sunrise;
-  final DateTime? sunset;
+  final WallDateTime? sunrise;
+  final WallDateTime? sunset;
   WeatherCondition get condition => conditionFromWmo(weatherCode);
 }
 
@@ -134,13 +136,15 @@ class Forecast {
 
   /// Parse Open-Meteo's `/v1/forecast` response (parallel arrays). Times are
   /// the location's local wall clock (we requested `timezone=auto`), so they
-  /// are parsed naively and shown as-is — never timezone-shifted.
+  /// are parsed into zone-free [WallDateTime] / [WallDate] values and never
+  /// timezone-shifted.
   factory Forecast.fromJson(Map<String, dynamic> j) {
-    DateTime? parse(String? s) => (s == null) ? null : parseWallTime(s);
+    WallDateTime? parseOpt(String? s) =>
+        (s == null) ? null : WallDateTime.parse(s);
 
     final c = j['current'] as Map<String, dynamic>;
     final current = CurrentConditions(
-      time: parseWallTime(c['time'] as String),
+      time: WallDateTime.parse(c['time'] as String),
       temperatureC: (c['temperature_2m'] as num).toDouble(),
       apparentC: (c['apparent_temperature'] as num).toDouble(),
       weatherCode: (c['weather_code'] as num).toInt(),
@@ -165,7 +169,7 @@ class Forecast {
     final hourly = [
       for (var i = 0; i < hn; i++)
         HourlyPoint(
-          time: parseWallTime(ht[i]),
+          time: WallDateTime.parse(ht[i]),
           temperatureC: (htemp[i] as num).toDouble(),
           precipProbability: (hpp[i] as num?)?.toInt() ?? 0,
           weatherCode: (hcode[i] as num).toInt(),
@@ -188,13 +192,13 @@ class Forecast {
     final daily = [
       for (var i = 0; i < dn; i++)
         DailyPoint(
-          date: parseWallTime(dt[i]),
+          date: WallDate.parse(dt[i]),
           weatherCode: (dcode[i] as num).toInt(),
           highC: (dmax[i] as num).toDouble(),
           lowC: (dmin[i] as num).toDouble(),
           precipProbabilityMax: (dpp[i] as num?)?.toInt() ?? 0,
-          sunrise: parse(at(dsr, i)),
-          sunset: parse(at(dss, i)),
+          sunrise: parseOpt(at(dsr, i)),
+          sunset: parseOpt(at(dss, i)),
         ),
     ];
 

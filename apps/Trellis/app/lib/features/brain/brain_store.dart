@@ -11,7 +11,10 @@
 /// be the thing that takes a session down.
 library;
 
+import 'dart:convert';
+
 import 'package:brain_wiring/brain_wiring.dart';
+import 'package:domovoi/domovoi.dart' show StoveClient;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'dio_brain_http.dart';
@@ -25,31 +28,44 @@ abstract interface class BrainSecretStore {
 }
 
 /// Production custody: flutter_secure_storage (Keystore-backed on Android,
-/// WebCrypto-backed in the PWA).
+/// WebCrypto-backed in the PWA), namespaced under `oh_trellis_` so OpenHearth
+/// PWAs sharing one browser origin never collide on localStorage keys.
 class SecureBrainSecretStore implements BrainSecretStore {
-  SecureBrainSecretStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+  SecureBrainSecretStore({
+    FlutterSecureStorage? storage,
+    this.keyPrefix = 'oh_trellis_',
+  }) : _storage = storage ?? const FlutterSecureStorage();
 
   final FlutterSecureStorage _storage;
+  final String keyPrefix;
 
-  /// Reads are deadline-bound because an absent platform implementation
-  /// HANGS the channel rather than throwing (proven under flutter test:
-  /// the unmocked plugin's future never completes — a MissingPlugin
-  /// throw was the wrong assumption). The TimeoutException lands in
-  /// [BrainStore]'s degrade-to-no-brain catch, so a session load can
-  /// never wait on secure storage forever.
   static const Duration _readDeadline = Duration(seconds: 5);
 
+  String _scoped(String key) =>
+      key.startsWith(keyPrefix) ? key : '$keyPrefix$key';
+
   @override
-  Future<String?> read(String key) =>
-      _storage.read(key: key).timeout(_readDeadline);
+  Future<String?> read(String key) async {
+    final scoped = await _storage.read(key: _scoped(key)).timeout(_readDeadline);
+    if (scoped != null) return scoped;
+    // Read-only fallback for keys saved before namespace scoping landed.
+    if (keyPrefix.isNotEmpty && !key.startsWith(keyPrefix)) {
+      return _storage.read(key: key).timeout(_readDeadline);
+    }
+    return null;
+  }
 
   @override
   Future<void> write(String key, String value) =>
-      _storage.write(key: key, value: value);
+      _storage.write(key: _scoped(key), value: value);
 
   @override
-  Future<void> delete(String key) => _storage.delete(key: key);
+  Future<void> delete(String key) async {
+    await _storage.delete(key: _scoped(key));
+    if (keyPrefix.isNotEmpty && !key.startsWith(keyPrefix)) {
+      await _storage.delete(key: key);
+    }
+  }
 }
 
 /// Edges only, never the middle: enough for "yes, that's my key", useless
@@ -114,21 +130,49 @@ class BrainStore {
   /// Secret-store entry names. Public so tests can prove custody.
   static const String tierName = 'brain.tier';
   static const String anthropicKeyName = 'brain.anthropic_api_key';
+  static const String anthropicModelName = 'brain.anthropic_model';
+  static const String stoveHostName = 'brain.stove_host';
+  static const String stovePortName = 'brain.stove_port';
+  static const String stoveSecretName = 'brain.stove_secret';
 
   final BrainSecretStore _secrets;
   final AnthropicBrainFactory _anthropicFactory;
 
   static ({Brain brain, Provenance provenance}) _realAnthropic(
-      String apiKey) {
-    final brain =
-        AnthropicBrain(http: DioBrainHttpClient(), apiKey: apiKey);
+    String apiKey, {
+    String? model,
+  }) {
+    final brain = AnthropicBrain(
+      http: DioBrainHttpClient(),
+      apiKey: apiKey,
+      model: model ?? AnthropicBrain.defaultModel,
+    );
     return (brain: brain, provenance: brain.provenance);
   }
 
+  Future<String> anthropicModel() async {
+    final saved = (await _readSafe(anthropicModelName))?.trim();
+    return (saved != null && saved.isNotEmpty)
+        ? saved
+        : AnthropicBrain.defaultModel;
+  }
+
+  Future<void> saveAnthropicModel(String model) =>
+      _secrets.write(anthropicModelName, model.trim());
+
+  Future<void> saveStoveConfig({
+    required String host,
+    int port = 4663,
+    required String secret,
+  }) async {
+    await _secrets.write(stoveHostName, host.trim());
+    await _secrets.write(stovePortName, '$port');
+    await _secrets.write(stoveSecretName, secret.trim());
+  }
+
   /// Reads that must never take the app down: an unreadable secret store
-  /// (no plugin, locked keystore) is "nothing stored" — the Thinking
-  /// screen shows unconfigured and study carries on.
-  Future<String?> _readQuiet(String key) async {
+  /// (no plugin, locked keystore) is "nothing stored".
+  Future<String?> _readSafe(String key) async {
     try {
       return await _secrets.read(key);
     } catch (_) {
@@ -136,26 +180,23 @@ class BrainStore {
     }
   }
 
-  /// The persisted tier choice. Only [pinTier] — a settings tap — ever
-  /// changes it (brain_wiring's no-silent-fallback law).
+  /// The persisted tier choice. Only [pinTier] ever changes it.
   Future<TierSelection> selection() async {
-    final raw = await _readQuiet(tierName);
+    final raw = await _readSafe(tierName);
     final tier = raw == null ? null : BrainTier.values.asNameMap()[raw];
     if (tier == null) return const TierSelection.initial();
     return const TierSelection.initial().pin(tier);
   }
 
-  /// The user's hand pins a tier (including [BrainTier.none] — an explicit
-  /// "no brain" is a choice too).
+  /// The user's hand pins a tier (including [BrainTier.none]).
   Future<void> pinTier(BrainTier tier) => _secrets.write(tierName, tier.name);
 
   Future<bool> hasAnthropicKey() async =>
-      (await _readQuiet(anthropicKeyName)) != null;
+      (await _readSafe(anthropicKeyName)) != null;
 
-  /// The masked display form, or null when no key is stored. The raw key
-  /// never leaves this store except into the Brain being constructed.
+  /// The masked display form, or null when no key is stored.
   Future<String?> maskedAnthropicKey() async {
-    final key = await _readQuiet(anthropicKeyName);
+    final key = await _readSafe(anthropicKeyName);
     return key == null ? null : maskKey(key);
   }
 
@@ -164,32 +205,32 @@ class BrainStore {
 
   Future<void> deleteAnthropicKey() => _secrets.delete(anthropicKeyName);
 
-  /// Constructs the Brain for the pinned tier AT USE TIME — settings hold
-  /// no live Brain — or says calmly why there is none. Roadmap tiers
-  /// (stove, local) come back ready-but-honest: their Brain's first
-  /// completion explains itself with an AskException instead of hiding.
+  /// Constructs the Brain for the pinned tier AT USE TIME, or explains why
+  /// none is available.
   Future<BrainUse> brainForUse() async {
     final sel = await selection();
     if (!sel.brainEnabled) {
-      // No arrows here: U+2192 is outside the bundled fonts' cmaps (the
-      // fleet's C7 tofu trap, on record).
       return const BrainNotConfigured(
           'Study works fully without a brain. To distill courses and ask '
           'for critiques, choose one under Thinking, in the Courses tab.');
     }
     switch (sel.tier) {
       case BrainTier.none:
-        // Unreachable while brainEnabled excludes none; kept exhaustive.
         return const BrainNotConfigured(
             'Study works fully without a brain.');
       case BrainTier.byokAnthropic:
-        final key = await _readQuiet(anthropicKeyName);
+        final key = await _readSafe(anthropicKeyName);
         if (key == null || key.isEmpty) {
           return const BrainNotConfigured(
               'Your Anthropic brain needs its API key. Add it under '
               'Thinking, in the Courses tab.');
         }
-        final built = _anthropicFactory(key);
+        final customModel = (await _readSafe(anthropicModelName))?.trim();
+        final built = customModel != null &&
+                customModel.isNotEmpty &&
+                identical(_anthropicFactory, _realAnthropic)
+            ? _realAnthropic(key, model: customModel)
+            : _anthropicFactory(key);
         return BrainReady(
           brain: built.brain,
           provenance: built.provenance,
@@ -197,15 +238,37 @@ class BrainStore {
           egressHost: 'api.anthropic.com',
         );
       case BrainTier.byokOpenAiCompatible:
-        // The tier exists in the model; its endpoint UI is not built yet.
         return const BrainNotConfigured(
-            'An OpenAI-compatible endpoint is not wired in this build yet '
-            '— pick another brain under Thinking, in the Courses tab.');
+            'An OpenAI-compatible endpoint is not wired in this build yet. '
+            'Pick another brain under Thinking, in the Courses tab.');
       case BrainTier.stove:
+        final host = (await _readSafe(stoveHostName))?.trim();
+        final secret = await _readSafe(stoveSecretName);
+        if (host != null &&
+            host.isNotEmpty &&
+            secret != null &&
+            secret.isNotEmpty) {
+          final port = int.tryParse(await _readSafe(stovePortName) ?? '') ?? 4663;
+          return BrainReady(
+            brain: StoveClient(
+              host: host,
+              port: port,
+              secret: () async => utf8.encode(secret),
+            ),
+            provenance: const Provenance(
+              brainTier: BrainTier.stove,
+              modelId: 'domovoi-stove',
+            ),
+            requiresEgressConsent: false,
+          );
+        }
+        return BrainReady(
+          brain: UnavailableTierBrain(sel.tier),
+          provenance:
+              Provenance(brainTier: sel.tier, modelId: 'not-installed'),
+          requiresEgressConsent: false,
+        );
       case BrainTier.localStub:
-        // LAN / on-device: exempt from egress consent by definition
-        // (ADR-0003 law 6). The stand-in Brain answers every ask with a
-        // calm, displayable explanation of the roadmap.
         return BrainReady(
           brain: UnavailableTierBrain(sel.tier),
           provenance:

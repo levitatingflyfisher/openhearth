@@ -32,10 +32,10 @@ void main() {
   });
 
   String slotOf(TestDevice d, Uint8List gk) =>
-      deriveSlotId(world.sodium, gk, d.identity.sign.publicKey);
+      deriveSlotId(world.sodium, gk, d.identity.sign.publicKey).value;
 
   String writerOf(TestDevice d, Uint8List gk) =>
-      deriveBulletinWriterId(world.sodium, gk, d.identity.sign.publicKey);
+      deriveBulletinWriterId(world.sodium, gk, d.identity.sign.publicKey).value;
 
   test('each bulletin write names its writer, and two writers confirm '
       'a channel that has seen no presence', () async {

@@ -240,5 +240,63 @@ void main() {
       final result = await repo.computeResult(party.id) as ApprovalResult;
       expect(result.ballotCount, 2);
     });
+
+    test(
+        'attributed merge is deterministic by (revision, ballotId) regardless '
+        'of arrival order', () async {
+      final party = await repo.createParty(
+        title: 'Where do we live?',
+        options: options,
+        votingMethod: VotingMethod.approval,
+      );
+      final rev1 = Ballot.approval(
+        id: Ballot.attributedId(party.id, 'm-1'),
+        party: party,
+        approvedOptionIds: const ['a'],
+        memberId: 'm-1',
+        revision: 1,
+      );
+      final rev2 = Ballot.approval(
+        id: Ballot.attributedId(party.id, 'm-1'),
+        party: party,
+        approvedOptionIds: const ['b'],
+        memberId: 'm-1',
+        revision: 2,
+      );
+
+      // Deliver rev2 first, then stale rev1: rev2 must win.
+      await repo.submitBallot(party.id, rev2);
+      await repo.submitBallot(party.id, rev1);
+      var stored = await repo.getMemberBallot(party.id, 'm-1');
+      expect(stored, isNotNull);
+      expect(stored!.revision, 2);
+      expect(stored.approvals, {'b'});
+
+      // Equal-revision tie-break by ballotId is also order-independent.
+      final party2 = await repo.createParty(
+        title: 'Tie break?',
+        options: options,
+        votingMethod: VotingMethod.approval,
+      );
+      final idLow = Ballot.approval(
+        id: 'b-aaa',
+        party: party2,
+        approvedOptionIds: const ['a'],
+        memberId: 'm-1',
+        revision: 1,
+      );
+      final idHigh = Ballot.approval(
+        id: 'b-zzz',
+        party: party2,
+        approvedOptionIds: const ['c'],
+        memberId: 'm-1',
+        revision: 1,
+      );
+      await repo.submitBallot(party2.id, idHigh);
+      await repo.submitBallot(party2.id, idLow);
+      stored = await repo.getMemberBallot(party2.id, 'm-1');
+      expect(stored!.id, 'b-zzz');
+      expect(stored.approvals, {'c'});
+    });
   });
 }

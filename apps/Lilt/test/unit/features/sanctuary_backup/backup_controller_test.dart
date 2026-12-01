@@ -56,22 +56,20 @@ void main() {
 
   test('export → restore round-trips Lilt data through the controller',
       () async {
-    await db.into(db.nameEntries).insert(NameEntriesCompanion.insert(
-          id: 'eliot-m',
-          display: 'Eliot',
-          gender: 'm',
-          variants: '[]',
-        ));
-    await db.into(db.nameEntries).insert(NameEntriesCompanion.insert(
+    await db.into(db.customNames).insert(CustomNamesCompanion.insert(
           id: 'zephyr-m',
           display: 'Zephyr',
           gender: 'm',
           variants: '[]',
-          isCustom: const Value(true),
         ));
     await db.into(db.shortlistEntries).insert(ShortlistEntriesCompanion.insert(
           id: 'sh1',
           nameId: 'zephyr-m',
+          addedAt: now,
+        ));
+    await db.into(db.shortlistEntries).insert(ShortlistEntriesCompanion.insert(
+          id: 'sh2',
+          nameId: 'eliot-m',
           addedAt: now,
         ));
 
@@ -87,16 +85,9 @@ void main() {
         matches(RegExp(r'^lilt-backup-\d{4}-\d{2}-\d{2}\.ohbk$')));
     expect(result.bytes.sublist(0, 4), equals([0x4F, 0x48, 0x42, 0x4B]));
 
-    // Restore into a fresh DB (with the bundled catalog already seeded, as
-    // it would be on first launch) and a fresh (empty) keychain, by phrase.
+    // Restore into a completely empty fresh DB (no catalog rows in SQLite).
     final db2 = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db2.close);
-    await db2.into(db2.nameEntries).insert(NameEntriesCompanion.insert(
-          id: 'eliot-m',
-          display: 'Eliot',
-          gender: 'm',
-          variants: '[]',
-        ));
 
     var refreshed = false;
     final dst = makeContainer(
@@ -111,12 +102,11 @@ void main() {
     expect(outcome, RestoreOutcome.success);
     expect(refreshed, isTrue, reason: 'onAfterRestore must fire');
 
-    final names = await db2.select(db2.nameEntries).get();
-    expect(names.map((n) => n.id).toSet(), {'eliot-m', 'zephyr-m'});
+    final names = await db2.select(db2.customNames).get();
+    expect(names.map((n) => n.id).toSet(), {'zephyr-m'});
 
     final shortlist = await db2.select(db2.shortlistEntries).get();
-    expect(shortlist, hasLength(1));
-    expect(shortlist.single.nameId, equals('zephyr-m'));
+    expect(shortlist.map((s) => s.nameId).toSet(), {'zephyr-m', 'eliot-m'});
   });
 
   test('a non-OHBK blob restores as corruptFile', () async {

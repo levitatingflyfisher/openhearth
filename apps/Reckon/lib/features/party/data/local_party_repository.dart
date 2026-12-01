@@ -58,8 +58,8 @@ class LocalPartyRepository implements PartyRepository {
     return row == null ? null : partyFromRow(row);
   }
 
-  /// All locally-stored ballots for a party (validated). Used by the LAN host
-  /// to seed peers with votes already cast on this device.
+  /// All locally-stored ballots for a party (validated). Used to seed remote
+  /// relays and LAN hosts with votes already cast on this device.
   Future<List<Ballot>> getBallots(String partyId) async {
     final party = await getParty(partyId);
     if (party == null) return const [];
@@ -67,24 +67,69 @@ class LocalPartyRepository implements PartyRepository {
   }
 
   @override
+  Future<Ballot?> getMemberBallot(String partyId, String memberId) async {
+    final party = await getParty(partyId);
+    if (party == null) return null;
+    final rows = await (_db.select(_db.partyBallots)
+          ..where(
+              (t) => t.partyId.equals(partyId) & t.memberId.equals(memberId)))
+        .get();
+    Ballot? best;
+    for (final r in rows) {
+      final b = _ballotFromRow(r, party);
+      if (b == null) continue;
+      if (best == null || Ballot.supersedes(b, best)) {
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  @override
   Future<void> submitBallot(String partyId, Ballot ballot) async {
-    // Idempotent by ballot id so re-submits and sync-merges (see
-    // PartySyncService) can't create duplicates. Attributed (group)
-    // ballots additionally enforce ONE ballot per member, latest wins:
-    // every vote-screen visit mints a fresh ballot id, so without this a
-    // member could vote any number of times and every ballot would count —
-    // silently swinging a sealed considered decision. Anonymous
-    // (pass-the-phone) ballots keep accumulating: they carry no identity
-    // to dedupe on, and several voters legitimately share one device.
+    // Idempotent by ballot id so re-submits and sync-merges can't create
+    // duplicates. Attributed (group) ballots enforce ONE ballot per member
+    // using a deterministic (revision, ballotId) total order so merges
+    // converge identically regardless of map iteration or arrival order.
+    // Anonymous (pass-the-phone) ballots keep accumulating because several
+    // voters legitimately share one device.
     await _db.transaction(() async {
       final memberId = ballot.memberId;
       if (memberId != null) {
-        await (_db.delete(_db.partyBallots)
+        final existingRows = await (_db.select(_db.partyBallots)
               ..where((t) =>
-                  t.partyId.equals(partyId) &
-                  t.memberId.equals(memberId) &
-                  t.id.equals(ballot.id).not()))
-            .go();
+                  t.partyId.equals(partyId) & t.memberId.equals(memberId)))
+            .get();
+        if (existingRows.isNotEmpty) {
+          PartyBallotRow best = existingRows.first;
+          for (final row in existingRows.skip(1)) {
+            if (_rowSupersedes(row.revision, row.id, best.revision, best.id)) {
+              best = row;
+            }
+          }
+          if (!_rowSupersedes(
+              ballot.revision, ballot.id, best.revision, best.id)) {
+            return;
+          }
+          await (_db.delete(_db.partyBallots)
+                ..where((t) =>
+                    t.partyId.equals(partyId) & t.memberId.equals(memberId)))
+              .go();
+        }
+        await _db.into(_db.partyBallots).insert(
+              PartyBallotsCompanion.insert(
+                id: ballot.id,
+                partyId: partyId,
+                method: ballot.method.name,
+                approvals: ballot.approvals.toList(),
+                ranking: ballot.ranking,
+                submittedAt: DateTime.now(),
+                memberId: Value(ballot.memberId),
+                revision: Value(ballot.revision),
+              ),
+              mode: InsertMode.insertOrReplace,
+            );
+        return;
       }
       await _db.into(_db.partyBallots).insert(
             PartyBallotsCompanion.insert(
@@ -95,10 +140,21 @@ class LocalPartyRepository implements PartyRepository {
               ranking: ballot.ranking,
               submittedAt: DateTime.now(),
               memberId: Value(ballot.memberId),
+              revision: Value(ballot.revision),
             ),
             mode: InsertMode.insertOrIgnore,
           );
     });
+  }
+
+  static bool _rowSupersedes(
+    int candidateRev,
+    String candidateId,
+    int currentRev,
+    String currentId,
+  ) {
+    if (candidateRev != currentRev) return candidateRev > currentRev;
+    return candidateId.compareTo(currentId) > 0;
   }
 
   /// Insert a party that was created elsewhere and joined via a link, keeping
@@ -172,28 +228,36 @@ class LocalPartyRepository implements PartyRepository {
         .get();
     final ballots = <Ballot>[];
     for (final r in rows) {
-      try {
-        switch (party.votingMethod) {
-          case VotingMethod.approval:
-            ballots.add(Ballot.approval(
-              id: r.id,
-              party: party,
-              approvedOptionIds: r.approvals.cast<String>(),
-              memberId: r.memberId,
-            ));
-          case VotingMethod.ranked:
-            ballots.add(Ballot.ranked(
-              id: r.id,
-              party: party,
-              rankedOptionIds: r.ranking.cast<String>(),
-              memberId: r.memberId,
-            ));
-        }
-      } on ArgumentError {
-        // Stale ballot referencing an unknown option — ignore it.
-      }
+      final b = _ballotFromRow(r, party);
+      if (b != null) ballots.add(b);
     }
     return ballots;
+  }
+
+  Ballot? _ballotFromRow(PartyBallotRow r, Party party) {
+    try {
+      switch (party.votingMethod) {
+        case VotingMethod.approval:
+          return Ballot.approval(
+            id: r.id,
+            party: party,
+            approvedOptionIds: r.approvals.cast<String>(),
+            memberId: r.memberId,
+            revision: r.revision,
+          );
+        case VotingMethod.ranked:
+          return Ballot.ranked(
+            id: r.id,
+            party: party,
+            rankedOptionIds: r.ranking.cast<String>(),
+            memberId: r.memberId,
+            revision: r.revision,
+          );
+      }
+    } on ArgumentError {
+      // Stale ballot referencing an unknown option; ignore it.
+      return null;
+    }
   }
 
   static VotingMethod _methodFromName(String name) =>

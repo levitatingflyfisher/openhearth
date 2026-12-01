@@ -24,8 +24,12 @@ class PartyBallots extends Table {
 
   /// The voter's ghost account id for group (attributed) decisions; null for
   /// the original anonymous ballots. Attribution rides only inside encrypted
-  /// blobs on the wire — never in relay plaintext. Added at schema v5.
+  /// blobs on the wire, never in relay plaintext. Added at schema v5.
   TextColumn get memberId => text().nullable()();
+
+  /// Monotonic per-voter revision for deterministic order-independent merge
+  /// of attributed ballots. Added at schema v6.
+  IntColumn get revision => integer().withDefault(const Constant(0))();
 
   @override
   Set<Column> get primaryKey => {id};

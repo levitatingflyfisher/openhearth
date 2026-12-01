@@ -1,18 +1,16 @@
 import 'package:crdt/crdt.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:still_life/core/errors/failures.dart';
-import 'package:still_life/core/errors/result.dart';
-import 'package:still_life/services/export/import_service.dart';
+import 'package:still_life/services/database/database.dart';
 import 'package:still_life/services/sync/changeset.dart';
 import 'package:still_life/services/sync/crdt_manager.dart';
+import 'package:still_life/services/sync/database_snapshot_codec.dart';
 import 'package:still_life/services/sync/merge_engine.dart';
-import 'package:drift/drift.dart' show Value;
-import 'package:still_life/services/database/database.dart';
 
 import '../../../test_setup.dart';
 
-class _MockImportService extends Mock implements ImportService {}
+class _MockSnapshotCodec extends Mock implements DatabaseSnapshotCodec {}
 
 class _MockCrdtManager extends Mock implements CrdtManager {}
 
@@ -23,10 +21,10 @@ void main() {
     registerFallbackValue(Hlc.zero(''));
   });
 
-  late _MockImportService importService;
+  late _MockSnapshotCodec snapshotCodec;
 
   setUp(() {
-    importService = _MockImportService();
+    snapshotCodec = _MockSnapshotCodec();
   });
 
   SyncChangeset makeChangeset({
@@ -54,18 +52,22 @@ void main() {
   );
 
   group('MergeEngine.apply', () {
-    test('success: returns recordsApplied from ImportSummary', () async {
+    test('success: returns recordsApplied from SnapshotApplyResult', () async {
       when(
-        () => importService.importFromJson(any(), lww: any(named: 'lww')),
-      ).thenAnswer((_) async => const Success(ImportSummary(items: 3)));
+        () => snapshotCodec.applyLwwChangeset(
+          any(),
+          mediaBlobs: any(named: 'mediaBlobs'),
+        ),
+      ).thenAnswer(
+        (_) async => const SnapshotApplyResult(recordsApplied: 3, heldBack: 0),
+      );
 
-      // Use a manager that doesn't throw on mergeHlc
       final silentCrdt = _MockCrdtManager();
       when(
         () => silentCrdt.mergeHlc(any()),
       ).thenAnswer((_) async => Hlc.zero(''));
       final localEngine = MergeEngine(
-        importService: importService,
+        snapshotCodec: snapshotCodec,
         crdtManager: silentCrdt,
       );
 
@@ -75,30 +77,12 @@ void main() {
       expect(result.recordsApplied, 3);
     });
 
-    test('failure: returns error from ImportService', () async {
-      when(
-        () => importService.importFromJson(any(), lww: any(named: 'lww')),
-      ).thenAnswer((_) async => const Err(ImportFailure('bad json')));
-      final silentCrdt = _MockCrdtManager();
-      when(
-        () => silentCrdt.mergeHlc(any()),
-      ).thenAnswer((_) async => Hlc.zero(''));
-
-      final localEngine = MergeEngine(
-        importService: importService,
-        crdtManager: silentCrdt,
-      );
-
-      final result = await localEngine.apply(makeChangeset());
-
-      expect(result.isSuccess, isFalse);
-      expect(result.error, 'bad json');
-      expect(result.recordsApplied, 0);
-    });
-
     test('exception: wraps in MergeResult with error', () async {
       when(
-        () => importService.importFromJson(any(), lww: any(named: 'lww')),
+        () => snapshotCodec.applyLwwChangeset(
+          any(),
+          mediaBlobs: any(named: 'mediaBlobs'),
+        ),
       ).thenThrow(Exception('network timeout'));
       final silentCrdt = _MockCrdtManager();
       when(
@@ -106,7 +90,7 @@ void main() {
       ).thenAnswer((_) async => Hlc.zero(''));
 
       final localEngine = MergeEngine(
-        importService: importService,
+        snapshotCodec: snapshotCodec,
         crdtManager: silentCrdt,
       );
 
@@ -138,7 +122,10 @@ void main() {
       db = AppDatabase.memory();
       final crdt = _MockCrdtManager();
       when(() => crdt.mergeHlc(any())).thenAnswer((_) async => Hlc.zero(''));
-      realEngine = MergeEngine(importService: ImportService(db), crdtManager: crdt);
+      realEngine = MergeEngine(
+        snapshotCodec: DatabaseSnapshotCodec(db),
+        crdtManager: crdt,
+      );
 
       final t0 = DateTime(2025, 6, 1);
       await db.into(db.properties).insert(PropertiesCompanion.insert(

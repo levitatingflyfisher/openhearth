@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:furrow/core/storage/app_database.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/domain/habit_logic.dart';
 import 'package:furrow/shared/extensions/datetime_ext.dart';
@@ -25,7 +26,7 @@ class FurrowRow extends StatelessWidget {
 
   final Habit habit;
   final List<DateTime> weekDays; // Mon..Sun
-  final List<HabitMark> marks; // this habit's marks (any range)
+  final List<HabitEntry> marks; // this habit's entries (any range)
   final DateTime today;
   // Tap logs today; long-press also edits a PAST day inline (binary toggle) so
   // a missed tick can be fixed without opening a screen.

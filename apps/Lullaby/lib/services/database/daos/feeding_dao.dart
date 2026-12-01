@@ -34,8 +34,19 @@ class FeedingDao extends DatabaseAccessor<AppDatabase> with _$FeedingDaoMixin {
                 f.babyId.equals(babyId) &
                 f.type.equals('breast') &
                 f.endTime.isNull())
+            ..orderBy([(f) => OrderingTerm.desc(f.startTime)])
             ..limit(1))
           .getSingleOrNull();
+
+  Stream<FeedingLog?> watchActiveBreastFeeding(String babyId) =>
+      (select(feedingLogs)
+            ..where((f) =>
+                f.babyId.equals(babyId) &
+                f.type.equals('breast') &
+                f.endTime.isNull())
+            ..orderBy([(f) => OrderingTerm.desc(f.startTime)])
+            ..limit(1))
+          .watchSingleOrNull();
 
   Stream<FeedingLog?> watchLastFeeding(String babyId) =>
       (select(feedingLogs)

@@ -6,14 +6,9 @@ import 'package:cryptography/cryptography.dart';
 
 import 'canonical_json.dart';
 
-/// Role in an interactive RFC 9382 SPAKE2 pairing exchange.
+/// Role in an interactive constant-time X25519 password-authenticated key
+/// exchange (X25519-EKE).
 enum Spake2Role { initiatorA, responderB }
-
-class _P256Point {
-  const _P256Point(this.x, this.y);
-  final BigInt x;
-  final BigInt y;
-}
 
 class Spake2Outcome {
   const Spake2Outcome({
@@ -56,256 +51,174 @@ class Spake2WrappedPayload {
       );
 }
 
-/// True interactive RFC 9382 SPAKE2 PAKE over prime-order NIST P-256.
-/// Eliminates offline dictionary attacks against 6-word verbal pairing phrases.
-/// Byte-for-byte compatible with OpenHearth Courier JS WebCrypto (`courier.js`).
+/// Interactive password-authenticated key exchange built on constant-time
+/// X25519 (`package:cryptography`) with phrase-derived ephemeral public-key
+/// blinding (X25519-EKE).
+///
+/// Why X25519-EKE instead of hand-rolled BigInt P-256:
+/// - Zero hand-rolled elliptic-curve math and zero variable-time `BigInt`
+///   scalar multiplication.
+/// - Every 32-byte string is a valid X25519 Montgomery u-coordinate, so
+///   masking the ephemeral public key with a single-use HKDF keystream leaks
+///   zero distinguishing bits to an offline eavesdropper testing candidate
+///   pairing phrases.
+/// - Active online guesses fail mutual HMAC key confirmation (`confirmA` /
+///   `confirmB`) and transcript-bound SAS verification.
 class Spake2Session {
   Spake2Session._({
     required this.role,
     required this.idA,
     required this.idB,
     required this.sessionId,
-    required this.w,
     required this.wBytes,
-    required this.scalar,
+    required Uint8List maskA,
+    required Uint8List maskB,
+    required SimpleKeyPair keyPair,
     required this.publicPointBytes,
-  });
+  }) : _maskA = maskA,
+       _maskB = maskB,
+       _keyPair = keyPair;
 
   final Spake2Role role;
   final String idA;
   final String idB;
   final String sessionId;
-  final BigInt w;
   final Uint8List wBytes;
-  final BigInt scalar;
+  final Uint8List _maskA;
+  final Uint8List _maskB;
+  final SimpleKeyPair _keyPair;
+
+  /// 32-byte phrase-masked ephemeral X25519 public key transmitted to peer.
   final Uint8List publicPointBytes;
 
-  static final BigInt _p = BigInt.parse(
-    'ffffffff00000001000000000000000000000000ffffffffffffffffffffffff',
-    radix: 16,
-  );
-  static final BigInt _a = _p - BigInt.from(3);
-  static final BigInt _b = BigInt.parse(
-    '5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b',
-    radix: 16,
-  );
-  static final BigInt _n = BigInt.parse(
-    'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551',
-    radix: 16,
-  );
-  static final _P256Point _g = _P256Point(
-    BigInt.parse(
-      '6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296',
-      radix: 16,
-    ),
-    BigInt.parse(
-      '4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5',
-      radix: 16,
-    ),
-  );
-  static final _P256Point _m = _decodeCompressed(
-    hexToBytes(
-      '02886e2f97ace46e55ba9dd7242579f2993b64e16ef3dcab95afd497333d8fa12f',
-    ),
-  );
-  static final _P256Point _nPt = _decodeCompressed(
-    hexToBytes(
-      '03d8bbd6c639c62937b04d997f38c3770719c629d7014d49a24b4f98baa1292b49',
-    ),
-  );
-
+  static final _x25519 = X25519();
   static final _hkdf32 = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
-  static final _hkdf48 = Hkdf(hmac: Hmac.sha256(), outputLength: 48);
   static final _hmac = Hmac.sha256();
   static final _sha256 = Sha256();
   static final _aesGcm = AesGcm.with256bits();
   static final _rng = Random.secure();
 
-  static BigInt _mod(BigInt v, BigInt m) {
-    final r = v % m;
-    return r >= BigInt.zero ? r : r + m;
-  }
-
-  static BigInt _modInv(BigInt a, BigInt m) {
-    final x = _mod(a, m);
-    if (x == BigInt.zero) {
-      throw StateError('Division by zero in P-256 modular inverse');
-    }
-    return x.modInverse(m);
-  }
-
-  static BigInt _bytesToBigInt(List<int> bytes) {
-    var v = BigInt.zero;
-    for (final b in bytes) {
-      v = (v << 8) | BigInt.from(b);
-    }
-    return v;
-  }
-
-  static Uint8List _bigIntToBytes32(BigInt value) {
-    final out = Uint8List(32);
-    var v = value;
-    for (var i = 31; i >= 0; i--) {
-      out[i] = (v & BigInt.from(0xff)).toInt();
-      v >>= 8;
-    }
-    return out;
-  }
-
-  static bool _isOnCurve(_P256Point pt) {
-    if (pt.x < BigInt.zero ||
-        pt.x >= _p ||
-        pt.y < BigInt.zero ||
-        pt.y >= _p) {
-      return false;
-    }
-    final lhs = _mod(pt.y * pt.y, _p);
-    final rhs = _mod(pt.x * pt.x * pt.x + _a * pt.x + _b, _p);
-    return lhs == rhs;
-  }
-
-  static _P256Point? _neg(_P256Point? pt) {
-    if (pt == null) return null;
-    return _P256Point(pt.x, _mod(-pt.y, _p));
-  }
-
-  static _P256Point? _add(_P256Point? p1, _P256Point? p2) {
-    if (p1 == null) return p2;
-    if (p2 == null) return p1;
-    if (p1.x == p2.x) {
-      if (_mod(p1.y + p2.y, _p) == BigInt.zero) return null;
-      final lam = _mod(
-        (BigInt.from(3) * p1.x * p1.x + _a) * _modInv(BigInt.two * p1.y, _p),
-        _p,
-      );
-      final x3 = _mod(lam * lam - BigInt.two * p1.x, _p);
-      final y3 = _mod(lam * (p1.x - x3) - p1.y, _p);
-      return _P256Point(x3, y3);
-    }
-    final lam = _mod((p2.y - p1.y) * _modInv(p2.x - p1.x, _p), _p);
-    final x3 = _mod(lam * lam - p1.x - p2.x, _p);
-    final y3 = _mod(lam * (p1.x - x3) - p1.y, _p);
-    return _P256Point(x3, y3);
-  }
-
-  static _P256Point? _mul(BigInt k, _P256Point? pt) {
-    var scalar = _mod(k, _n);
-    if (scalar == BigInt.zero || pt == null) return null;
-    _P256Point? acc;
-    _P256Point? addend = pt;
-    while (scalar > BigInt.zero) {
-      if ((scalar & BigInt.one) == BigInt.one) {
-        acc = _add(acc, addend);
-      }
-      addend = _add(addend, addend);
-      scalar >>= 1;
-    }
-    return acc;
-  }
-
-  static Uint8List _encodeCompressed(_P256Point pt) {
-    if (!_isOnCurve(pt)) {
-      throw ArgumentError('Point is not on NIST P-256 curve');
-    }
-    final out = Uint8List(33);
-    out[0] = (pt.y & BigInt.one) == BigInt.one ? 0x03 : 0x02;
-    out.setRange(1, 33, _bigIntToBytes32(pt.x));
-    return out;
-  }
-
-  static _P256Point _decodeCompressed(Uint8List bytes) {
-    if (bytes.length != 33 || (bytes[0] != 0x02 && bytes[0] != 0x03)) {
-      throw const FormatException('Invalid compressed SEC1 P-256 point');
-    }
-    final x = _bytesToBigInt(bytes.sublist(1));
-    if (x >= _p) {
-      throw const FormatException('P-256 x-coordinate out of field');
-    }
-    final rhs = _mod(x * x * x + _a * x + _b, _p);
-    var y = rhs.modPow((_p + BigInt.one) >> 2, _p);
-    if (_mod(y * y, _p) != rhs) {
-      throw const FormatException('Point is not on NIST P-256 curve');
-    }
-    final wantOdd = bytes[0] == 0x03;
-    if (((y & BigInt.one) == BigInt.one) != wantOdd) {
-      y = _mod(_p - y, _p);
-    }
-    return _P256Point(x, y);
-  }
+  static const _saltV3 = 'oh-courier-pake-x25519-v3';
 
   static Uint8List _le64(int value) {
     final out = Uint8List(8);
     final bd = ByteData.sublistView(out);
     bd.setUint32(0, value & 0xffffffff, Endian.little);
-    bd.setUint32(4, (value >> 32) & 0xffffffff, Endian.little);
+    bd.setUint32(4, (value ~/ 0x100000000) & 0xffffffff, Endian.little);
     return out;
+  }
+
+  static Uint8List _xor32(Uint8List a, Uint8List b) {
+    if (a.length != 32 || b.length != 32) {
+      throw ArgumentError('X25519 mask inputs must be exactly 32 bytes');
+    }
+    final out = Uint8List(32);
+    for (var i = 0; i < 32; i++) {
+      out[i] = a[i] ^ b[i];
+    }
+    return out;
+  }
+
+  static bool _isAllZero(List<int> bytes) {
+    var acc = 0;
+    for (final b in bytes) {
+      acc |= b;
+    }
+    return acc == 0;
   }
 
   static String normalizePhrase(String phrase) =>
       phrase.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '-');
 
-  static Future<({BigInt w, Uint8List wBytes})> deriveScalarW(
-    String phrase,
-    String sessionId,
-  ) async {
+  /// Derives the 32-byte transcript binding secret `w` and single-use public
+  /// key masks for initiator A and responder B from [phrase] and [sessionId].
+  static Future<({Uint8List wBytes, Uint8List maskA, Uint8List maskB})>
+  deriveMasks(String phrase, String sessionId) async {
     final normalized = normalizePhrase(phrase);
-    final sk = await _hkdf48.deriveKey(
-      secretKey: SecretKey(utf8.encode(normalized)),
-      nonce: utf8.encode('oh-courier-spake2-v2'),
+    final ikm = SecretKey(utf8.encode(normalized));
+    final salt = utf8.encode(_saltV3);
+
+    final wSk = await _hkdf32.deriveKey(
+      secretKey: ikm,
+      nonce: salt,
       info: utf8.encode('w|$sessionId'),
     );
-    final wide = await sk.extractBytes();
-    final w = (_bytesToBigInt(wide) % (_n - BigInt.one)) + BigInt.one;
-    return (w: w, wBytes: _bigIntToBytes32(w));
+    final maskASk = await _hkdf32.deriveKey(
+      secretKey: ikm,
+      nonce: salt,
+      info: utf8.encode('maskA|$sessionId'),
+    );
+    final maskBSk = await _hkdf32.deriveKey(
+      secretKey: ikm,
+      nonce: salt,
+      info: utf8.encode('maskB|$sessionId'),
+    );
+
+    return (
+      wBytes: Uint8List.fromList(await wSk.extractBytes()),
+      maskA: Uint8List.fromList(await maskASk.extractBytes()),
+      maskB: Uint8List.fromList(await maskBSk.extractBytes()),
+    );
   }
 
-  static BigInt _randomScalar() {
-    final wide = Uint8List(48);
-    for (var i = 0; i < 48; i++) {
-      wide[i] = _rng.nextInt(256);
-    }
-    return (_bytesToBigInt(wide) % (_n - BigInt.one)) + BigInt.one;
-  }
-
+  /// Starts a constant-time X25519 PAKE session for [role].
+  ///
+  /// Pass [seedOverride] (32 bytes) only in deterministic unit tests.
   static Future<Spake2Session> start({
     required Spake2Role role,
     required String phrase,
     required String sessionId,
     required String idA,
     required String idB,
-    BigInt? scalarOverride,
+    Uint8List? seedOverride,
   }) async {
-    final (:w, :wBytes) = await deriveScalarW(phrase, sessionId);
-    final scalar = scalarOverride ?? _randomScalar();
-    final mask = role == Spake2Role.initiatorA ? _m : _nPt;
-    final pubPt = _add(_mul(scalar, _g), _mul(w, mask));
-    if (pubPt == null) {
-      throw StateError('Degenerate SPAKE2 public point');
+    final (:wBytes, :maskA, :maskB) = await deriveMasks(phrase, sessionId);
+    final SimpleKeyPair keyPair;
+    if (seedOverride != null) {
+      if (seedOverride.length != 32) {
+        throw ArgumentError('seedOverride must be exactly 32 bytes');
+      }
+      keyPair = await _x25519.newKeyPairFromSeed(seedOverride);
+    } else {
+      keyPair = await _x25519.newKeyPair();
     }
+
+    final rawPub = Uint8List.fromList((await keyPair.extractPublicKey()).bytes);
+    final myMask = role == Spake2Role.initiatorA ? maskA : maskB;
+    final maskedPub = _xor32(rawPub, myMask);
+
     return Spake2Session._(
       role: role,
       idA: idA,
       idB: idB,
       sessionId: sessionId,
-      w: w,
       wBytes: wBytes,
-      scalar: scalar,
-      publicPointBytes: _encodeCompressed(pubPt),
+      maskA: maskA,
+      maskB: maskB,
+      keyPair: keyPair,
+      publicPointBytes: maskedPub,
     );
   }
 
+  /// Completes the exchange given the peer's 32-byte masked X25519 public key.
   Future<Spake2Outcome> finish(Uint8List peerPointBytes) async {
-    final peerPt = _decodeCompressed(peerPointBytes);
-    final peerMask = role == Spake2Role.initiatorA ? _nPt : _m;
-    final unmasked = _add(peerPt, _neg(_mul(w, peerMask)));
-    if (unmasked == null) {
-      throw StateError('Degenerate SPAKE2 peer point');
+    if (peerPointBytes.length != 32) {
+      throw const FormatException(
+        'Invalid peer PAKE public message: expected 32 bytes',
+      );
     }
-    final kPt = _mul(scalar, unmasked);
-    if (kPt == null) {
-      throw StateError('Degenerate SPAKE2 shared point');
+
+    final peerMask = role == Spake2Role.initiatorA ? _maskB : _maskA;
+    final peerRawPub = _xor32(peerPointBytes, peerMask);
+    final sharedSecretKey = await _x25519.sharedSecretKey(
+      keyPair: _keyPair,
+      remotePublicKey: SimplePublicKey(peerRawPub, type: KeyPairType.x25519),
+    );
+    final sharedBytes = Uint8List.fromList(await sharedSecretKey.extractBytes());
+    if (_isAllZero(sharedBytes)) {
+      throw StateError('Low-order X25519 peer public key rejected');
     }
-    final kBytes = _encodeCompressed(kPt);
+
     final pABytes = role == Spake2Role.initiatorA
         ? publicPointBytes
         : peerPointBytes;
@@ -324,15 +237,15 @@ class Spake2Session {
       ..add(pABytes)
       ..add(_le64(pBBytes.length))
       ..add(pBBytes)
-      ..add(_le64(kBytes.length))
-      ..add(kBytes)
+      ..add(_le64(sharedBytes.length))
+      ..add(sharedBytes)
       ..add(_le64(wBytes.length))
       ..add(wBytes);
     final tt = ttBuilder.toBytes();
 
     final masterTt = (await _sha256.hash(tt)).bytes;
     final ikm = SecretKey(masterTt);
-    final salt = utf8.encode('oh-courier-spake2-v2');
+    final salt = utf8.encode(_saltV3);
 
     final keBytes = Uint8List.fromList(
       await (await _hkdf32.deriveKey(
@@ -360,7 +273,7 @@ class Spake2Session {
     );
 
     final sasInput = BytesBuilder(copy: false)
-      ..add(utf8.encode('oh-courier-spake2-sas|'))
+      ..add(utf8.encode('oh-courier-pake-x25519-sas|'))
       ..add(tt);
     final sasDigest = Uint8List.fromList(
       (await _sha256.hash(sasInput.toBytes())).bytes,
@@ -370,7 +283,7 @@ class Spake2Session {
     final sasStr = sasNum.toString().padLeft(6, '0');
 
     return Spake2Outcome(
-      sharedPointBytes: kBytes,
+      sharedPointBytes: sharedBytes,
       sessionKeyBytes: keBytes,
       confirmA: confirmA,
       confirmB: confirmB,

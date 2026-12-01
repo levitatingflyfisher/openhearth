@@ -34,9 +34,12 @@ class _MenswearCharterStartScreenState
     setState(() => _starting = true);
 
     final roundId = secureHexId();
-    await ref
-        .read(roundsDaoProvider)
-        .create(id: roundId, deckVersion: 1, createdAt: DateTime.now());
+    await ref.read(roundsDaoProvider).create(
+          id: roundId,
+          deckVersion: 1,
+          curriculum: kCurriculumMenswearTutor,
+          createdAt: DateTime.now(),
+        );
     if (!mounted) return;
 
     final chosen = [

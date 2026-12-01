@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:drift/drift.dart';
 
 import '../../../services/database/database.dart';
@@ -47,31 +46,13 @@ class RecentlyDeletedRepository {
   Future<({String nodeId, String hlc})?> _stamp() async {
     final crdt = _crdt;
     if (crdt == null) return null;
-    // Same rule as SyncStamp: a keystore hiccup must not block a restore;
-    // the row is then restored unstamped.
-    try {
-      final nodeId = await crdt.getNodeId();
-      final hlc = await crdt.nextHlc();
-      return (nodeId: nodeId, hlc: hlc.toString());
-    } catch (e) {
-      debugPrint('Still Life: sync clock unavailable, restore unstamped: $e');
-      return null;
-    }
+    final nodeId = await crdt.getNodeId();
+    final hlc = await crdt.nextHlc();
+    return (nodeId: nodeId, hlc: hlc.toString());
   }
 
-  /// The clock for a DAO write, or null (unstamped) when the keystore is
-  /// unavailable: same rule as [_stamp].
-  Future<CrdtManager?> _clock() async {
-    final crdt = _crdt;
-    if (crdt == null) return null;
-    try {
-      await crdt.getNodeId();
-      return crdt;
-    } catch (e) {
-      debugPrint('Still Life: sync clock unavailable, restore unstamped: $e');
-      return null;
-    }
-  }
+  /// The clock for a DAO write (backed by local SQLite metadata).
+  Future<CrdtManager?> _clock() async => _crdt;
 
   /// Call before deleting [itemIds]: captures what the delete drops.
   Future<ItemDeletion> snapshot(List<String> itemIds) async {
@@ -89,10 +70,10 @@ class RecentlyDeletedRepository {
     }
   }
 
-  /// Restores one item and the photos and tag links that were deleted with
-  /// it. A photo deleted on its own earlier has a different `modifiedAt`,
-  /// and a tag removed by hand has no `deletedWithItemAt`; both stay
-  /// deleted.
+  /// Restores one item and the photos, appraisals, and tag links that were
+  /// cascade-deleted with it (matched explicitly by `deletedWithItemAt`, never
+  /// wall-clock `modifiedAt`). Children deleted independently have null
+  /// `deletedWithItemAt` and stay deleted.
   Future<void> restoreItem(String id, {List<String>? tagIds}) async {
     final row = await (_db.select(
       _db.items,
@@ -106,7 +87,7 @@ class RecentlyDeletedRepository {
                 (t) =>
                     t.itemId.equals(id) &
                     t.isDeleted.equals(true) &
-                    t.modifiedAt.equals(deletedAt),
+                    t.deletedWithItemAt.equals(deletedAt),
               ))
               .get();
       for (final photo in photos) {
@@ -116,7 +97,29 @@ class RecentlyDeletedRepository {
         )..where((t) => t.id.equals(photo.id))).write(
           PhotosCompanion(
             isDeleted: const Value(false),
+            deletedWithItemAt: const Value(null),
             modifiedAt: Value(now),
+            nodeId: stamp == null ? const Value.absent() : Value(stamp.nodeId),
+            hlc: stamp == null ? const Value.absent() : Value(stamp.hlc),
+          ),
+        );
+      }
+      final appraisals =
+          await (_db.select(_db.appraisals)..where(
+                (t) =>
+                    t.itemId.equals(id) &
+                    t.isDeleted.equals(true) &
+                    t.deletedWithItemAt.equals(deletedAt),
+              ))
+              .get();
+      for (final appraisal in appraisals) {
+        final stamp = await _stamp();
+        await (_db.update(
+          _db.appraisals,
+        )..where((t) => t.id.equals(appraisal.id))).write(
+          AppraisalsCompanion(
+            isDeleted: const Value(false),
+            deletedWithItemAt: const Value(null),
             nodeId: stamp == null ? const Value.absent() : Value(stamp.nodeId),
             hlc: stamp == null ? const Value.absent() : Value(stamp.hlc),
           ),

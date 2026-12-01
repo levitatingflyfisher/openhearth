@@ -10,7 +10,6 @@ import '../../../../core/providers/retry_policy.dart';
 import '../../../home_widget/presentation/controllers/home_widget_controller.dart';
 import '../../../settings/presentation/controllers/active_baby_controller.dart';
 import '../../domain/entities/sleep_log.dart';
-import 'timer_controller.dart';
 
 const _uuid = Uuid();
 
@@ -38,11 +37,10 @@ class SleepController extends Notifier<AsyncValue<void>> {
     state = const AsyncLoading();
     final repo = ref.read(sleepRepositoryProvider);
 
-    // If a sleep session is already in progress, surface it (and make sure it
-    // has a visible timer) instead of opening a second one.
+    // If a sleep session is already in progress, return it instead of opening
+    // a second one; the reactive Drift watch stream already surfaces its timer.
     final activeResult = await repo.getActiveSleep(baby.id);
     if (activeResult is Success<SleepLogEntity?> && activeResult.value != null) {
-      _ensureSleepTimer(activeResult.value!);
       state = const AsyncData(null);
       return activeResult.value;
     }
@@ -65,36 +63,14 @@ class SleepController extends Notifier<AsyncValue<void>> {
     };
 
     if (result is Success) {
-      ref.read(activeTimersProvider.notifier).startTimer(ActiveTimer(
-            id: _uuid.v4(),
-            type: TimerType.sleep,
-            startTime: now,
-            label: type == SleepType.nap ? 'Nap' : 'Night sleep',
-            elapsed: Duration.zero,
-            logId: log.id,
-          ));
       unawaited(ref.read(homeWidgetControllerProvider).triggerUpdate());
     }
 
     return result is Success ? log : null;
   }
 
-  void _ensureSleepTimer(SleepLogEntity log) {
-    final timers = ref.read(activeTimersProvider.notifier);
-    if (timers.getTimerByLogId(log.id) != null) return;
-    timers.startTimer(ActiveTimer(
-      id: _uuid.v4(),
-      type: TimerType.sleep,
-      startTime: log.startTime,
-      label: log.type == SleepType.nap ? 'Nap' : 'Night sleep',
-      elapsed: DateTime.now().difference(log.startTime),
-      logId: log.id,
-    ));
-  }
-
   Future<Result<void>> stopSleep(String logId) async {
     final repo = ref.read(sleepRepositoryProvider);
-    final timers = ref.read(activeTimersProvider.notifier);
     final babyId = ref.read(activeBabyProvider).value?.id ?? '';
 
     final getResult = await repo.getActiveSleep(babyId);
@@ -102,26 +78,17 @@ class SleepController extends Notifier<AsyncValue<void>> {
       final existing = getResult.value!;
       if (existing.id == logId) {
         final now = DateTime.now();
-        final minutes = now.difference(existing.startTime).inMinutes;
         final updated = existing.copyWith(
           endTime: () => now,
-          durationMinutes: () => minutes < 0 ? 0 : minutes, // clamp (M12)
+          durationMinutes: () => null,
           modifiedAt: now,
         );
         final updateResult = await repo.updateSleep(updated);
-        // Remove the on-screen timer only once the row is actually closed (H7).
-        if (updateResult is Success) {
-          final timer = timers.getTimerByLogId(logId);
-          if (timer != null) timers.stopTimer(timer.id);
-        }
         unawaited(ref.read(homeWidgetControllerProvider).triggerUpdate());
         return updateResult;
       }
     }
 
-    // Nothing to close: clear any stale timer so the UI doesn't show a ghost.
-    final stale = timers.getTimerByLogId(logId);
-    if (stale != null) timers.stopTimer(stale.id);
     return const Err(NotFoundFailure('Sleep log not found'));
   }
 

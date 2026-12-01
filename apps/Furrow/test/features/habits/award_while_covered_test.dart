@@ -77,7 +77,7 @@ void main() {
     await tester.tap(find.text('Done'));
     await settle();
     final marks = await tester.runAsync(() => repo.allMarksOnce());
-    expect(marks!.single.completed, isTrue);
+    expect(marks!.single.value, 1);
 
     router.pop();
     await settle();

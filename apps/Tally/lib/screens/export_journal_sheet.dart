@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
+import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 
 import '../models/receipt.dart';
 import '../services/hledger_exporter.dart';
@@ -132,7 +133,7 @@ class _ExportJournalSheetState extends ConsumerState<ExportJournalSheet> {
                     Expanded(
                       child: Text(
                         verification.isValid
-                            ? 'Double-entry verified: ${verification.transactionCount} balanced hledger transaction(s).'
+                            ? 'Double-entry verified: ${verification.transactionCount} balanced hledger transaction(s) ready for Glean .journal import.'
                             : 'Balance check failed: ${verification.errors.first}',
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: verification.isValid
@@ -290,8 +291,24 @@ class _ExportJournalSheetState extends ConsumerState<ExportJournalSheet> {
       _statusMessage = null;
     });
     try {
+      final keyStore = ref.read(secureKeyStoreProvider);
+      final appDomain = ref.read(sanctuaryAppDomainProvider) ?? 'tally';
+      AuthState? authState;
+      try {
+        authState = await ref.read(authNotifierProvider.future);
+      } on Object {
+        authState = null;
+      }
+      final credentials =
+          await TallyCourierSyncService.resolvePersistentCredentials(
+        keyStore: keyStore,
+        masterEncryptionKey: authState?.masterEncryptionKey,
+        appDomain: appDomain,
+      );
       final bundle = await TallyCourierSyncService.buildEncryptedBundle(
         receipts: widget.receipts,
+        familyKey: credentials.familyKey,
+        identity: credentials.identity,
         options: options,
       );
       if (!mounted) return;
@@ -299,13 +316,20 @@ class _ExportJournalSheetState extends ConsumerState<ExportJournalSheet> {
         _exportingCourier = false;
         _statusIsError = false;
         _statusMessage =
-            'Copied encrypted Courier bundle (${bundle.signedOpCount} signed CRDT ops, state ${bundle.shortStateHash}) for Glean sync.';
+            'Copied encrypted Courier bundle (${bundle.signedOpCount} signed CRDT ops, state ${bundle.shortStateHash}). Use Save .journal above to import directly into Glean.';
       });
       try {
         await Clipboard.setData(ClipboardData(text: bundle.bundleJson));
       } on Object {
         // Clipboard channel is optional on headless test targets.
       }
+    } on CourierIdentityUnavailableException catch (missing) {
+      if (!mounted) return;
+      setState(() {
+        _exportingCourier = false;
+        _statusIsError = true;
+        _statusMessage = missing.message;
+      });
     } on Object {
       if (!mounted) return;
       setState(() {

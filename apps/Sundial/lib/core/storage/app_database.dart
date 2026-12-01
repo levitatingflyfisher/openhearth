@@ -27,7 +27,8 @@ class Sessions extends Table {
   TextColumn get notes => text().nullable()();
   TextColumn get dateDay => text()();
   TextColumn get profileId => text().nullable().references(Profiles, #id)();
-  // Phase 3 columns — nullable, unused in Phase 1
+  TextColumn get scope => text().withDefault(const Constant('household'))();
+  // Phase 3 columns (nullable, unused in Phase 1)
   TextColumn get locationLabel => text().nullable()();
   RealColumn get lat => real().nullable()();
   RealColumn get lng => real().nullable()();
@@ -73,10 +74,13 @@ class AppDatabase extends _$AppDatabase {
             ));
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
+    beforeOpen: (details) async {
+      await customStatement('PRAGMA foreign_keys = ON');
+    },
     onCreate: (m) async {
       await m.createAll();
       await _seedBadges();
@@ -97,6 +101,16 @@ class AppDatabase extends _$AppDatabase {
         await m.createTable(profiles);
         await m.addColumn(sessions, sessions.profileId);
         await _seedDefaultProfile();
+      }
+      if (from < 4) {
+        // Add explicit scope column so deleted-profile orphans ('unassigned')
+        // never collide with shared Everyone ('household') sessions.
+        await m.addColumn(sessions, sessions.scope);
+        await customStatement(
+          "UPDATE sessions SET scope = CASE "
+          "WHEN profile_id IS NOT NULL THEN 'profile' "
+          "ELSE 'household' END",
+        );
       }
     },
   );

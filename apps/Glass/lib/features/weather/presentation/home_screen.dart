@@ -1,4 +1,6 @@
 // lib/features/weather/presentation/home_screen.dart
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -55,6 +57,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
 
     final async = ref.watch(savedLocationsProvider);
+    final settingsAsync = ref.watch(settingsProvider);
     return Scaffold(
       body: async.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -62,17 +65,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             stackTrace: st,
             title: 'Couldn’t open your saved places',
             onRetry: () => ref.invalidate(savedLocationsProvider)),
-        data: (locations) =>
-            locations.isEmpty ? const _EmptyState() : _pages(locations),
+        data: (locations) {
+          if (locations.isEmpty) {
+            _pageCtl?.dispose();
+            _pageCtl = null;
+            _index = 0;
+            return const _EmptyState();
+          }
+          if (_pageCtl == null &&
+              settingsAsync.isLoading &&
+              !settingsAsync.hasValue) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return _pages(locations, settingsAsync.value);
+        },
       ),
     );
   }
 
-  Widget _pages(List<SavedLocation> locations) {
+  Widget _pages(List<SavedLocation> locations, GlassSettings? settings) {
     if (_pageCtl == null) {
-      final last = ref
-          .read(sharedPreferencesProvider)
-          .getString(SettingsPrefsKeys.lastPlaceId);
+      final last = settings?.lastPlaceId;
       final i = locations.indexWhere((l) => l.id == last);
       _index = i < 0 ? 0 : i;
       _pageCtl = PageController(initialPage: _index);
@@ -93,10 +106,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           controller: _page,
           onPageChanged: (i) {
             setState(() => _index = i);
-            // Remembered on this device only, like the places themselves.
-            ref
-                .read(sharedPreferencesProvider)
-                .setString(SettingsPrefsKeys.lastPlaceId, locations[i].id);
+            // Remembered in SQLite alongside saved places.
+            unawaited(
+              ref.read(settingsProvider.notifier).setLastPlaceId(locations[i].id),
+            );
           },
           children: [
             for (final loc in locations)
@@ -187,7 +200,7 @@ class _TopControls extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = ref.watch(settingsProvider.select((s) => s.theme));
+    final theme = ref.watch(currentSettingsProvider.select((s) => s.theme));
     final fg = onSky ? Colors.white : Theme.of(context).colorScheme.onSurface;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),

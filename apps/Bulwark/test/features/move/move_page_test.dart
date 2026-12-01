@@ -2,13 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:bulwark/core/providers/core_providers.dart';
-import 'package:bulwark/core/storage/app_database.dart' hide UserPrefs;
 import 'package:bulwark/features/move/move_page.dart';
 import 'package:bulwark/features/sanctuary_backup/backup_config.dart';
 import 'package:bulwark/features/sanctuary_backup/data/backup_serializer.dart';
@@ -18,6 +16,8 @@ import 'package:sanctuary_auth_core/sanctuary_auth_core.dart' as sanctuary;
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../support/adoption_harness.dart';
 
 // The web app moves to bulwark.familyflourishing.org (owner ruling, 15 Nov
 // 2026). The move page build, at the old origin, opens straight to the move
@@ -119,7 +119,7 @@ void main() {
       debugOhMovedHereOfferOnWeb = true;
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
-      final db = AppDatabase(NativeDatabase.memory());
+      final db = memoryDatabase();
       addTearDown(db.close);
       await tester.pumpWidget(ProviderScope(
         overrides: [

@@ -91,7 +91,7 @@ class MakeAhead {
   void _save() {
     _writes = _writes.then((_) async {
       try {
-        await db.deviceSettingsDao.write(makeAheadKey, _book.encode());
+        await db.jobsDao.writeQueueState(makeAheadKey, _book.encode());
       } catch (_) {
         // The database went away under it: the record stays as it was.
       }
@@ -232,10 +232,7 @@ class MakeAhead {
         queued.add(row.workId);
       }
     }
-    final listening = <int>{
-      for (final pos in await db.feedsDao.allPlayerPositions())
-        if (pos.tMs > 0) pos.workId,
-    };
+    final listening = await db.spineDao.allInProgressWorkIds();
     final facts = <_Facts>[];
     var forgot = false;
     for (final e in [..._book.entries]) {

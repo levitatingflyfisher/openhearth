@@ -30,6 +30,7 @@ class JsonExporter {
                 'duration_secs': s.durationSecs,
                 'date_day': s.dateDay,
                 if (s.profileId != null) 'profile_id': s.profileId,
+                'scope': s.scope,
                 if (s.notes != null) 'notes': s.notes,
                 'created_at': s.createdAt,
                 'updated_at': s.updatedAt,

@@ -126,8 +126,18 @@ void main() {
     await vote(tester, 'Tacos');
 
     expect(repo.ballots[party.id]!.single.memberId, 'm-me',
-        reason: 'group decisions are attributed — the ghost account id is '
+        reason: 'group decisions are attributed: the ghost account id is '
             'the member id');
+    expect(repo.ballots[party.id]!.single.id,
+        'member:${party.id}:m-me');
+    expect(repo.ballots[party.id]!.single.revision, 1);
+
+    // Re-voting reuses the same deterministic ballot id and bumps revision.
+    await pump(tester, party.id);
+    await vote(tester, 'Sushi');
+    expect(repo.ballots[party.id]!.single.id, 'member:${party.id}:m-me');
+    expect(repo.ballots[party.id]!.single.revision, 2);
+    expect(repo.ballots[party.id]!.single.approvals, {'b'});
   });
 
   testWidgets('a vote on an ungrouped party stays anonymous', (tester) async {

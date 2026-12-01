@@ -158,4 +158,32 @@ void main() {
     expect(state.groups, isEmpty);
     expect(state.presence, isEmpty);
   });
+
+  testWidgets('PR-2: GroupDetail exposes manual key recovery action that arms '
+      'selfHealPending and posts REKEY_REQUEST', (tester) async {
+    final u = await UiWorld.onboarded();
+    await addFriend(u);
+    await pumpPorch(tester, u);
+    await openDetail(tester, 'My Porch');
+
+    await tester.scrollUntilVisible(
+      find.text('Sync key'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tapItem(tester, find.text('Sync key'));
+
+    final state = (await u.store.load())!;
+    final g = state.groups.single;
+    expect(g.selfHealPending, isTrue);
+    expect(find.text('Key sync requested'), findsOneWidget);
+
+    final channelId = deriveChannelId(u.world.sodium, g.keyring().current.gk);
+    final entries = await u.world.relay.bulletinGet(channelId);
+    final types = [
+      for (final e in entries)
+        openEnvelope(u.world.sodium, wire: e.blob, keyring: g.keyring())?.type,
+    ];
+    expect(types, contains('REKEY_REQUEST'));
+  });
 }

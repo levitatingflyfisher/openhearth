@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/session_edit_sheet.dart';
 
 /// Guards the session-edit save computation. The bug: editing an existing
@@ -15,6 +16,7 @@ void main() {
         notes: null,
         dateDay:
             '${start.year}-${start.month.toString().padLeft(2, '0')}-${start.day.toString().padLeft(2, '0')}',
+        scope: SessionScope.household,
         locationLabel: null,
         lat: null,
         lng: null,

@@ -5,7 +5,6 @@ import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
 import 'package:glass/features/weather/data/open_meteo_client.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// A forecast that fails is shown as failed, with Try again, and nothing
 /// fetches again on its own. Each fetch is a request that carries a place to
@@ -18,12 +17,9 @@ void main() {
     var attempts = 0;
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(overrides: [
       appDatabaseProvider.overrideWithValue(db),
       openMeteoProvider.overrideWithValue(_Offline(() => attempts++)),
-      sharedPreferencesProvider.overrideWithValue(prefs),
     ]);
     addTearDown(container.dispose);
 
@@ -32,7 +28,7 @@ void main() {
         .add(label: 'Berlin', lat: 52.52, lon: 13.41);
 
     // Home watches the forecast while it is on screen.
-    container.listen(forecastProvider(id), (_, __) {}, fireImmediately: true);
+    container.listen(forecastProvider(id), (_, _) {}, fireImmediately: true);
     await expectLater(
         container.read(forecastProvider(id).future), throwsA(anything));
     expect(attempts, 1);

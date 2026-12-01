@@ -10,6 +10,10 @@ import 'signed_op.dart';
 const int kBucketSmall = 4096;
 const int kBucketLarge = 65536;
 
+/// Magic header for epoch-bound blob chunk frames (`OHBC` + 4-byte uint32 epoch).
+const List<int> _blobFrameMagicV2 = <int>[0x4F, 0x48, 0x42, 0x43];
+const int _blobFrameHeaderLengthV2 = 8;
+
 class EpochKeys {
   EpochKeys({
     required this.epoch,
@@ -75,11 +79,13 @@ class EncryptedBlobChunk {
     required this.chunkId,
     required this.bucketBytes,
     required this.frame,
+    this.epoch = 1,
   });
 
   final String chunkId;
   final int bucketBytes;
   final Uint8List frame;
+  final int epoch;
 }
 
 class HearthKey {
@@ -107,6 +113,37 @@ class HearthKey {
   }
 
   factory HearthKey.fromHex(String hex) => HearthKey(hexToBytes(hex));
+
+  /// Derives a canonical 32-byte [HearthKey] from a 64-byte BIP39 household
+  /// seed (matching `sanctuary_auth_core`'s root identity) using HKDF-SHA256
+  /// with domain separation (`openhearth.courier.v1` or
+  /// `openhearth.<appDomain>.courier.v1`).
+  static Future<HearthKey> fromHouseholdSeed(
+    Uint8List seed64, {
+    String? appDomain,
+  }) async {
+    if (seed64.length != 64) {
+      throw ArgumentError(
+        'Household BIP39 seed must be 64 bytes; got ${seed64.length}',
+      );
+    }
+    if (appDomain != null && !RegExp(r'^[a-z0-9]+$').hasMatch(appDomain)) {
+      throw ArgumentError.value(
+        appDomain,
+        'appDomain',
+        'must match ^[a-z0-9]+\$',
+      );
+    }
+    final info = appDomain == null
+        ? 'openhearth.courier.v1'
+        : 'openhearth.$appDomain.courier.v1';
+    final sk = await _hkdf.deriveKey(
+      secretKey: SecretKey(Uint8List.fromList(seed64)),
+      nonce: const <int>[],
+      info: utf8.encode(info),
+    );
+    return HearthKey(Uint8List.fromList(await sk.extractBytes()));
+  }
 
   String get masterHex => bytesToHex(masterBytes);
 
@@ -183,6 +220,9 @@ class HearthKey {
   }
 
   Future<EpochKeys> deriveEpoch(int epoch) async {
+    if (epoch < 1) {
+      throw ArgumentError.value(epoch, 'epoch', 'must be >= 1');
+    }
     final ikm = SecretKey(masterBytes);
     final salt = utf8.encode('hearthdrop-v1');
 
@@ -191,10 +231,15 @@ class HearthKey {
       nonce: salt,
       info: utf8.encode('hearthdrop-aead-epoch-$epoch'),
     );
+    // Epoch 1 preserves the frozen v1 dedup label; epoch >= 2 rotates the
+    // dedup key per epoch so revoked devices cannot correlate new blobs.
+    final dedupInfo = epoch == 1
+        ? 'hearthdrop-blob-dedup-v1'
+        : 'hearthdrop-blob-dedup-epoch-$epoch';
     final dedupSk = await _hkdf.deriveKey(
       secretKey: ikm,
       nonce: salt,
-      info: utf8.encode('hearthdrop-blob-dedup-v1'),
+      info: utf8.encode(dedupInfo),
     );
     final mailboxMac = await _hmac.calculateMac(
       utf8.encode('hearthdrop-mailbox-v1:$epoch'),
@@ -275,11 +320,17 @@ class HearthKey {
     return SignedOp.fromJson(parsed);
   }
 
+  /// Encrypts a media/file blob chunk under the keys derived for [epoch].
+  ///
+  /// The frame carries a self-describing 8-byte v2 header (`OHBC` + uint32
+  /// epoch) authenticated via AAD so rotating to a new epoch genuinely rotates
+  /// blob encryption and dedup keys.
   Future<EncryptedBlobChunk> encryptBlobChunk(
     Uint8List chunkBytes, {
+    int epoch = 1,
     Uint8List? nonceOverride,
   }) async {
-    final keys = await deriveEpoch(1);
+    final keys = await deriveEpoch(epoch);
     final mac = await _hmac.calculateMac(
       chunkBytes,
       secretKey: SecretKey(keys.blobDedupKeyBytes),
@@ -287,7 +338,7 @@ class HearthKey {
     final chunkId = bytesToHex(mac.bytes);
     final (:padded, :bucketBytes) = padToBucket(chunkBytes);
     final nonce = nonceOverride ?? _randomBytes(12);
-    final aad = utf8.encode('hearthdrop-blob-v1|$chunkId');
+    final aad = utf8.encode('hearthdrop-blob-v2|$epoch|$chunkId');
 
     final box = await _aesGcm.encrypt(
       padded,
@@ -295,18 +346,74 @@ class HearthKey {
       nonce: nonce,
       aad: aad,
     );
-    final frame = Uint8List(12 + box.cipherText.length + box.mac.bytes.length);
-    frame.setRange(0, 12, nonce);
-    frame.setRange(12, 12 + box.cipherText.length, box.cipherText);
-    frame.setRange(12 + box.cipherText.length, frame.length, box.mac.bytes);
+    final frame = Uint8List(
+      _blobFrameHeaderLengthV2 + 12 + box.cipherText.length + box.mac.bytes.length,
+    );
+    frame.setRange(0, 4, _blobFrameMagicV2);
+    ByteData.sublistView(frame).setUint32(4, epoch, Endian.big);
+    frame.setRange(8, 20, nonce);
+    frame.setRange(20, 20 + box.cipherText.length, box.cipherText);
+    frame.setRange(20 + box.cipherText.length, frame.length, box.mac.bytes);
     return EncryptedBlobChunk(
       chunkId: chunkId,
       bucketBytes: bucketBytes,
       frame: frame,
+      epoch: epoch,
     );
   }
 
-  Future<Uint8List> decryptBlobChunk(String chunkId, Uint8List frame) async {
+  /// Decrypts a blob chunk frame created by [encryptBlobChunk] (or a legacy v1
+  /// epoch-1 frame when [expectedEpoch] and [minEpoch] allow epoch 1).
+  Future<Uint8List> decryptBlobChunk(
+    String chunkId,
+    Uint8List frame, {
+    int? expectedEpoch,
+    int? minEpoch,
+  }) async {
+    final isV2 =
+        frame.length >= _blobFrameHeaderLengthV2 + 28 &&
+        frame[0] == _blobFrameMagicV2[0] &&
+        frame[1] == _blobFrameMagicV2[1] &&
+        frame[2] == _blobFrameMagicV2[2] &&
+        frame[3] == _blobFrameMagicV2[3];
+
+    if (isV2) {
+      final frameEpoch = ByteData.sublistView(frame).getUint32(4, Endian.big);
+      if (expectedEpoch != null && frameEpoch != expectedEpoch) {
+        throw StateError(
+          'Blob chunk epoch mismatch: expected $expectedEpoch, got $frameEpoch',
+        );
+      }
+      if (minEpoch != null && frameEpoch < minEpoch) {
+        throw StateError(
+          'Blob chunk epoch $frameEpoch is below minimum allowed epoch $minEpoch',
+        );
+      }
+      final keys = await deriveEpoch(frameEpoch);
+      final nonce = frame.sublist(8, 20);
+      final cipherText = frame.sublist(20, frame.length - 16);
+      final mac = Mac(frame.sublist(frame.length - 16));
+      final aad = utf8.encode('hearthdrop-blob-v2|$frameEpoch|$chunkId');
+
+      final padded = await _aesGcm.decrypt(
+        SecretBox(cipherText, nonce: nonce, mac: mac),
+        secretKey: SecretKey(keys.aeadKeyBytes),
+        aad: aad,
+      );
+      return unpadFromBucket(Uint8List.fromList(padded));
+    }
+
+    // Legacy v1 frame (epoch 1 only).
+    if (expectedEpoch != null && expectedEpoch != 1) {
+      throw StateError(
+        'Legacy v1 blob frame rejected for expected epoch $expectedEpoch',
+      );
+    }
+    if (minEpoch != null && minEpoch > 1) {
+      throw StateError(
+        'Legacy v1 blob frame rejected below minimum epoch $minEpoch',
+      );
+    }
     final keys = await deriveEpoch(1);
     if (frame.length < 28) {
       throw const FormatException('Blob frame too short');

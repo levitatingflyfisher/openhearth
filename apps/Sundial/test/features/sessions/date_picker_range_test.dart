@@ -6,6 +6,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/manual_entry_sheet.dart';
 import 'package:sundial/features/sessions/presentation/session_edit_sheet.dart';
 
@@ -43,6 +44,7 @@ void main() {
       endTime: old.add(const Duration(hours: 1)).millisecondsSinceEpoch,
       durationSecs: 3600,
       dateDay: '',
+      scope: SessionScope.household,
       createdAt: 0,
       updatedAt: 0,
     );

@@ -7,6 +7,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:furrow/core/providers/core_providers.dart';
 import 'package:furrow/core/storage/app_database.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/domain/habit_logic.dart';
 import 'package:furrow/features/habits/presentation/log_time_sheet.dart';
@@ -89,8 +90,8 @@ class _Detail extends ConsumerWidget {
       );
     }
 
-    Future<void> deleteMark(HabitMark m) async {
-      await repo.deleteMark(m.id);
+    Future<void> deleteMark(HabitEntry m) async {
+      await repo.deleteEntry(m);
       undo.show(
         message: 'Removed the mark for ${m.dateDay}',
         onUndo: () => repo.restoreMarks(habit, [m]),
@@ -100,7 +101,7 @@ class _Detail extends ConsumerWidget {
     Future<void> toggleArchived() async {
       await ref
           .read(habitsRepositoryProvider)
-          .setArchived(habit.id, !habit.archived);
+          .setArchived(habit.id, habit.isActive);
       if (context.mounted) context.pop();
     }
 
@@ -125,7 +126,7 @@ class _Detail extends ConsumerWidget {
             itemBuilder: (_) => [
               PopupMenuItem(
                 value: 'archive',
-                child: Text(habit.archived
+                child: Text(habit.isNotActive
                     ? 'Return to the field'
                     : 'Rest this habit'),
               ),
@@ -148,7 +149,8 @@ class _Detail extends ConsumerWidget {
           data: (marks) {
             final streak = currentStreak(habit, marks, today);
             final best = bestStreak(habit, marks);
-            final kept = completedDayCount(habit, marks);
+            final completedDays = completedDayKeys(habit, marks);
+            final kept = completedDays.length;
             return ListView(
               padding: const EdgeInsets.all(AppSpacing.md),
               children: [
@@ -179,7 +181,8 @@ class _Detail extends ConsumerWidget {
                 else
                   ...marks.take(30).map((m) => _MarkTile(
                         habit: habit,
-                        mark: m,
+                        entry: m,
+                        dayCompleted: completedDays.contains(m.dateDay),
                         onDelete: () => deleteMark(m),
                       )),
               ],
@@ -224,31 +227,33 @@ class _StatCard extends StatelessWidget {
 }
 
 class _MarkTile extends StatelessWidget {
-  const _MarkTile(
-      {required this.habit, required this.mark, required this.onDelete});
+  const _MarkTile({
+    required this.habit,
+    required this.entry,
+    required this.dayCompleted,
+    required this.onDelete,
+  });
   final Habit habit;
-  final HabitMark mark;
+  final HabitEntry entry;
+  final bool dayCompleted;
   final VoidCallback onDelete;
   @override
   Widget build(BuildContext context) {
     final cadence = Cadence.fromName(habit.cadence);
     final label = switch (cadence) {
-      Cadence.binary => mark.completed ? 'done' : '—',
-      Cadence.count => '${mark.value}${habit.unit != null ? ' ${habit.unit}' : ''}',
-      Cadence.duration =>
-        Duration(seconds: mark.durationSecs ?? 0).toHoursLabel(),
+      Cadence.binary => dayCompleted ? 'done' : '-',
+      Cadence.count =>
+        '${entry.value}${habit.unit != null ? ' ${habit.unit}' : ''}',
+      Cadence.duration => Duration(seconds: entry.value).toHoursLabel(),
     };
     return ListTile(
       dense: true,
       leading: Icon(
-        // Count days follow the target as it is now, as the grid does.
-        (cadence == Cadence.count ? isMet(habit, mark.value) : mark.completed)
-            ? LucideIcons.check
-            : LucideIcons.minus,
+        dayCompleted ? LucideIcons.check : LucideIcons.minus,
         size: 18,
         color: Color(habit.colorValue),
       ),
-      title: Text(mark.dateDay),
+      title: Text(entry.dateDay),
       // A fat-fingered mark is no longer forever: every entry can go.
       trailing: Row(
         mainAxisSize: MainAxisSize.min,

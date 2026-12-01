@@ -22,6 +22,8 @@ part 'database.g.dart';
     MedicineLogs,
     VaccineRecords,
     HandoffNotes,
+    SyncParkedRows,
+    SyncGapDeletes,
   ],
   daos: [BabyDao, FeedingDao, SleepDao, DiaperDao, GrowthDao, MedicineDao, VaccineDao],
 )
@@ -31,7 +33,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -60,6 +62,18 @@ class AppDatabase extends _$AppDatabase {
             await m.createTable(handoffNotes);
             await _createIndices();
           }
+          if (from < 6) {
+            if (!await _tableExists('sync_parked_rows')) {
+              await m.createTable(syncParkedRows);
+            }
+            if (!await _tableExists('sync_gap_deletes')) {
+              await m.createTable(syncGapDeletes);
+            }
+            if (!await _columnExists('handoff_notes', 'log_entry_id')) {
+              await m.addColumn(handoffNotes, handoffNotes.logEntryId);
+            }
+            await _createIndices();
+          }
         },
         beforeOpen: (details) async {
           // SQLite enforces foreign keys per-connection and defaults to OFF.
@@ -84,6 +98,21 @@ class AppDatabase extends _$AppDatabase {
         'CREATE INDEX IF NOT EXISTS idx_vaccine_baby_administered ON vaccine_records (baby_id, administered_date)');
     await customStatement(
         'CREATE INDEX IF NOT EXISTS idx_handoff_baby_written ON handoff_notes (baby_id, written_at)');
+    await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_handoff_log_entry ON handoff_notes (log_entry_id)');
+  }
+
+  Future<bool> _tableExists(String name) async {
+    final rows = await customSelect(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+      variables: [Variable<String>(name)],
+    ).get();
+    return rows.isNotEmpty;
+  }
+
+  Future<bool> _columnExists(String table, String column) async {
+    final rows = await customSelect('PRAGMA table_info($table)').get();
+    return rows.any((r) => r.read<String>('name') == column);
   }
 
   Future<void> _cleanOrphanedRows() async {

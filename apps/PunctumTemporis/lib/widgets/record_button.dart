@@ -62,7 +62,7 @@ class RecordButton extends StatelessWidget {
             if (pulse != null && recording)
               AnimatedBuilder(
                 animation: pulse!,
-                builder: (_, __) => shutter(1.0 + pulse!.value * 0.1),
+                builder: (_, _) => shutter(1.0 + pulse!.value * 0.1),
               )
             else
               shutter(1.0),

@@ -77,23 +77,86 @@ class _PdfPageSpec {
   final String contentStreamAscii;
 }
 
-/// Pure-Dart PDF 1.4 generator, multi-page scan assembler, vector ink stamper,
-/// and diagonal verification watermark exporter.
+class _RawPdfObject {
+  const _RawPdfObject({
+    required this.id,
+    required this.gen,
+    required this.offset,
+    required this.bodyText,
+  });
+
+  final int id;
+  final int gen;
+  final int offset;
+  final String bodyText;
+}
+
+class _IncrementalPdfContext {
+  const _IncrementalPdfContext({
+    required this.objects,
+    required this.pageObjIds,
+    required this.pageBoxes,
+    required this.rootRef,
+    required this.prevXrefOffset,
+    required this.originalSize,
+    required this.nextObjId,
+    this.infoRef,
+    this.infoObjId,
+    this.idEntry,
+  });
+
+  final Map<int, _RawPdfObject> objects;
+  final List<int> pageObjIds;
+  final List<({double x0, double y0, double width, double height})> pageBoxes;
+  final String rootRef;
+  final int? prevXrefOffset;
+  final int originalSize;
+  final int nextObjId;
+  final String? infoRef;
+  final int? infoObjId;
+  final String? idEntry;
+}
+
+class _DictSpan {
+  const _DictSpan({
+    required this.start,
+    required this.end,
+    required this.valueStart,
+    required this.valueEnd,
+    required this.valueText,
+  });
+
+  final int start;
+  final int end;
+  final int valueStart;
+  final int valueEnd;
+  final String valueText;
+}
+
+/// Pure-Dart PDF 1.4+ incremental updater, multi-page scan assembler, vector
+/// ink stamper, and diagonal verification watermark exporter.
 ///
-/// Emits valid `%PDF-1.4` files with exact 10-digit byte-offset `xref` tables,
-/// Standard-14 Type1 fonts (`/Helvetica`, `/Helvetica-Bold`, `/Courier`),
-/// vector handwritten signature strokes (`m`/`l`/`S` path operators), exact
-/// `(pageIndex, x, y, scale)` form stamps, optional diagonal verification
-/// watermarks with metadata stripping, and a tamper-evident SHA-256 audit footer.
+/// When given a valid `%PDF-` input, [signDocument], [stampMultiPageDocument],
+/// and [exportWatermarkedCopy] preserve the entire original PDF byte stream
+/// intact as the prefix and append an ISO 32000-1 incremental update section
+/// (overlay content streams, collision-free `/FolioF1`/`/FolioF2`/`/FolioF3`
+/// Standard-14 font resources, updated `/Page` dictionaries, incremental
+/// `xref` subsections, and `/Prev` trailer pointing to the original
+/// `startxref`). Non-PDF inputs fall back cleanly to generating a standalone
+/// `%PDF-1.4` certificate.
 class PureDartPdfSigner {
   const PureDartPdfSigner();
 
   static const double _pageWidth = 612.0; // US Letter 8.5 in @ 72 pt
   static const double _pageHeight = 792.0; // US Letter 11 in @ 72 pt
+  static const String _overlayFontPrefix = 'FolioF';
 
-  /// Generates a certified single-page signed `%PDF-1.4` document containing
-  /// document metadata, optional body/OCR excerpt, vector handwritten ink
-  /// strokes, printed signer name, ISO-8601 date stamp, and SHA-256 audit footer.
+  /// Signs [originalBytes] with handwritten vector ink [strokes], printed
+  /// signer name, ISO-8601 date stamp, and tamper-evident SHA-256 audit footer.
+  ///
+  /// When [originalBytes] is a valid `%PDF-` document, preserves the original
+  /// PDF bytes intact and appends an incremental visual signature overlay onto
+  /// the final page. For non-PDF inputs, emits a certified 1-page `%PDF-1.4`.
   SignedPdfResult signDocument({
     required String documentTitle,
     required String documentId,
@@ -122,7 +185,53 @@ class PureDartPdfSigner {
     final auditMaterial =
         'folio.sig.v1|$documentId|$originalHash|$cleanSigner|$signedIso|$strokeCanonical';
     final auditHash = sha256.convert(utf8.encode(auditMaterial)).toString();
+    final inkRgb = _parseHexRgb(inkHex);
 
+    // True PDF incremental update when input is a real PDF.
+    final pdfContext = _inspectPdfForIncrementalUpdate(originalBytes);
+    if (pdfContext != null) {
+      final finalPageIdx = pdfContext.pageObjIds.length - 1;
+      final box = pdfContext.pageBoxes[finalPageIdx];
+      final overlayBuf = StringBuffer();
+      if (box.x0 != 0.0 || box.y0 != 0.0) {
+        overlayBuf.writeln(
+          '1 0 0 1 ${box.x0.toStringAsFixed(2)} ${box.y0.toStringAsFixed(2)} cm',
+        );
+      }
+      _writeIncrementalSignatureOverlay(
+        overlayBuf,
+        pageWidth: box.width,
+        pageHeight: box.height,
+        signerName: cleanSigner,
+        signedIso: signedIso,
+        auditHash: auditHash,
+        originalHash: originalHash,
+        strokes: validStrokes,
+        inkRgb: inkRgb,
+        fontPrefix: _overlayFontPrefix,
+      );
+
+      final pdfBytes = _applyIncrementalOverlays(
+        originalBytes: originalBytes,
+        context: pdfContext,
+        pageOverlays: <int, String>{finalPageIdx: overlayBuf.toString()},
+        stripMetadata: false,
+      );
+
+      return SignedPdfResult(
+        pdfBytes: pdfBytes,
+        pdfSha256Hex: sha256.convert(pdfBytes).toString(),
+        auditHashHex: auditHash,
+        originalDocumentSha256Hex: originalHash,
+        signedAtIso8601: signedIso,
+        signerName: cleanSigner,
+        strokeCount: validStrokes.length,
+        pageCount: pdfContext.pageObjIds.length,
+        stampCount: 1,
+      );
+    }
+
+    // Clean standalone fallback for non-PDF inputs (plain text, notes, etc.).
     final contentStream = _buildCertifiedSignPageStream(
       documentTitle: documentTitle,
       documentId: documentId,
@@ -134,7 +243,7 @@ class PureDartPdfSigner {
       signedIso: signedIso,
       auditHash: auditHash,
       strokes: validStrokes,
-      inkRgb: _parseHexRgb(inkHex),
+      inkRgb: inkRgb,
     );
 
     final pdfBytes = _assembleMultiPagePdf14(
@@ -209,6 +318,10 @@ class PureDartPdfSigner {
   /// Burns exact `(pageIndex, x, y, scale)` interactive stamps (signatures,
   /// initials, dates, checkmarks, custom form text fields) onto a multi-page
   /// document and appends a tamper-evident SHA-256 audit footer on the final page.
+  ///
+  /// When [originalBytes] is a valid `%PDF-` document, preserves the original
+  /// PDF bytes, pages, images, forms, and fonts byte-for-byte as the prefix
+  /// and appends stamps as true incremental overlay streams.
   SignedPdfResult stampMultiPageDocument({
     required String documentTitle,
     required String documentId,
@@ -244,6 +357,84 @@ class PureDartPdfSigner {
       totalStrokes += s.strokes.where((st) => st.points.isNotEmpty).length;
     }
 
+    final hasWatermark =
+        watermarkText != null && watermarkText.trim().isNotEmpty;
+
+    // True PDF incremental update when originalBytes is a real PDF.
+    final pdfContext = _inspectPdfForIncrementalUpdate(originalBytes);
+    if (pdfContext != null) {
+      final totalPages = pdfContext.pageObjIds.length;
+      final overlays = <int, String>{};
+
+      for (var idx = 0; idx < totalPages; idx++) {
+        final box = pdfContext.pageBoxes[idx];
+        final pageStamps = stamps.where((s) => s.pageIndex == idx).toList();
+        final isFinalPage = idx == totalPages - 1;
+        if (pageStamps.isEmpty && !hasWatermark && !isFinalPage) {
+          continue;
+        }
+
+        final buf = StringBuffer();
+        if (box.x0 != 0.0 || box.y0 != 0.0) {
+          buf.writeln(
+            '1 0 0 1 ${box.x0.toStringAsFixed(2)} ${box.y0.toStringAsFixed(2)} cm',
+          );
+        }
+        for (final stamp in pageStamps) {
+          _writePlacedStamp(
+            buf,
+            stamp: stamp,
+            pageWidth: box.width,
+            pageHeight: box.height,
+            fontPrefix: _overlayFontPrefix,
+          );
+        }
+        if (hasWatermark) {
+          _writeDiagonalWatermark(
+            buf,
+            text: watermarkText.trim(),
+            pageWidth: box.width,
+            pageHeight: box.height,
+            fontPrefix: _overlayFontPrefix,
+          );
+        }
+        if (isFinalPage) {
+          _writeCompactAuditFooter(
+            buf,
+            pageWidth: box.width,
+            signerName: cleanSigner,
+            signedIso: signedIso,
+            auditHash: auditHash,
+            originalHash: originalHash,
+            stampCount: stamps.length,
+            fontPrefix: _overlayFontPrefix,
+          );
+        }
+        overlays[idx] = buf.toString();
+      }
+
+      final pdfBytes = _applyIncrementalOverlays(
+        originalBytes: originalBytes,
+        context: pdfContext,
+        pageOverlays: overlays,
+        stripMetadata: stripMetadata,
+      );
+
+      return SignedPdfResult(
+        pdfBytes: pdfBytes,
+        pdfSha256Hex: sha256.convert(pdfBytes).toString(),
+        auditHashHex: auditHash,
+        originalDocumentSha256Hex: originalHash,
+        signedAtIso8601: signedIso,
+        signerName: cleanSigner,
+        strokeCount: totalStrokes,
+        pageCount: totalPages,
+        stampCount: stamps.length,
+        isWatermarked: hasWatermark,
+      );
+    }
+
+    // Fallback for non-PDF synthetic inputs.
     final specs = <_PdfPageSpec>[];
     for (var idx = 0; idx < pages.length; idx++) {
       final page = pages[idx];
@@ -273,7 +464,7 @@ class PureDartPdfSigner {
         );
       }
 
-      if (watermarkText != null && watermarkText.trim().isNotEmpty) {
+      if (hasWatermark) {
         _writeDiagonalWatermark(
           buf,
           text: watermarkText.trim(),
@@ -320,22 +511,29 @@ class PureDartPdfSigner {
       strokeCount: totalStrokes,
       pageCount: specs.length,
       stampCount: stamps.length,
-      isWatermarked: watermarkText != null && watermarkText.trim().isNotEmpty,
+      isWatermarked: hasWatermark,
     );
   }
 
-  /// Exports a verification copy of [pages] with a diagonal watermark burned
+  /// Exports a verification copy of a document with a diagonal watermark burned
   /// across every page and optional `/Info` metadata stripping for safe sharing
   /// with schools, clinics, or landlords.
+  ///
+  /// When [originalBytes] is provided and is a valid `%PDF-` document,
+  /// preserves the original PDF byte stream intact as the prefix and appends
+  /// an incremental watermark overlay across every page.
   Uint8List exportWatermarkedCopy({
     required String documentTitle,
     required List<ParsedPdfPage> pages,
     required DateTime exportedAt,
+    Uint8List? originalBytes,
     String? customWatermarkText,
     bool stripMetadata = true,
   }) {
-    if (pages.isEmpty) {
-      throw ArgumentError('At least one page is required for watermarked export');
+    if (pages.isEmpty && (originalBytes == null || originalBytes.isEmpty)) {
+      throw ArgumentError(
+        'At least one page is required for watermarked export',
+      );
     }
 
     final utc = exportedAt.toUtc();
@@ -345,6 +543,42 @@ class PureDartPdfSigner {
             customWatermarkText.trim().isNotEmpty)
         ? customWatermarkText.trim()
         : 'COPY - FOR VERIFICATION ONLY - $dateStr';
+
+    if (originalBytes != null) {
+      final pdfContext = _inspectPdfForIncrementalUpdate(originalBytes);
+      if (pdfContext != null) {
+        final overlays = <int, String>{};
+        for (var i = 0; i < pdfContext.pageObjIds.length; i++) {
+          final box = pdfContext.pageBoxes[i];
+          final buf = StringBuffer();
+          if (box.x0 != 0.0 || box.y0 != 0.0) {
+            buf.writeln(
+              '1 0 0 1 ${box.x0.toStringAsFixed(2)} ${box.y0.toStringAsFixed(2)} cm',
+            );
+          }
+          _writeDiagonalWatermark(
+            buf,
+            text: watermark,
+            pageWidth: box.width,
+            pageHeight: box.height,
+            fontPrefix: _overlayFontPrefix,
+          );
+          overlays[i] = buf.toString();
+        }
+        return _applyIncrementalOverlays(
+          originalBytes: originalBytes,
+          context: pdfContext,
+          pageOverlays: overlays,
+          stripMetadata: stripMetadata,
+        );
+      }
+    }
+
+    if (pages.isEmpty) {
+      throw ArgumentError(
+        'At least one page is required for watermarked export',
+      );
+    }
 
     final specs = <_PdfPageSpec>[];
     for (var i = 0; i < pages.length; i++) {
@@ -388,34 +622,938 @@ class PureDartPdfSigner {
     );
   }
 
-  /// Verifies basic structural integrity of a generated `%PDF-1.4` byte buffer,
-  /// checking header, `xref`, `startxref`, `%%EOF`, and exact object offsets.
+  /// Verifies structural integrity of a single-revision or incrementally
+  /// updated `%PDF-` byte buffer, validating `%PDF-` header, `%%EOF`,
+  /// `startxref`, all chained `/Prev` `xref` tables, subsection object headers,
+  /// and exact 10-digit byte offsets for every in-use indirect object.
   static bool verifyPdfStructure(Uint8List bytes) {
     final text = latin1.decode(bytes, allowInvalid: true);
-    if (!text.startsWith('%PDF-1.4\n')) return false;
+    if (!RegExp(r'^%PDF-[12]\.\d').hasMatch(text)) return false;
     if (!text.trimRight().endsWith('%%EOF')) return false;
 
-    final startXrefMatch = RegExp(r'startxref\n(\d+)\n%%EOF').firstMatch(text);
-    if (startXrefMatch == null) return false;
-    final xrefOffset = int.tryParse(startXrefMatch.group(1)!);
-    if (xrefOffset == null || xrefOffset <= 0 || xrefOffset >= bytes.length) {
-      return false;
-    }
-    final tail = text.substring(xrefOffset);
-    if (!tail.startsWith('xref\n')) return false;
+    final startXrefMatches =
+        RegExp(r'startxref\r?\n(\d+)\r?\n%%EOF').allMatches(text).toList();
+    if (startXrefMatches.isEmpty) return false;
 
-    final entryMatches = RegExp(r'^(\d{10}) 00000 n $', multiLine: true)
-        .allMatches(tail)
-        .toList();
-    if (entryMatches.isEmpty) return false;
+    int? currentXrefOffset = int.tryParse(startXrefMatches.last.group(1)!);
+    final visitedXrefs = <int>{};
+    var verifiedObjects = 0;
+    var isNewestTrailer = true;
 
-    for (var i = 0; i < entryMatches.length; i++) {
-      final offset = int.parse(entryMatches[i].group(1)!);
-      if (offset <= 0 || offset >= bytes.length) return false;
-      final expectedHeader = '${i + 1} 0 obj';
-      if (!text.startsWith(expectedHeader, offset)) return false;
+    while (currentXrefOffset != null) {
+      if (currentXrefOffset <= 0 || currentXrefOffset >= bytes.length) {
+        return false;
+      }
+      if (!visitedXrefs.add(currentXrefOffset)) {
+        return false; // Cycle in /Prev chain.
+      }
+
+      final tail = text.substring(currentXrefOffset);
+      final xrefHeader = RegExp(r'^xref\r?\n').firstMatch(tail);
+      if (xrefHeader == null) return false;
+
+      final trailerIdx = tail.indexOf('trailer');
+      if (trailerIdx < 0) return false;
+
+      final xrefBody = tail.substring(xrefHeader.end, trailerIdx);
+      final lines = xrefBody
+          .split(RegExp(r'\r?\n'))
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+      if (lines.isEmpty) return false;
+
+      var lineIdx = 0;
+      while (lineIdx < lines.length) {
+        final subHeader =
+            RegExp(r'^(\d+)\s+(\d+)\s*$').firstMatch(lines[lineIdx]);
+        if (subHeader == null) return false;
+        final startObjId = int.parse(subHeader.group(1)!);
+        final count = int.parse(subHeader.group(2)!);
+        lineIdx++;
+        if (lineIdx + count > lines.length) return false;
+
+        for (var i = 0; i < count; i++) {
+          final entryMatch = RegExp(r'^(\d{10}) (\d{5}) ([nf])\s*$')
+              .firstMatch(lines[lineIdx + i]);
+          if (entryMatch == null) return false;
+          if (entryMatch.group(3) == 'n') {
+            final offset = int.parse(entryMatch.group(1)!);
+            final gen = int.parse(entryMatch.group(2)!);
+            final objId = startObjId + i;
+            if (offset <= 0 || offset >= bytes.length) return false;
+            final expectedHeader = '$objId $gen obj';
+            if (!text.startsWith(expectedHeader, offset)) return false;
+            verifiedObjects++;
+          }
+        }
+        lineIdx += count;
+      }
+
+      final afterTrailer = tail.substring(trailerIdx + 'trailer'.length);
+      final trailerDict = _extractOuterDict(afterTrailer);
+      if (trailerDict == null) return false;
+      if (isNewestTrailer) {
+        if (!trailerDict.text.contains('/Size') ||
+            !trailerDict.text.contains('/Root')) {
+          return false;
+        }
+        isNewestTrailer = false;
+      }
+
+      final prevMatch = RegExp(r'/Prev\s+(\d+)').firstMatch(trailerDict.text);
+      if (prevMatch != null) {
+        final prevOffset = int.tryParse(prevMatch.group(1)!);
+        if (prevOffset == null || prevOffset >= currentXrefOffset) {
+          return false;
+        }
+        currentXrefOffset = prevOffset;
+      } else {
+        currentXrefOffset = null;
+      }
     }
-    return true;
+
+    return verifiedObjects > 0;
+  }
+
+  /// Inspects an existing `%PDF-` byte stream so an incremental update can be
+  /// appended without modifying any prefix bytes.
+  static _IncrementalPdfContext? _inspectPdfForIncrementalUpdate(
+    Uint8List originalBytes,
+  ) {
+    if (!PureDartPdfParser.isPdfBytes(originalBytes)) return null;
+    final latin = latin1.decode(originalBytes, allowInvalid: true);
+
+    final objects = <int, _RawPdfObject>{};
+    var maxObjId = 0;
+    final headerPattern = RegExp(r'(?:^|[\r\n])(\d+)\s+(\d+)\s+obj\b');
+    final matches = headerPattern.allMatches(latin).toList();
+    for (var i = 0; i < matches.length; i++) {
+      final m = matches[i];
+      final objId = int.tryParse(m.group(1)!);
+      final gen = int.tryParse(m.group(2)!);
+      if (objId == null || gen == null) continue;
+      if (objId > maxObjId) maxObjId = objId;
+
+      // Exact byte offset of "$objId $gen obj" (skipping any leading CR/LF).
+      var objOffset = m.start;
+      while (objOffset < m.end &&
+          (latin.codeUnitAt(objOffset) == 0x0A ||
+              latin.codeUnitAt(objOffset) == 0x0D)) {
+        objOffset++;
+      }
+
+      final bodyStart = m.end;
+      final nextObjStart =
+          i + 1 < matches.length ? matches[i + 1].start : latin.length;
+      final endObjIdx = latin.indexOf('endobj', bodyStart);
+      final bodyEnd = (endObjIdx >= 0 && endObjIdx < nextObjStart)
+          ? endObjIdx
+          : nextObjStart;
+      if (bodyEnd <= bodyStart) continue;
+
+      objects[objId] = _RawPdfObject(
+        id: objId,
+        gen: gen,
+        offset: objOffset,
+        bodyText: latin.substring(bodyStart, bodyEnd),
+      );
+    }
+    if (objects.isEmpty) return null;
+
+    // Locate the latest startxref offset (when present).
+    int? prevXrefOffset;
+    final startXrefMatches =
+        RegExp(r'startxref\r?\n(\d+)\r?\n%%EOF').allMatches(latin).toList();
+    if (startXrefMatches.isNotEmpty) {
+      final parsed = int.tryParse(startXrefMatches.last.group(1)!);
+      if (parsed != null && parsed > 0 && parsed < originalBytes.length) {
+        prevXrefOffset = parsed;
+      }
+    }
+
+    // Locate the latest trailer dictionary (when present).
+    String? rootRef;
+    int? trailerSize;
+    String? infoRef;
+    int? infoObjId;
+    String? idEntry;
+
+    final trailerPositions = RegExp(r'\btrailer\b').allMatches(latin).toList();
+    if (trailerPositions.isNotEmpty) {
+      final afterLastTrailer = latin.substring(trailerPositions.last.end);
+      final dict = _extractOuterDict(afterLastTrailer);
+      if (dict != null) {
+        final rootMatch =
+            RegExp(r'/Root\s+(\d+\s+\d+\s+R)').firstMatch(dict.text);
+        rootRef = rootMatch?.group(1);
+
+        final sizeMatch = RegExp(r'/Size\s+(\d+)').firstMatch(dict.text);
+        if (sizeMatch != null) {
+          trailerSize = int.tryParse(sizeMatch.group(1)!);
+        }
+
+        final infoMatch =
+            RegExp(r'/Info\s+((\d+)\s+\d+\s+R)').firstMatch(dict.text);
+        if (infoMatch != null) {
+          infoRef = infoMatch.group(1);
+          infoObjId = int.tryParse(infoMatch.group(2)!);
+        }
+
+        final idMatch = RegExp(r'/ID\s*\[[^\]]*\]').firstMatch(dict.text);
+        idEntry = idMatch?.group(0);
+      }
+    }
+
+    // Fallback: locate /Type /Catalog if trailer was omitted or in an xref stream.
+    if (rootRef == null) {
+      for (final obj in objects.values) {
+        if (RegExp(r'/Type\s*/Catalog\b').hasMatch(obj.bodyText)) {
+          rootRef = '${obj.id} ${obj.gen} R';
+          break;
+        }
+      }
+    }
+    if (rootRef == null) return null;
+
+    final rootId = int.tryParse(rootRef.split(RegExp(r'\s+')).first);
+    if (rootId == null || !objects.containsKey(rootId)) return null;
+
+    // Walk /Catalog -> /Pages -> /Kids to obtain ordered page object IDs.
+    final pageObjIds = _resolvePageObjectIds(rootId, objects);
+    if (pageObjIds.isEmpty) return null;
+
+    final pageBoxes = <({double x0, double y0, double width, double height})>[];
+    for (final pageId in pageObjIds) {
+      final pageObj = objects[pageId];
+      if (pageObj == null) return null;
+      pageBoxes.add(_resolvePageMediaBox(pageObj, objects));
+    }
+
+    final effectiveOriginalSize = math.max(trailerSize ?? 0, maxObjId + 1);
+    return _IncrementalPdfContext(
+      objects: objects,
+      pageObjIds: pageObjIds,
+      pageBoxes: pageBoxes,
+      rootRef: rootRef,
+      prevXrefOffset: prevXrefOffset,
+      originalSize: effectiveOriginalSize,
+      nextObjId: effectiveOriginalSize,
+      infoRef: infoRef,
+      infoObjId: infoObjId,
+      idEntry: idEntry,
+    );
+  }
+
+  static List<int> _resolvePageObjectIds(
+    int rootId,
+    Map<int, _RawPdfObject> objects,
+  ) {
+    final catalog = objects[rootId];
+    if (catalog == null) return const [];
+
+    final visited = <int>{};
+    final result = <int>[];
+
+    void walk(int objId) {
+      if (!visited.add(objId)) return;
+      final obj = objects[objId];
+      if (obj == null) return;
+      if (RegExp(r'/Type\s*/Pages\b').hasMatch(obj.bodyText)) {
+        final kidsMatch =
+            RegExp(r'/Kids\s*\[([^\]]*)\]').firstMatch(obj.bodyText);
+        if (kidsMatch != null) {
+          for (final ref
+              in RegExp(r'(\d+)\s+\d+\s+R').allMatches(kidsMatch.group(1)!)) {
+            final childId = int.tryParse(ref.group(1)!);
+            if (childId != null) walk(childId);
+          }
+        }
+      } else if (RegExp(r'/Type\s*/Page\b(?!s)').hasMatch(obj.bodyText)) {
+        result.add(objId);
+      }
+    }
+
+    final pagesRef =
+        RegExp(r'/Pages\s+(\d+)\s+\d+\s+R').firstMatch(catalog.bodyText);
+    if (pagesRef != null) {
+      final pagesRootId = int.tryParse(pagesRef.group(1)!);
+      if (pagesRootId != null) walk(pagesRootId);
+    }
+    return result;
+  }
+
+  static ({double x0, double y0, double width, double height})
+      _resolvePageMediaBox(
+    _RawPdfObject pageObj,
+    Map<int, _RawPdfObject> objects,
+  ) {
+    _RawPdfObject? current = pageObj;
+    final seen = <int>{};
+    while (current != null && seen.add(current.id)) {
+      final match = RegExp(
+        r'/MediaBox\s*\[\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\]',
+      ).firstMatch(current.bodyText);
+      if (match != null) {
+        final x0 = double.tryParse(match.group(1)!) ?? 0.0;
+        final y0 = double.tryParse(match.group(2)!) ?? 0.0;
+        final x1 = double.tryParse(match.group(3)!) ?? _pageWidth;
+        final y1 = double.tryParse(match.group(4)!) ?? _pageHeight;
+        final width = (x1 - x0).abs();
+        final height = (y1 - y0).abs();
+        if (width > 20 && height > 20) {
+          return (
+            x0: math.min(x0, x1),
+            y0: math.min(y0, y1),
+            width: width,
+            height: height,
+          );
+        }
+      }
+      final parentRef =
+          RegExp(r'/Parent\s+(\d+)\s+\d+\s+R').firstMatch(current.bodyText);
+      if (parentRef == null) break;
+      final parentId = int.tryParse(parentRef.group(1)!);
+      current = parentId == null ? null : objects[parentId];
+    }
+    return (x0: 0.0, y0: 0.0, width: _pageWidth, height: _pageHeight);
+  }
+
+  /// Appends an ISO 32000-1 incremental update to [originalBytes] preserving
+  /// [originalBytes] verbatim as the prefix.
+  static Uint8List _applyIncrementalOverlays({
+    required Uint8List originalBytes,
+    required _IncrementalPdfContext context,
+    required Map<int, String> pageOverlays,
+    required bool stripMetadata,
+  }) {
+    final out = BytesBuilder(copy: false);
+    out.add(originalBytes);
+    if (originalBytes.isEmpty ||
+        (originalBytes.last != 0x0A && originalBytes.last != 0x0D)) {
+      out.add(const [0x0A]);
+    }
+
+    var nextObjId = context.nextObjId;
+    final updatedObjects = <int, String>{};
+
+    int allocObj(String body) {
+      final id = nextObjId++;
+      updatedObjects[id] = body;
+      return id;
+    }
+
+    // Shared collision-free Standard-14 fonts for Folio overlay content streams.
+    final font1Id = allocObj(
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    );
+    final font2Id = allocObj(
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
+    );
+    final font3Id = allocObj(
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+    );
+
+    // Shared graphics-state push stream so original page transforms cannot skew overlays.
+    const qStreamContent = 'q\n';
+    final qStreamBytes = latin1.encode(qStreamContent);
+    final qStreamId = allocObj(
+      '<< /Length ${qStreamBytes.length} >>\nstream\n$qStreamContent\nendstream',
+    );
+
+    final fontAdditions =
+        '/${_overlayFontPrefix}1 $font1Id 0 R /${_overlayFontPrefix}2 $font2Id 0 R /${_overlayFontPrefix}3 $font3Id 0 R';
+
+    final sortedPageIndices = pageOverlays.keys.toList()..sort();
+    for (final pageIndex in sortedPageIndices) {
+      if (pageIndex < 0 || pageIndex >= context.pageObjIds.length) continue;
+      final pageObjId = context.pageObjIds[pageIndex];
+      final pageObj = context.objects[pageObjId];
+      if (pageObj == null) continue;
+
+      final outerDict = _extractOuterDict(pageObj.bodyText);
+      if (outerDict == null) continue;
+      var updatedPageDict = outerDict.text;
+
+      // 1. Determine existing /Contents refs and build the overlay stream.
+      final contentsSpan = _findTopLevelDictEntry(updatedPageDict, 'Contents');
+      final existingRefs = <String>[];
+      if (contentsSpan != null) {
+        final val = contentsSpan.valueText.trim();
+        if (val.startsWith('[')) {
+          for (final ref in RegExp(r'\d+\s+\d+\s+R').allMatches(val)) {
+            existingRefs.add(ref.group(0)!);
+          }
+        } else {
+          final single = RegExp(r'^\d+\s+\d+\s+R$').firstMatch(val);
+          if (single != null) {
+            existingRefs.add(single.group(0)!);
+          }
+        }
+      }
+
+      final overlayBody = pageOverlays[pageIndex]!;
+      final wrappedOverlay = existingRefs.isNotEmpty
+          ? 'Q\nq\n$overlayBody\nQ\n'
+          : 'q\n$overlayBody\nQ\n';
+      final overlayBytes = latin1.encode(wrappedOverlay);
+      final overlayObjId = allocObj(
+        '<< /Length ${overlayBytes.length} >>\nstream\n$wrappedOverlay\nendstream',
+      );
+
+      final newContentsValue = existingRefs.isNotEmpty
+          ? '[$qStreamId 0 R ${existingRefs.join(' ')} $overlayObjId 0 R]'
+          : '[$overlayObjId 0 R]';
+
+      if (contentsSpan != null) {
+        updatedPageDict =
+            '${updatedPageDict.substring(0, contentsSpan.valueStart)}'
+            '$newContentsValue'
+            '${updatedPageDict.substring(contentsSpan.valueEnd)}';
+      } else {
+        updatedPageDict = _insertIntoDict(
+          updatedPageDict,
+          '/Contents $newContentsValue',
+        );
+      }
+
+      // 2. Merge collision-free overlay fonts into /Resources without losing existing entries.
+      updatedPageDict = _mergeOverlayFontsIntoPageDict(
+        pageDict: updatedPageDict,
+        pageObj: pageObj,
+        objects: context.objects,
+        fontAdditions: fontAdditions,
+        allocObj: allocObj,
+      );
+
+      updatedObjects[pageObjId] = updatedPageDict;
+    }
+
+    // When metadata stripping is requested, shadow any original /Info object with an empty dict.
+    if (stripMetadata && context.infoObjId != null) {
+      updatedObjects[context.infoObjId!] = '<< >>';
+    }
+
+    // Write all updated and newly allocated objects in deterministic ID order.
+    final writtenOffsets = <int, int>{};
+    final writtenIds = updatedObjects.keys.toList()..sort();
+    for (final objId in writtenIds) {
+      writtenOffsets[objId] = out.length;
+      final gen = context.objects[objId]?.gen ?? 0;
+      out.add(latin1.encode('$objId $gen obj\n${updatedObjects[objId]}\nendobj\n'));
+    }
+
+    final newXrefOffset = out.length;
+    final newSize = math.max(context.originalSize, nextObjId);
+
+    if (context.prevXrefOffset != null) {
+      // Standard ISO 32000-1 incremental xref table with contiguous subsections.
+      out.add(latin1.encode('xref\n'));
+      var i = 0;
+      while (i < writtenIds.length) {
+        final startId = writtenIds[i];
+        var endIdx = i;
+        while (endIdx + 1 < writtenIds.length &&
+            writtenIds[endIdx + 1] == writtenIds[endIdx] + 1) {
+          endIdx++;
+        }
+        final count = endIdx - i + 1;
+        out.add(latin1.encode('$startId $count\n'));
+        for (var k = i; k <= endIdx; k++) {
+          final id = writtenIds[k];
+          final gen = context.objects[id]?.gen ?? 0;
+          final paddedOffset = writtenOffsets[id]!.toString().padLeft(10, '0');
+          final paddedGen = gen.toString().padLeft(5, '0');
+          out.add(latin1.encode('$paddedOffset $paddedGen n \n'));
+        }
+        i = endIdx + 1;
+      }
+    } else {
+      // Fallback for xref-less minimal PDFs: emit a complete xref table covering all objects.
+      final allOffsets = <int, ({int offset, int gen})>{
+        for (final entry in context.objects.entries)
+          entry.key: (offset: entry.value.offset, gen: entry.value.gen),
+        for (final entry in writtenOffsets.entries)
+          entry.key: (
+            offset: entry.value,
+            gen: context.objects[entry.key]?.gen ?? 0,
+          ),
+      };
+      out.add(latin1.encode('xref\n0 $newSize\n'));
+      out.add(latin1.encode('0000000000 65535 f \n'));
+      for (var id = 1; id < newSize; id++) {
+        final rec = allOffsets[id];
+        if (rec == null) {
+          out.add(latin1.encode('0000000000 65535 f \n'));
+        } else {
+          final paddedOffset = rec.offset.toString().padLeft(10, '0');
+          final paddedGen = rec.gen.toString().padLeft(5, '0');
+          out.add(latin1.encode('$paddedOffset $paddedGen n \n'));
+        }
+      }
+    }
+
+    final trailerBuf = StringBuffer('<< /Size $newSize /Root ${context.rootRef}');
+    if (!stripMetadata && context.infoRef != null) {
+      trailerBuf.write(' /Info ${context.infoRef}');
+    }
+    if (context.idEntry != null) {
+      trailerBuf.write(' ${context.idEntry}');
+    }
+    if (context.prevXrefOffset != null) {
+      trailerBuf.write(' /Prev ${context.prevXrefOffset}');
+    }
+    trailerBuf.write(' >>');
+
+    out.add(
+      latin1.encode(
+        'trailer\n'
+        '$trailerBuf\n'
+        'startxref\n'
+        '$newXrefOffset\n'
+        '%%EOF\n',
+      ),
+    );
+    return out.takeBytes();
+  }
+
+  static String _mergeOverlayFontsIntoPageDict({
+    required String pageDict,
+    required _RawPdfObject pageObj,
+    required Map<int, _RawPdfObject> objects,
+    required String fontAdditions,
+    required int Function(String body) allocObj,
+  }) {
+    final resSpan = _findTopLevelDictEntry(pageDict, 'Resources');
+    if (resSpan != null) {
+      final resVal = resSpan.valueText.trim();
+      if (resVal.startsWith('<<')) {
+        final mergedRes = _mergeFontsIntoResourcesDict(
+          resourcesDict: resVal,
+          objects: objects,
+          fontAdditions: fontAdditions,
+          allocObj: allocObj,
+        );
+        return '${pageDict.substring(0, resSpan.valueStart)}'
+            '$mergedRes'
+            '${pageDict.substring(resSpan.valueEnd)}';
+      }
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(resVal);
+      if (refMatch != null) {
+        final resId = int.tryParse(refMatch.group(1)!);
+        final resObj = resId == null ? null : objects[resId];
+        final resDict = resObj == null ? null : _extractOuterDict(resObj.bodyText);
+        if (resDict != null) {
+          final mergedRes = _mergeFontsIntoResourcesDict(
+            resourcesDict: resDict.text,
+            objects: objects,
+            fontAdditions: fontAdditions,
+            allocObj: allocObj,
+          );
+          final newResId = allocObj(mergedRes);
+          return '${pageDict.substring(0, resSpan.valueStart)}'
+              '$newResId 0 R'
+              '${pageDict.substring(resSpan.valueEnd)}';
+        }
+      }
+    }
+
+    // Check if an ancestor /Pages node defines inherited /Resources.
+    final inheritedRes = _findInheritedResourcesDict(pageObj, objects);
+    if (inheritedRes != null) {
+      final mergedRes = _mergeFontsIntoResourcesDict(
+        resourcesDict: inheritedRes,
+        objects: objects,
+        fontAdditions: fontAdditions,
+        allocObj: allocObj,
+      );
+      return _insertIntoDict(pageDict, '/Resources $mergedRes');
+    }
+
+    return _insertIntoDict(
+      pageDict,
+      '/Resources << /Font << $fontAdditions >> >>',
+    );
+  }
+
+  static String? _findInheritedResourcesDict(
+    _RawPdfObject pageObj,
+    Map<int, _RawPdfObject> objects,
+  ) {
+    _RawPdfObject? current = pageObj;
+    final seen = <int>{};
+    while (current != null && seen.add(current.id)) {
+      final parentRef =
+          RegExp(r'/Parent\s+(\d+)\s+\d+\s+R').firstMatch(current.bodyText);
+      if (parentRef == null) break;
+      final parentId = int.tryParse(parentRef.group(1)!);
+      current = parentId == null ? null : objects[parentId];
+      if (current == null) break;
+      final outer = _extractOuterDict(current.bodyText);
+      if (outer == null) continue;
+      final resSpan = _findTopLevelDictEntry(outer.text, 'Resources');
+      if (resSpan == null) continue;
+      final val = resSpan.valueText.trim();
+      if (val.startsWith('<<')) return val;
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(val);
+      if (refMatch != null) {
+        final refId = int.tryParse(refMatch.group(1)!);
+        final target = refId == null ? null : objects[refId];
+        final targetDict =
+            target == null ? null : _extractOuterDict(target.bodyText);
+        if (targetDict != null) return targetDict.text;
+      }
+    }
+    return null;
+  }
+
+  static String _mergeFontsIntoResourcesDict({
+    required String resourcesDict,
+    required Map<int, _RawPdfObject> objects,
+    required String fontAdditions,
+    required int Function(String body) allocObj,
+  }) {
+    final fontSpan = _findTopLevelDictEntry(resourcesDict, 'Font');
+    if (fontSpan == null) {
+      return _insertIntoDict(resourcesDict, '/Font << $fontAdditions >>');
+    }
+
+    final val = fontSpan.valueText.trim();
+    if (val.startsWith('<<')) {
+      final cleaned = _stripPriorOverlayFontEntries(val);
+      final mergedFont = _insertIntoDict(cleaned, fontAdditions);
+      return '${resourcesDict.substring(0, fontSpan.valueStart)}'
+          '$mergedFont'
+          '${resourcesDict.substring(fontSpan.valueEnd)}';
+    }
+
+    final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(val);
+    if (refMatch != null) {
+      final fontDictId = int.tryParse(refMatch.group(1)!);
+      final fontObj = fontDictId == null ? null : objects[fontDictId];
+      final fontDict =
+          fontObj == null ? null : _extractOuterDict(fontObj.bodyText);
+      if (fontDict != null) {
+        final cleaned = _stripPriorOverlayFontEntries(fontDict.text);
+        final mergedFont = _insertIntoDict(cleaned, fontAdditions);
+        final newFontDictId = allocObj(mergedFont);
+        return '${resourcesDict.substring(0, fontSpan.valueStart)}'
+            '$newFontDictId 0 R'
+            '${resourcesDict.substring(fontSpan.valueEnd)}';
+      }
+    }
+
+    return _insertIntoDict(resourcesDict, '/Font << $fontAdditions >>');
+  }
+
+  static String _stripPriorOverlayFontEntries(String fontDict) {
+    return fontDict.replaceAll(
+      RegExp('/$_overlayFontPrefix[123]\\s+\\d+\\s+\\d+\\s+R'),
+      '',
+    );
+  }
+
+  static String _insertIntoDict(String dict, String entry) {
+    final closeIdx = dict.lastIndexOf('>>');
+    if (closeIdx < 0) return dict;
+    final prefix = dict.substring(0, closeIdx).trimRight();
+    return '$prefix $entry >>';
+  }
+
+  static ({int start, int end, String text})? _extractOuterDict(String source) {
+    final start = source.indexOf('<<');
+    if (start < 0) return null;
+    final end = _scanBalancedDictEnd(source, start);
+    if (end < 0) return null;
+    return (start: start, end: end, text: source.substring(start, end));
+  }
+
+  static int _scanBalancedDictEnd(String s, int openIdx) {
+    var depth = 0;
+    var i = openIdx;
+    while (i < s.length) {
+      final ch = s.codeUnitAt(i);
+      if (ch == 0x28) {
+        // '(' literal string
+        i = _scanLiteralStringEnd(s, i);
+        continue;
+      }
+      if (ch == 0x25) {
+        // '%' comment until EOL
+        while (i < s.length &&
+            s.codeUnitAt(i) != 0x0A &&
+            s.codeUnitAt(i) != 0x0D) {
+          i++;
+        }
+        continue;
+      }
+      if (ch == 0x3C && i + 1 < s.length && s.codeUnitAt(i + 1) == 0x3C) {
+        depth++;
+        i += 2;
+        continue;
+      }
+      if (ch == 0x3E && i + 1 < s.length && s.codeUnitAt(i + 1) == 0x3E) {
+        depth--;
+        i += 2;
+        if (depth == 0) return i;
+        continue;
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  static int _scanLiteralStringEnd(String s, int openIdx) {
+    var depth = 0;
+    var i = openIdx;
+    while (i < s.length) {
+      final ch = s.codeUnitAt(i);
+      if (ch == 0x5C) {
+        i += 2;
+        continue;
+      }
+      if (ch == 0x28) {
+        depth++;
+      } else if (ch == 0x29) {
+        depth--;
+        if (depth == 0) return i + 1;
+      }
+      i++;
+    }
+    return s.length;
+  }
+
+  static int _scanBalancedArrayEnd(String s, int openIdx) {
+    var depth = 0;
+    var i = openIdx;
+    while (i < s.length) {
+      final ch = s.codeUnitAt(i);
+      if (ch == 0x28) {
+        i = _scanLiteralStringEnd(s, i);
+        continue;
+      }
+      if (ch == 0x5B) {
+        depth++;
+      } else if (ch == 0x5D) {
+        depth--;
+        if (depth == 0) return i + 1;
+      }
+      i++;
+    }
+    return s.length;
+  }
+
+  static bool _isPdfWhitespace(int code) =>
+      code == 0x20 ||
+      code == 0x09 ||
+      code == 0x0A ||
+      code == 0x0D ||
+      code == 0x0C ||
+      code == 0x00;
+
+  static bool _isPdfDelimiter(int code) =>
+      _isPdfWhitespace(code) ||
+      code == 0x28 || // (
+      code == 0x29 || // )
+      code == 0x3C || // <
+      code == 0x3E || // >
+      code == 0x5B || // [
+      code == 0x5D || // ]
+      code == 0x7B || // {
+      code == 0x7D || // }
+      code == 0x2F || // /
+      code == 0x25; // %
+
+  /// Finds a top-level `/keyName` entry inside a balanced `<< ... >>` dict.
+  static _DictSpan? _findTopLevelDictEntry(String dict, String keyName) {
+    if (!dict.startsWith('<<') || !dict.endsWith('>>')) return null;
+    final limit = dict.length - 2;
+    var i = 2;
+    while (i < limit) {
+      while (i < limit && _isPdfWhitespace(dict.codeUnitAt(i))) {
+        i++;
+      }
+      if (i >= limit) break;
+
+      if (dict.codeUnitAt(i) == 0x25) {
+        while (i < limit &&
+            dict.codeUnitAt(i) != 0x0A &&
+            dict.codeUnitAt(i) != 0x0D) {
+          i++;
+        }
+        continue;
+      }
+
+      if (dict.codeUnitAt(i) != 0x2F) {
+        // Unexpected token at top level; advance safely.
+        i = _scanPdfValueEnd(dict, i, limit);
+        continue;
+      }
+
+      final keyStart = i;
+      i++; // skip '/'
+      final nameStart = i;
+      while (i < limit && !_isPdfDelimiter(dict.codeUnitAt(i))) {
+        i++;
+      }
+      final currentKey = dict.substring(nameStart, i);
+
+      while (i < limit && _isPdfWhitespace(dict.codeUnitAt(i))) {
+        i++;
+      }
+      final valueStart = i;
+      final valueEnd = _scanPdfValueEnd(dict, valueStart, limit);
+      if (currentKey == keyName) {
+        return _DictSpan(
+          start: keyStart,
+          end: valueEnd,
+          valueStart: valueStart,
+          valueEnd: valueEnd,
+          valueText: dict.substring(valueStart, valueEnd),
+        );
+      }
+      i = valueEnd;
+    }
+    return null;
+  }
+
+  static int _scanPdfValueEnd(String s, int start, int limit) {
+    if (start >= limit) return limit;
+    final ch = s.codeUnitAt(start);
+    if (ch == 0x3C && start + 1 < limit && s.codeUnitAt(start + 1) == 0x3C) {
+      final end = _scanBalancedDictEnd(s, start);
+      return end < 0 ? limit : math.min(end, limit);
+    }
+    if (ch == 0x3C) {
+      final close = s.indexOf('>', start + 1);
+      return close < 0 ? limit : math.min(close + 1, limit);
+    }
+    if (ch == 0x5B) {
+      return math.min(_scanBalancedArrayEnd(s, start), limit);
+    }
+    if (ch == 0x28) {
+      return math.min(_scanLiteralStringEnd(s, start), limit);
+    }
+    if (ch == 0x2F) {
+      var i = start + 1;
+      while (i < limit && !_isPdfDelimiter(s.codeUnitAt(i))) {
+        i++;
+      }
+      return i;
+    }
+
+    // Check indirect reference `N G R`.
+    final tail = s.substring(start, limit);
+    final refMatch =
+        RegExp(r'^\d+\s+\d+\s+R(?=$|[\s()\[\]<>{}/%])').firstMatch(tail);
+    if (refMatch != null) {
+      return start + refMatch.end;
+    }
+
+    var i = start;
+    while (i < limit && !_isPdfDelimiter(s.codeUnitAt(i))) {
+      i++;
+    }
+    return i == start ? start + 1 : i;
+  }
+
+  static void _writeIncrementalSignatureOverlay(
+    StringBuffer buf, {
+    required double pageWidth,
+    required double pageHeight,
+    required String signerName,
+    required String signedIso,
+    required String auditHash,
+    required String originalHash,
+    required List<SignatureStroke> strokes,
+    required ({double r, double g, double b}) inkRgb,
+    String fontPrefix = 'F',
+  }) {
+    final marginX = math.min(48.0, pageWidth * 0.08);
+    final boxW = math.max(240.0, pageWidth - marginX * 2);
+    const boxH = 112.0;
+    const boxY = 30.0;
+    final boxX = marginX;
+
+    // Signature panel card at bottom of final page
+    buf.writeln('q');
+    buf.writeln('0.984 0.973 0.957 rg');
+    buf.writeln(
+      '${boxX.toStringAsFixed(1)} ${boxY.toStringAsFixed(1)} ${boxW.toStringAsFixed(1)} ${boxH.toStringAsFixed(1)} re f',
+    );
+    buf.writeln('0.549 0.482 0.396 RG');
+    buf.writeln('0.9 w');
+    buf.writeln(
+      '${boxX.toStringAsFixed(1)} ${boxY.toStringAsFixed(1)} ${boxW.toStringAsFixed(1)} ${boxH.toStringAsFixed(1)} re S',
+    );
+    buf.writeln('Q');
+
+    // Ink strokes on the left half of the signature card
+    final inkLeft = boxX + 14.0;
+    final inkBottom = boxY + 48.0;
+    final inkWidth = math.min(220.0, boxW * 0.42);
+    const inkHeight = 48.0;
+
+    buf.writeln('q');
+    buf.writeln(
+      '${inkRgb.r.toStringAsFixed(3)} ${inkRgb.g.toStringAsFixed(3)} ${inkRgb.b.toStringAsFixed(3)} RG',
+    );
+    buf.writeln('1 J');
+    buf.writeln('1 j');
+    for (final stroke in strokes) {
+      if (stroke.points.isEmpty) continue;
+      final width = (stroke.strokeWidth * 0.85).clamp(1.0, 5.0);
+      buf.writeln('${width.toStringAsFixed(2)} w');
+      final first = stroke.points.first;
+      final sx = inkLeft + first.x.clamp(0.0, 1.0) * inkWidth;
+      final sy = inkBottom + (1.0 - first.y.clamp(0.0, 1.0)) * inkHeight;
+      buf.writeln('${sx.toStringAsFixed(2)} ${sy.toStringAsFixed(2)} m');
+      if (stroke.points.length == 1) {
+        buf.writeln('${(sx + 0.5).toStringAsFixed(2)} ${sy.toStringAsFixed(2)} l');
+      } else {
+        for (var i = 1; i < stroke.points.length; i++) {
+          final p = stroke.points[i];
+          final px = inkLeft + p.x.clamp(0.0, 1.0) * inkWidth;
+          final py = inkBottom + (1.0 - p.y.clamp(0.0, 1.0)) * inkHeight;
+          buf.writeln('${px.toStringAsFixed(2)} ${py.toStringAsFixed(2)} l');
+        }
+      }
+      buf.writeln('S');
+    }
+    // Signature baseline
+    buf.writeln('0.78 0.72 0.63 RG');
+    buf.writeln('0.7 w');
+    buf.writeln(
+      '${inkLeft.toStringAsFixed(1)} ${(inkBottom - 2).toStringAsFixed(1)} m ${(inkLeft + inkWidth).toStringAsFixed(1)} ${(inkBottom - 2).toStringAsFixed(1)} l S',
+    );
+    buf.writeln('Q');
+
+    // Signer identity + tamper-evident audit hashes
+    final metaX = inkLeft + inkWidth + 16.0;
+    buf.writeln('BT');
+    buf.writeln('0.173 0.094 0.063 rg');
+    buf.writeln('/${fontPrefix}2 9 Tf');
+    buf.writeln(
+      '1 0 0 1 ${inkLeft.toStringAsFixed(1)} ${(boxY + boxH - 13).toStringAsFixed(1)} Tm',
+    );
+    buf.writeln('(HANDWRITTEN SIGNATURE) Tj');
+    buf.writeln(
+      '1 0 0 1 ${metaX.toStringAsFixed(1)} ${(boxY + boxH - 22).toStringAsFixed(1)} Tm',
+    );
+    buf.writeln('(${_escapePdfText('Signed by: $signerName')}) Tj');
+    buf.writeln('/${fontPrefix}3 7.5 Tf');
+    buf.writeln(
+      '1 0 0 1 ${metaX.toStringAsFixed(1)} ${(boxY + boxH - 36).toStringAsFixed(1)} Tm',
+    );
+    buf.writeln('(${_escapePdfText('Date (UTC ISO-8601): $signedIso')}) Tj');
+    buf.writeln(
+      '1 0 0 1 ${inkLeft.toStringAsFixed(1)} ${(boxY + 26).toStringAsFixed(1)} Tm',
+    );
+    buf.writeln('(${_escapePdfText('Audit SHA-256: $auditHash')}) Tj');
+    buf.writeln(
+      '1 0 0 1 ${inkLeft.toStringAsFixed(1)} ${(boxY + 13).toStringAsFixed(1)} Tm',
+    );
+    buf.writeln('(${_escapePdfText('Source SHA-256: $originalHash')}) Tj');
+    buf.writeln('ET');
   }
 
   static String _buildScannedPageStream({
@@ -572,6 +1710,7 @@ class PureDartPdfSigner {
     required PdfPlacedStamp stamp,
     required double pageWidth,
     required double pageHeight,
+    String fontPrefix = 'F',
   }) {
     final rgb = _parseHexRgb(stamp.inkHex);
     final scale = stamp.scale.clamp(0.5, 2.2);
@@ -623,7 +1762,7 @@ class PureDartPdfSigner {
           buf.writeln(
             '${rgb.r.toStringAsFixed(3)} ${rgb.g.toStringAsFixed(3)} ${rgb.b.toStringAsFixed(3)} rg',
           );
-          buf.writeln('/F1 ${(8.0 * scale).clamp(6.5, 13.0).toStringAsFixed(1)} Tf');
+          buf.writeln('/${fontPrefix}1 ${(8.0 * scale).clamp(6.5, 13.0).toStringAsFixed(1)} Tf');
           buf.writeln('1 0 0 1 ${left.toStringAsFixed(1)} ${(bottom + 1.5).toStringAsFixed(1)} Tm');
           buf.writeln('(${_escapePdfText(_truncate(stamp.signerName.trim(), 32))}) Tj');
           buf.writeln('ET');
@@ -646,7 +1785,7 @@ class PureDartPdfSigner {
         buf.writeln(
           '${rgb.r.toStringAsFixed(3)} ${rgb.g.toStringAsFixed(3)} ${rgb.b.toStringAsFixed(3)} rg',
         );
-        buf.writeln('/F2 ${(12.0 * scale).clamp(8.0, 22.0).toStringAsFixed(1)} Tf');
+        buf.writeln('/${fontPrefix}2 ${(12.0 * scale).clamp(8.0, 22.0).toStringAsFixed(1)} Tf');
         buf.writeln('1 0 0 1 ${(left + 8 * scale).toStringAsFixed(1)} ${(bottom + 8 * scale).toStringAsFixed(1)} Tm');
         buf.writeln('(${_escapePdfText(label)}) Tj');
         buf.writeln('ET');
@@ -660,7 +1799,7 @@ class PureDartPdfSigner {
         buf.writeln(
           '${rgb.r.toStringAsFixed(3)} ${rgb.g.toStringAsFixed(3)} ${rgb.b.toStringAsFixed(3)} rg',
         );
-        buf.writeln('/F3 ${fontSize.toStringAsFixed(1)} Tf');
+        buf.writeln('/${fontPrefix}3 ${fontSize.toStringAsFixed(1)} Tf');
         buf.writeln('1 0 0 1 ${left.toStringAsFixed(1)} ${bottom.toStringAsFixed(1)} Tm');
         buf.writeln('(${_escapePdfText(dateText)}) Tj');
         buf.writeln('ET');
@@ -690,7 +1829,7 @@ class PureDartPdfSigner {
         buf.writeln(
           '${rgb.r.toStringAsFixed(3)} ${rgb.g.toStringAsFixed(3)} ${rgb.b.toStringAsFixed(3)} rg',
         );
-        buf.writeln('/F1 ${fontSize.toStringAsFixed(1)} Tf');
+        buf.writeln('/${fontPrefix}1 ${fontSize.toStringAsFixed(1)} Tf');
         buf.writeln('1 0 0 1 ${left.toStringAsFixed(1)} ${bottom.toStringAsFixed(1)} Tm');
         buf.writeln('(${_escapePdfText(text)}) Tj');
         buf.writeln('ET');
@@ -702,6 +1841,7 @@ class PureDartPdfSigner {
     required String text,
     required double pageWidth,
     required double pageHeight,
+    String fontPrefix = 'F',
   }) {
     // 35-degree diagonal watermark across the center of the page
     const angleRad = 35.0 * math.pi / 180.0;
@@ -715,7 +1855,7 @@ class PureDartPdfSigner {
     buf.writeln('q');
     buf.writeln('0.78 0.78 0.78 rg');
     buf.writeln('BT');
-    buf.writeln('/F2 22 Tf');
+    buf.writeln('/${fontPrefix}2 22 Tf');
     buf.writeln('$cosA $sinA $negSinA $cosA $tx $ty Tm');
     buf.writeln('(${_escapePdfText(clean)}) Tj');
     buf.writeln('ET');
@@ -730,6 +1870,7 @@ class PureDartPdfSigner {
     required String auditHash,
     required String originalHash,
     required int stampCount,
+    String fontPrefix = 'F',
   }) {
     final boxW = pageWidth - 96.0;
     buf.writeln('q');
@@ -742,12 +1883,12 @@ class PureDartPdfSigner {
 
     buf.writeln('BT');
     buf.writeln('0.173 0.094 0.063 rg');
-    buf.writeln('/F2 8.5 Tf');
+    buf.writeln('/${fontPrefix}2 8.5 Tf');
     buf.writeln('1 0 0 1 56 88 Tm');
     buf.writeln(
       '(${_escapePdfText('OPENHEARTH FOLIO SIGNED REVISION | Signer: $signerName | Stamps: $stampCount')}) Tj',
     );
-    buf.writeln('/F3 7.5 Tf');
+    buf.writeln('/${fontPrefix}3 7.5 Tf');
     buf.writeln('1 0 0 1 56 74 Tm');
     buf.writeln('(${_escapePdfText('Audit SHA-256: $auditHash')}) Tj');
     buf.writeln('1 0 0 1 56 61 Tm');
@@ -960,17 +2101,6 @@ class PureDartPdfSigner {
     required String author,
     required bool stripMetadata,
   }) {
-    // Object numbering layout:
-    // 1: Catalog
-    // 2: Pages
-    // 3: Font /F1 Helvetica
-    // 4: Font /F2 Helvetica-Bold
-    // 5: Font /F3 Courier
-    // For page i (0..k-1):
-    //   pageObjId    = 6 + i * 2
-    //   contentObjId = 7 + i * 2
-    // Optional Info dict (when !stripMetadata):
-    //   infoObjId    = 6 + k * 2
     final pageObjIds = <int>[
       for (var i = 0; i < pages.length; i++) 6 + i * 2,
     ];

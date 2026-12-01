@@ -27,15 +27,33 @@ class LanPartyHost {
     required String partyId,
     required Uint8List partyBlob,
     Map<String, Uint8List> ballotBlobs = const {},
+    String? adminToken,
+    Object address = '0.0.0.0',
+    int port = 0,
+  }) async {
+    final store = PartyBlobStore()
+      ..seed(
+        partyId,
+        partyBlob,
+        ballotBlobs: ballotBlobs,
+        adminToken: adminToken,
+      );
+    return startWithStore(store: store, address: address, port: port);
+  }
+
+  /// Start a LAN host backed by an existing [store] (for callers that publish
+  /// into [store] via [PartyBlobStoreRelay] and [PartySyncService]).
+  static Future<LanPartyHost> startWithStore({
+    PartyBlobStore? store,
     Object address = '0.0.0.0',
     int port = 0,
   }) async {
     final socket = await LanSocketHost.bind(address: address, port: port);
-    final store = PartyBlobStore()
-      ..seed(partyId, partyBlob, ballotBlobs: ballotBlobs);
-    final host = LanPartyHost._(socket, store);
+    final effectiveStore = store ?? PartyBlobStore();
+    final host = LanPartyHost._(socket, effectiveStore);
     host._sub = socket.connections.listen(
-      (channel) => host._peers.add(ChannelRelayHost(channel, store: store)),
+      (channel) =>
+          host._peers.add(ChannelRelayHost(channel, store: effectiveStore)),
     );
     return host;
   }

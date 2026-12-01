@@ -1,8 +1,12 @@
 // lib/features/sessions/data/local_sessions_repository.dart
+import 'package:drift/drift.dart' show Value;
 import 'package:fpdart/fpdart.dart';
 import 'package:sundial/core/error/failures.dart';
+import 'package:sundial/core/providers/core_providers.dart'
+    show kEveryoneProfileId;
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/sessions/domain/session_invariants.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/domain/sessions_repository.dart';
 import 'sessions_dao.dart';
 
@@ -30,9 +34,26 @@ class LocalSessionsRepository implements SessionsRepository {
       // aggregates or the badge milestones. Clamp, don't reject — the save
       // contract stays non-destructive.
       final clamped = clampSessionDurationSecs(session.durationSecs);
-      final sanitized = clamped == session.durationSecs
-          ? session
-          : session.copyWith(durationSecs: clamped);
+      // Enforce profileId/scope invariant at the repository boundary.
+      final String? normalizedProfileId;
+      final String normalizedScope;
+      if (session.profileId == kEveryoneProfileId) {
+        normalizedProfileId = null;
+        normalizedScope = SessionScope.household;
+      } else if (session.profileId != null) {
+        normalizedProfileId = session.profileId;
+        normalizedScope = SessionScope.profile;
+      } else {
+        normalizedProfileId = null;
+        normalizedScope = session.scope == SessionScope.unassigned
+            ? SessionScope.unassigned
+            : SessionScope.household;
+      }
+      final sanitized = session.copyWith(
+        durationSecs: clamped,
+        profileId: Value(normalizedProfileId),
+        scope: normalizedScope,
+      );
       await _dao.upsert(sanitized.toCompanion(true));
       return right(unit);
     } catch (e) {

@@ -2,6 +2,7 @@
 import 'package:clock/clock.dart';
 import 'package:drift/drift.dart';
 import 'package:furrow/core/storage/app_database.dart';
+import 'package:furrow/features/habits/domain/habit_enums.dart';
 
 part 'habits_dao.drift.dart';
 
@@ -9,29 +10,42 @@ part 'habits_dao.drift.dart';
 class HabitsDao extends DatabaseAccessor<AppDatabase> with _$HabitsDaoMixin {
   HabitsDao(super.db);
 
-  /// Active (non-archived) habits, in display order.
+  /// Active habits, in display order.
   Stream<List<Habit>> watchActive() => (select(habits)
-        ..where((t) => t.archived.equals(false) & t.deletedAt.isNull())
-        ..orderBy([(t) => OrderingTerm.asc(t.sortOrder), (t) => OrderingTerm.asc(t.createdAt)]))
+        ..where((t) =>
+            t.lifecycleState.equals(HabitLifecycleState.active.name) &
+            t.deletedAt.isNull())
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.sortOrder),
+          (t) => OrderingTerm.asc(t.createdAt),
+        ]))
       .watch();
 
-  /// Resting (archived) habits — the Settings recovery list.
+  /// Non-active (resting or waiting for rotation) habits: Settings' recovery list.
   Stream<List<Habit>> watchArchived() => (select(habits)
-        ..where((t) => t.archived.equals(true) & t.deletedAt.isNull())
-        ..orderBy([(t) => OrderingTerm.asc(t.sortOrder), (t) => OrderingTerm.asc(t.createdAt)]))
+        ..where((t) =>
+            t.lifecycleState.equals(HabitLifecycleState.active.name).not() &
+            t.deletedAt.isNull())
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.sortOrder),
+          (t) => OrderingTerm.asc(t.createdAt),
+        ]))
       .watch();
 
-  /// Removed (soft-deleted) habits, most recently removed first — Settings'
+  /// Removed (soft-deleted) habits, most recently removed first: Settings'
   /// Recently removed list.
   Stream<List<Habit>> watchRemoved() => (select(habits)
         ..where((t) => t.deletedAt.isNotNull())
         ..orderBy([(t) => OrderingTerm.desc(t.deletedAt)]))
       .watch();
 
-  /// Every habit that is not removed (active and resting).
+  /// Every habit that is not removed (active, waiting, and resting).
   Stream<List<Habit>> watchAll() => (select(habits)
         ..where((t) => t.deletedAt.isNull())
-        ..orderBy([(t) => OrderingTerm.asc(t.sortOrder), (t) => OrderingTerm.asc(t.createdAt)]))
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.sortOrder),
+          (t) => OrderingTerm.asc(t.createdAt),
+        ]))
       .watch();
 
   Stream<Habit?> watchById(String id) =>
@@ -41,7 +55,9 @@ class HabitsDao extends DatabaseAccessor<AppDatabase> with _$HabitsDaoMixin {
       (select(habits)..where((t) => t.id.equals(id))).getSingleOrNull();
 
   Future<List<Habit>> getActive() => (select(habits)
-        ..where((t) => t.archived.equals(false) & t.deletedAt.isNull())
+        ..where((t) =>
+            t.lifecycleState.equals(HabitLifecycleState.active.name) &
+            t.deletedAt.isNull())
         ..orderBy([(t) => OrderingTerm.asc(t.sortOrder)]))
       .get();
 
@@ -60,12 +76,18 @@ class HabitsDao extends DatabaseAccessor<AppDatabase> with _$HabitsDaoMixin {
         ),
       );
 
-  Future<void> setArchived(String id, bool archived) =>
+  /// Sets the habit's explicit lifecycle state (`active`, `waiting`, `resting`).
+  Future<void> setLifecycleState(String id, HabitLifecycleState state) =>
       (update(habits)..where((t) => t.id.equals(id))).write(
         HabitsCompanion(
-          archived: Value(archived),
+          lifecycleState: Value(state.name),
           updatedAt: Value(clock.now().millisecondsSinceEpoch),
         ),
+      );
+
+  Future<void> setArchived(String id, bool archived) => setLifecycleState(
+        id,
+        archived ? HabitLifecycleState.resting : HabitLifecycleState.active,
       );
 
   Future<int> deleteById(String id) =>
@@ -74,7 +96,8 @@ class HabitsDao extends DatabaseAccessor<AppDatabase> with _$HabitsDaoMixin {
   /// Largest current sortOrder, so a new habit appends to the end.
   Future<int> nextSortOrder() async {
     final maxOrder = habits.sortOrder.max();
-    final row = await (selectOnly(habits)..addColumns([maxOrder])).getSingleOrNull();
+    final row =
+        await (selectOnly(habits)..addColumns([maxOrder])).getSingleOrNull();
     return (row?.read(maxOrder) ?? -1) + 1;
   }
 

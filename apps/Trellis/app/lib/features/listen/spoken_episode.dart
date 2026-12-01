@@ -356,6 +356,8 @@ Future<int> storeSpokenEpisode({
                 segmentIdx: i,
                 tStartMs: bySeg[seg]!.first.startMs,
                 tEndMs: bySeg[seg]!.last.endMs,
+                sourceSegmentIdx: Value(seg),
+                sourceSentenceIdx: const Value(0),
                 wordTimings: Value(encodeWordTimingBlob([
                   for (final s in bySeg[seg]!)
                     ...estimateWordTimings(s.text, s.startMs, s.endMs),

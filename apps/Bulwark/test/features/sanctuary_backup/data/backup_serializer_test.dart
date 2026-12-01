@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:bulwark/core/storage/app_database.dart' hide UserPrefs;
 import 'package:bulwark/features/adoption/data/checkin_repository.dart';
 import 'package:bulwark/features/adoption/data/habit_state_repository.dart';
-import 'package:bulwark/features/adoption/data/nudge_repository.dart';
 import 'package:bulwark/features/adoption/data/profile_repository.dart';
 import 'package:bulwark/features/adoption/data/pulse_repository.dart';
 import 'package:bulwark/features/adoption/data/shopping_repository.dart';
@@ -37,8 +36,8 @@ Future<void> _seedEverything(AppDatabase db) async {
     status: HabitStatus.active,
     activatedAt: DateTime(2026, 3, 2, 6, 30),
     createdAt: DateTime(2026, 3, 1, 9),
-    reminderEnabled: true,
     triggerAnchorOverride: 'wake',
+    forgotNudgeAckAt: DateTime(2026, 3, 4, 20, 0),
   ));
   await CheckinRepository(db).upsert(Checkin(
     interventionId: 'morning-sunlight',
@@ -138,7 +137,8 @@ void main() {
       final habits = await HabitStateRepository(db).getAll();
       expect(habits, hasLength(1));
       expect(habits.first.interventionId, 'morning-sunlight');
-      expect(habits.first.reminderEnabled, isTrue);
+      expect(habits.first.triggerAnchorOverride, 'wake');
+      expect(habits.first.forgotNudgeAckAt, DateTime(2026, 3, 4, 20, 0));
 
       final checkins = await CheckinRepository(db).getAll();
       expect(checkins, hasLength(1));
@@ -276,21 +276,21 @@ void main() {
       await _expectAllEmpty(db);
     });
 
-    test(
-        'clears the forgot-nudge answers, which the backup does not carry, '
-        'and keeps preferences', () async {
+    test('preserves forgotNudgeAckAt through backup/restore and keeps shell prefs',
+        () async {
       final settings = LocalSettingsRepository(db);
       await settings.setThemeMode(OhThemeModePreference.dark);
       await settings.setRemindersEnabled(true);
-      await NudgeRepository(db)
-          .ackForgot('morning-sunlight', DateTime(2026, 3, 4));
       await _seedEverything(db);
       final backup = await serializer.dumpAll();
 
+      // Wipe before restoring to prove forgotNudgeAckAt comes from the backup.
+      await db.eraseUserData();
       await serializer.restoreAll(backup);
 
-      expect(await NudgeRepository(db).forgotAcks(), isEmpty,
-          reason: 'answers from before the restore must not survive it');
+      final habit =
+          await HabitStateRepository(db).byInterventionId('morning-sunlight');
+      expect(habit?.forgotNudgeAckAt, DateTime(2026, 3, 4, 20, 0));
       final prefs = await settings.getUserPrefs();
       expect(prefs.themeMode, OhThemeModePreference.dark);
       expect(prefs.remindersEnabled, isTrue);
@@ -313,25 +313,25 @@ void main() {
       );
     });
 
-    test('skips a malformed row and restores the rest (skip-and-report)',
+    test(
+        'fails closed on a malformed habit row WITHOUT wiping live database data',
         () async {
+      await _seedEverything(db);
+
       final payload = Uint8List.fromList(utf8.encode(jsonEncode({
         'app': 'bulwark',
         'schemaVersion': 1,
         'profile': null,
         'habits': [
           {
-            'interventionId': 'morning-sunlight',
+            'interventionId': 'box-breathing',
             'status': 'active',
-            'reminderEnabled': true,
             'createdAt': DateTime(2026, 3, 1).toIso8601String(),
           },
-          // Malformed: unknown status name — should be skipped, not abort
-          // the whole restore.
+          // Malformed: unknown status name must abort BEFORE wiping live rows.
           {
             'interventionId': 'broken',
             'status': 'not-a-real-status',
-            'reminderEnabled': false,
             'createdAt': DateTime(2026, 3, 1).toIso8601String(),
           },
         ],
@@ -340,11 +340,58 @@ void main() {
         'shopping': <dynamic>[],
       })));
 
-      await serializer.restoreAll(payload);
+      await expectLater(
+        () => serializer.restoreAll(payload),
+        throwsA(isA<FormatException>()),
+      );
 
+      // Live database rows must remain completely untouched.
       final habits = await HabitStateRepository(db).getAll();
       expect(habits, hasLength(1));
       expect(habits.first.interventionId, 'morning-sunlight');
+      expect(await ProfileRepository(db).get(), _profile);
+      expect(await CheckinRepository(db).getAll(), hasLength(1));
+      expect(await PulseRepository(db).getAll(), hasLength(1));
+      expect(await ShoppingRepository(db).getAll(), hasLength(1));
+    });
+
+    test(
+        'fails closed on a malformed profile or checkin row WITHOUT wiping live data',
+        () async {
+      await _seedEverything(db);
+
+      final badProfile = Uint8List.fromList(utf8.encode(jsonEncode({
+        'app': 'bulwark',
+        'schemaVersion': 1,
+        'profile': {'goal': 'not-a-real-goal'},
+        'habits': <dynamic>[],
+        'checkins': <dynamic>[],
+        'pulses': <dynamic>[],
+        'shopping': <dynamic>[],
+      })));
+      await expectLater(
+        () => serializer.restoreAll(badProfile),
+        throwsA(isA<FormatException>()),
+      );
+      expect(await HabitStateRepository(db).getAll(), hasLength(1));
+
+      final badCheckin = Uint8List.fromList(utf8.encode(jsonEncode({
+        'app': 'bulwark',
+        'schemaVersion': 1,
+        'profile': null,
+        'habits': <dynamic>[],
+        'checkins': [
+          {'interventionId': 'a', 'date': 'not-a-date', 'result': 'did'},
+        ],
+        'pulses': <dynamic>[],
+        'shopping': <dynamic>[],
+      })));
+      await expectLater(
+        () => serializer.restoreAll(badCheckin),
+        throwsA(isA<FormatException>()),
+      );
+      expect(await HabitStateRepository(db).getAll(), hasLength(1));
+      expect(await CheckinRepository(db).getAll(), hasLength(1));
     });
   });
 
@@ -405,6 +452,21 @@ void main() {
           'app': 'bulwark',
           'schemaVersion': 1,
           'habits': 'not-a-list',
+        })),
+        throwsA(isA<FormatException>()),
+      );
+      // A malformed row inside a section (fail-closed gate matches restoreAll).
+      await expectLater(
+        () => previewable.describeBackup(blob({
+          'app': 'bulwark',
+          'schemaVersion': 1,
+          'habits': [
+            {
+              'interventionId': 'broken',
+              'status': 'not-a-real-status',
+              'createdAt': DateTime(2026, 3, 1).toIso8601String(),
+            },
+          ],
         })),
         throwsA(isA<FormatException>()),
       );

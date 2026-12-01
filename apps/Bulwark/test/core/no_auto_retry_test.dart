@@ -90,7 +90,10 @@ void main() {
     testWidgets('${p.key}: a failed read stays an error and is read once',
         (tester) async {
       final reads = _FailReads();
-      final db = AppDatabase(NativeDatabase.memory().interceptWith(reads));
+      final db = AppDatabase(DatabaseConnection(
+        NativeDatabase.memory().interceptWith(reads),
+        closeStreamsSynchronously: true,
+      ));
       addTearDown(db.close);
 
       // A plain ProviderScope: this tests the provider's own policy, not
@@ -136,7 +139,10 @@ void main() {
     testWidgets('${s.key}: a failed disk read keeps its Try again and is not '
         'read again on its own', (tester) async {
       final reads = _FailReads();
-      final db = AppDatabase(NativeDatabase.memory().interceptWith(reads));
+      final db = AppDatabase(DatabaseConnection(
+        NativeDatabase.memory().interceptWith(reads),
+        closeStreamsSynchronously: true,
+      ));
       addTearDown(db.close);
 
       await tester.pumpWidget(ProviderScope(

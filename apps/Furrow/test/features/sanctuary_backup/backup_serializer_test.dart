@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:furrow/core/storage/app_database.dart' hide UserPrefs;
+import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/sanctuary_backup/data/backup_serializer.dart';
 
 void main() {
@@ -23,6 +24,7 @@ void main() {
     String name = 'Temperance',
     String cadence = 'binary',
     String? virtueKey = 'temperance',
+    HabitLifecycleState lifecycle = HabitLifecycleState.active,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.into(db.habits).insert(
@@ -31,27 +33,46 @@ void main() {
             name: name,
             cadence: cadence,
             virtueKey: Value(virtueKey),
+            lifecycleState: Value(lifecycle.name),
             createdAt: now,
             updatedAt: now,
           ),
         );
   }
 
-  Future<void> seedMark({
-    String id = 'mark-1',
+  Future<void> seedDailyMark({
     String habitId = 'habit-1',
     String dateDay = '2026-07-01',
-    bool completed = true,
+    int value = 1,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.into(db.dailyMarks).insert(
+          DailyMarksCompanion.insert(
+            habitId: habitId,
+            dateDay: dateDay,
+            value: Value(value),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+  }
+
+  Future<void> seedDurationSession({
+    String id = 'session-1',
+    String habitId = 'habit-dur',
+    String dateDay = '2026-07-01',
+    int durationSecs = 900,
     String? notes,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.into(db.habitMarks).insert(
-          HabitMarksCompanion.insert(
+    await db.into(db.durationSessions).insert(
+          DurationSessionsCompanion.insert(
             id: id,
             habitId: habitId,
             dateDay: dateDay,
-            value: const Value(1),
-            completed: Value(completed),
+            startTime: Value(now - durationSecs * 1000),
+            endTime: Value(now),
+            durationSecs: durationSecs,
             notes: Value(notes),
             createdAt: now,
             updatedAt: now,
@@ -75,24 +96,34 @@ void main() {
       final bytes = await serializer.dumpAll();
       final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
 
-      // The shipped v1 reader looks at exactly these keys — all must stay,
-      // at the top level, so a backup made by THIS build still restores on
-      // the old shipped Furrow.
       expect(json['app'], 'furrow');
       expect(json['schemaVersion'], isA<int>());
       expect(json['exportedAt'], isA<String>());
       expect(json['tables'], isA<Map<String, dynamic>>());
 
-      // The v2 retention spec's stamp is ADDED, never replacing exportedAt,
-      // and both carry the same instant.
       expect(json['createdAt'], isA<String>());
       expect(json['createdAt'], json['exportedAt']);
       expect(DateTime.parse(json['createdAt'] as String).isUtc, isTrue);
     });
 
-    test('captures habits, marks, badges (seeded), and prefs', () async {
+    test(
+        'captures habits, dailyMarks, durationSessions, badges, focusOverrides, and prefs',
+        () async {
       await seedHabit();
-      await seedMark();
+      await seedHabit(
+        id: 'habit-dur',
+        name: 'Read',
+        cadence: 'duration',
+        virtueKey: null,
+      );
+      await seedDailyMark();
+      await seedDurationSession(notes: 'evening chapter');
+      await db.into(db.virtueFocusOverrides).insert(
+            VirtueFocusOverridesCompanion.insert(
+              weekMonday: '2026-07-27',
+              virtueKey: 'order',
+            ),
+          );
       await db.into(db.userPrefs).insert(
             UserPrefsCompanion.insert(key: 'theme', value: 'dark'),
           );
@@ -101,18 +132,34 @@ void main() {
       final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       final tables = json['tables'] as Map<String, dynamic>;
 
-      expect((tables['habits'] as List).length, 1);
-      expect((tables['habitMarks'] as List).length, 1);
-      // The six v1 awards are auto-seeded on database creation.
+      expect((tables['habits'] as List).length, 2);
+      expect((tables['dailyMarks'] as List).length, 1);
+      expect((tables['durationSessions'] as List).length, 1);
       expect((tables['habitBadges'] as List).length, 6);
+      expect((tables['virtueFocusOverrides'] as List).length, 1);
       expect((tables['userPrefs'] as List).length, 1);
     });
   });
 
-  group('restoreAll — round trip', () {
-    test('restores habits, marks, and prefs verbatim', () async {
-      await seedHabit();
-      await seedMark(notes: 'felt calm today');
+  group('restoreAll round trip', () {
+    test(
+        'restores habits, dailyMarks, durationSessions, focusOverrides, and prefs verbatim',
+        () async {
+      await seedHabit(lifecycle: HabitLifecycleState.waiting);
+      await seedHabit(
+        id: 'habit-dur',
+        name: 'Read',
+        cadence: 'duration',
+        virtueKey: null,
+      );
+      await seedDailyMark(value: 1);
+      await seedDurationSession(durationSecs: 1200, notes: 'felt calm today');
+      await db.into(db.virtueFocusOverrides).insert(
+            VirtueFocusOverridesCompanion.insert(
+              weekMonday: '2026-07-27',
+              virtueKey: 'humility',
+            ),
+          );
       await db.into(db.userPrefs).insert(
             UserPrefsCompanion.insert(key: 'theme', value: 'dark'),
           );
@@ -120,21 +167,32 @@ void main() {
       final blob = await serializer.dumpAll();
 
       // Simulate a fresh device: wipe everything, then restore.
-      await db.delete(db.habitMarks).go();
+      await db.delete(db.dailyMarks).go();
+      await db.delete(db.durationSessions).go();
+      await db.delete(db.virtueFocusOverrides).go();
       await db.delete(db.habits).go();
       await db.delete(db.userPrefs).go();
 
       await serializer.restoreAll(blob);
 
       final habits = await db.select(db.habits).get();
-      final marks = await db.select(db.habitMarks).get();
+      final daily = await db.select(db.dailyMarks).get();
+      final sessions = await db.select(db.durationSessions).get();
+      final overrides = await db.select(db.virtueFocusOverrides).get();
       final prefs = await db.select(db.userPrefs).get();
 
-      expect(habits, hasLength(1));
-      expect(habits.single.id, 'habit-1');
-      expect(habits.single.virtueKey, 'temperance');
-      expect(marks, hasLength(1));
-      expect(marks.single.notes, 'felt calm today');
+      expect(habits, hasLength(2));
+      final temp = habits.firstWhere((h) => h.id == 'habit-1');
+      expect(temp.virtueKey, 'temperance');
+      expect(temp.lifecycleState, 'waiting');
+      expect(daily, hasLength(1));
+      expect(daily.single.value, 1);
+      expect(sessions, hasLength(1));
+      expect(sessions.single.durationSecs, 1200);
+      expect(sessions.single.notes, 'felt calm today');
+      expect(overrides, hasLength(1));
+      expect(overrides.single.weekMonday, '2026-07-27');
+      expect(overrides.single.virtueKey, 'humility');
       expect(prefs, hasLength(1));
       expect(prefs.single.value, 'dark');
     });
@@ -144,8 +202,6 @@ void main() {
       await seedHabit(id: 'habit-old', name: 'Old habit');
       final blob = await serializer.dumpAll();
 
-      // A different habit now exists on "this device" that never made it
-      // into the backup — restore must wipe it.
       await seedHabit(id: 'habit-new', name: 'New habit');
 
       await serializer.restoreAll(blob);
@@ -155,13 +211,11 @@ void main() {
     });
 
     test('badge catalog is reset then re-applied by id, not deleted', () async {
-      // Earn the first-mark award pre-backup.
       await (db.update(db.habitBadges)
             ..where((t) => t.id.equals('first_mark')))
           .write(const HabitBadgesCompanion(earnedAt: Value(1000)));
       final blob = await serializer.dumpAll();
 
-      // Unearn it locally (simulating drift before restore), then restore.
       await (db.update(db.habitBadges)
             ..where((t) => t.id.equals('first_mark')))
           .write(const HabitBadgesCompanion(earnedAt: Value(null)));
@@ -169,14 +223,13 @@ void main() {
       await serializer.restoreAll(blob);
 
       final badges = await db.select(db.habitBadges).get();
-      // Still exactly six catalog rows — never deleted/duplicated.
       expect(badges, hasLength(6));
-      final firstMark =
-          badges.firstWhere((b) => b.id == 'first_mark');
+      final firstMark = badges.firstWhere((b) => b.id == 'first_mark');
       expect(firstMark.earnedAt, 1000);
-      // Everything else stays unearned.
       expect(
-        badges.where((b) => b.id != 'first_mark').every((b) => b.earnedAt == null),
+        badges
+            .where((b) => b.id != 'first_mark')
+            .every((b) => b.earnedAt == null),
         isTrue,
       );
     });
@@ -185,27 +238,23 @@ void main() {
         () async {
       await seedHabit(id: 'habit-keep', name: 'Kept habit');
 
-      // Hand-craft a payload whose habitMarks entry references a habit id
-      // that doesn't exist in its own habits list — insert should fail the
-      // FK check inside the transaction, leaving the pre-restore state
-      // (the differently-named 'habit-keep' habit) untouched.
       final bad = jsonEncode({
         'app': 'furrow',
         'schemaVersion': db.schemaVersion,
         'tables': {
           'habits': [],
-          'habitMarks': [
+          'dailyMarks': [
             {
-              'id': 'orphan-mark',
               'habitId': 'no-such-habit',
               'dateDay': '2026-07-01',
               'value': 1,
-              'completed': true,
               'createdAt': 1,
               'updatedAt': 1,
             },
           ],
+          'durationSessions': [],
           'habitBadges': [],
+          'virtueFocusOverrides': [],
           'userPrefs': [],
         },
       });
@@ -220,7 +269,7 @@ void main() {
     });
   });
 
-  group('restoreAll — envelope rejection', () {
+  group('restoreAll legacy v1/v2 compatibility and envelope rejection', () {
     test('throws on a payload from a different app', () async {
       final other = jsonEncode({
         'app': 'lullaby',
@@ -258,12 +307,10 @@ void main() {
 
     test('WIRE-COMPAT: a legacy v1 blob (no createdAt, no payload) restores',
         () async {
-      // Byte-for-byte the shape the shipped Furrow wrote: app +
-      // schemaVersion + exportedAt + top-level tables, and nothing else.
       final now = DateTime.now().millisecondsSinceEpoch;
       final legacy = jsonEncode({
         'app': 'furrow',
-        'schemaVersion': db.schemaVersion,
+        'schemaVersion': 1,
         'exportedAt': '2026-07-01T00:00:00.000Z',
         'tables': {
           'habits': [
@@ -291,14 +338,129 @@ void main() {
       expect(prefs.single.value, 'dark');
     });
 
+    test(
+        'legacy v2 backup lifts franklin_waiting, focus_virtue_*, and splits habitMarks',
+        () async {
+      final legacy = jsonEncode({
+        'app': 'furrow',
+        'schemaVersion': 2,
+        'exportedAt': '2026-07-01T00:00:00.000Z',
+        'tables': {
+          'habits': [
+            {
+              'id': 'v-temp',
+              'name': 'Temperance',
+              'cadence': 'binary',
+              'virtueKey': 'temperance',
+              'archived': false,
+              'createdAt': 10,
+              'updatedAt': 10,
+            },
+            {
+              'id': 'v-sil',
+              'name': 'Silence',
+              'cadence': 'binary',
+              'virtueKey': 'silence',
+              'archived': true,
+              'createdAt': 10,
+              'updatedAt': 10,
+            },
+            {
+              'id': 'v-ord',
+              'name': 'Order',
+              'cadence': 'binary',
+              'virtueKey': 'order',
+              'archived': true,
+              'createdAt': 10,
+              'updatedAt': 10,
+            },
+            {
+              'id': 'h-read',
+              'name': 'Read',
+              'cadence': 'duration',
+              'targetValue': 1200,
+              'archived': false,
+              'createdAt': 10,
+              'updatedAt': 10,
+            },
+          ],
+          'habitMarks': [
+            // Legacy binary mark with completed=true and default value=0.
+            {
+              'id': 'm1',
+              'habitId': 'v-temp',
+              'dateDay': '2026-07-01',
+              'value': 0,
+              'completed': true,
+              'createdAt': 100,
+              'updatedAt': 100,
+            },
+            // Legacy duration mark.
+            {
+              'id': 'm2',
+              'habitId': 'h-read',
+              'dateDay': '2026-07-01',
+              'value': 600,
+              'completed': false,
+              'startTime': 1000,
+              'endTime': 1600,
+              'durationSecs': 600,
+              'notes': 'ch 1',
+              'createdAt': 200,
+              'updatedAt': 200,
+            },
+          ],
+          'habitBadges': <Object>[],
+          'userPrefs': [
+            {'key': 'onboarded', 'value': 'true'},
+            {'key': 'franklin_waiting', 'value': 'silence'},
+            {'key': 'focus_virtue_2026-07-27', 'value': 'humility'},
+          ],
+        },
+      });
+
+      await serializer.restoreAll(Uint8List.fromList(utf8.encode(legacy)));
+
+      final habits = {
+        for (final h in await db.select(db.habits).get()) h.id: h,
+      };
+      expect(habits['v-temp']!.lifecycleState, 'active');
+      expect(habits['v-sil']!.lifecycleState, 'waiting');
+      expect(habits['v-ord']!.lifecycleState, 'resting');
+
+      final daily = await db.select(db.dailyMarks).get();
+      expect(daily, hasLength(1));
+      expect(daily.single.habitId, 'v-temp');
+      expect(daily.single.value, 1,
+          reason: 'legacy binary completed=true normalizes value to 1');
+
+      final sessions = await db.select(db.durationSessions).get();
+      expect(sessions, hasLength(1));
+      expect(sessions.single.habitId, 'h-read');
+      expect(sessions.single.durationSecs, 600);
+      expect(sessions.single.notes, 'ch 1');
+
+      final overrides = await db.select(db.virtueFocusOverrides).get();
+      expect(overrides, hasLength(1));
+      expect(overrides.single.weekMonday, '2026-07-27');
+      expect(overrides.single.virtueKey, 'humility');
+
+      // Legacy domain keys were stripped out of UserPrefs.
+      final prefKeys =
+          (await db.select(db.userPrefs).get()).map((p) => p.key).toSet();
+      expect(prefKeys, {'onboarded'});
+    });
+
     test('throws BackupSchemaException on a future schema version', () async {
       final future = jsonEncode({
         'app': 'furrow',
         'schemaVersion': db.schemaVersion + 1,
         'tables': {
           'habits': [],
-          'habitMarks': [],
+          'dailyMarks': [],
+          'durationSessions': [],
           'habitBadges': [],
+          'virtueFocusOverrides': [],
           'userPrefs': [],
         },
       });
@@ -318,7 +480,14 @@ void main() {
     test('reports table counts and the createdAt stamp without writing',
         () async {
       await seedHabit();
-      await seedMark();
+      await seedHabit(
+        id: 'habit-dur',
+        name: 'Read',
+        cadence: 'duration',
+        virtueKey: null,
+      );
+      await seedDailyMark();
+      await seedDurationSession();
       final blob = await serializer.dumpAll();
 
       // Mutate after the dump; describe must not touch the database.
@@ -329,11 +498,12 @@ void main() {
       expect(manifest.appId, 'furrow');
       expect(manifest.schemaVersion, db.schemaVersion);
       expect(manifest.createdAt, isNotNull);
-      expect(manifest.tableCounts['habits'], 1);
-      expect(manifest.tableCounts['habitMarks'], 1);
+      expect(manifest.tableCounts['habits'], 2);
+      expect(manifest.tableCounts['dailyMarks'], 1);
+      expect(manifest.tableCounts['durationSessions'], 1);
 
       final habits = await db.select(db.habits).get();
-      expect(habits, hasLength(2), reason: 'describe must never write');
+      expect(habits, hasLength(3), reason: 'describe must never write');
     });
 
     test('shares restoreAll\'s gate: rejects a different app', () async {

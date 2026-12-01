@@ -21,46 +21,41 @@ class GroupRepo {
   final PorchEnv _env;
   const GroupRepo(this._env);
 
-  Future<PorchState> _load() async =>
-      await _env.stateStore.load() ?? PorchState.initial();
-
   /// Create a group (incl. the onboarding "My Porch"): mint gk_1 locally,
   /// roster = [self as admin]. The server never learns this happened.
-  Future<StoredGroup> createGroup(String name) async {
-    final state = await _load();
-    final now = _env.now();
-    final me = RosterEntry(
-      signPk: _env.identity.sign.publicKey,
-      boxPk: _env.identity.box.publicKey,
-      displayName: state.profile.displayName,
-      contactNote: state.profile.contactNote,
-      joinedAt: now,
-      isAdmin: true,
-    );
-    final group = StoredGroup(
-      groupUuid: b64urlNoPad(_env.sodium.randombytes.buf(16)),
-      name: name,
-      keys: [StoredEpochKey(epoch: 1, gk: mintGroupKey(_env.sodium))],
-      roster: Roster.genesis(me),
-    );
-    state.groups.add(group);
-    await _env.stateStore.save(state);
-    return group;
-  }
+  Future<StoredGroup> createGroup(String name) =>
+      _env.stateStore.update((state) {
+        final now = _env.now();
+        final me = RosterEntry(
+          signPk: _env.identity.sign.publicKey,
+          boxPk: _env.identity.box.publicKey,
+          displayName: state.profile.displayName,
+          contactNote: state.profile.contactNote,
+          joinedAt: now,
+          isAdmin: true,
+        );
+        final group = StoredGroup(
+          groupUuid: b64urlNoPad(_env.sodium.randombytes.buf(16)),
+          name: name,
+          keys: [StoredEpochKey(epoch: 1, gk: mintGroupKey(_env.sodium))],
+          roster: Roster.genesis(me),
+        );
+        state.groups.add(group);
+        return group;
+      });
 
   /// Silent leave (§3.6 step 1): one signed LEAVE onto the bulletin, then
   /// local keys are wiped. Nothing notification-shaped exists to emit.
   /// Offline-safe: the sealed op waits in the outbox; the group is gone
   /// locally either way.
   Future<void> leaveGroup(String groupUuid) async {
-    final state = await _load();
-    final g = _require(state, groupUuid);
-    _enqueueRosterOp(state, g,
-        type: 'LEAVE', fields: const {});
-    state.groups.remove(g);
-    state.presence.remove(groupUuid);
-    await Outbox.drain(state, _env.relay, now: _env.now());
-    await _env.stateStore.save(state);
+    await _env.stateStore.update((state) {
+      final g = _require(state, groupUuid);
+      _enqueueRosterOp(state, g, type: 'LEAVE', fields: const {});
+      state.groups.remove(g);
+      state.presence.remove(groupUuid);
+    });
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: _env.now());
   }
 
   /// Start over, step one: leave every group, so this identity is in none.
@@ -79,120 +74,144 @@ class GroupRepo {
   ///
   /// Returns the names of the groups the LEAVE did not reach.
   Future<List<String>> leaveEveryGroup() async {
-    final state = await _load();
-    await Outbox.drain(state, _env.relay, now: _env.now());
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: _env.now());
     final me = _env.identity.sign.publicKey;
-    final unreached = <String>[];
-    for (final g in List.of(state.groups)) {
-      if (g.roster.members.every((m) => bytesEqual(m.signPk, me))) continue;
-      await voidAndBurnOutstandingInvites(_env, g);
-      final kr = g.keyring();
-      try {
-        await _env.relay.bulletinPost(
+    final jobs = await _env.stateStore.update((state) {
+      final now = _env.now();
+      final out = <({
+        String groupUuid,
+        String name,
+        String channelId,
+        BulletinWriterId writerId,
+        Uint8List leaveBlob,
+        List<String> openInviteIds,
+      })>[];
+      for (final g in state.groups) {
+        if (g.roster.members.every((m) => bytesEqual(m.signPk, me))) continue;
+        final openInviteIds = voidOutstandingInvites(g);
+        final kr = g.keyring();
+        out.add((
+          groupUuid: g.groupUuid,
+          name: g.name,
           channelId: deriveChannelId(_env.sodium, kr.current.gk),
-          slotId: deriveSlotId(_env.sodium, kr.current.gk, me),
-          blob: sealEnvelope(
+          writerId: deriveBulletinWriterId(_env.sodium, kr.current.gk, me),
+          leaveBlob: sealEnvelope(
             _env.sodium,
             type: 'LEAVE',
             fields: const {},
-            issuedAt: _env.now(),
+            issuedAt: now,
             epoch: kr.current.epoch,
             gk: kr.current.gk,
             senderSign: _env.identity.sign,
           ),
-        );
-      } on RelayError {
-        unreached.add(g.name);
-        continue;
+          openInviteIds: openInviteIds,
+        ));
       }
-      state.groups.remove(g);
-      state.presence.remove(g.groupUuid);
+      return out;
+    });
+
+    final reachedUuids = <String>{};
+    final unreached = <String>[];
+    for (final job in jobs) {
+      await burnInviteSlots(_env, job.openInviteIds);
+      try {
+        await _env.relay.bulletinPost(
+          channelId: job.channelId,
+          writerId: job.writerId,
+          blob: job.leaveBlob,
+        );
+        reachedUuids.add(job.groupUuid);
+      } on RelayError {
+        unreached.add(job.name);
+      }
     }
-    await _env.stateStore.save(state);
+
+    if (reachedUuids.isNotEmpty) {
+      await _env.stateStore.updateIfPresent((state) {
+        state.groups.removeWhere((g) => reachedUuids.contains(g.groupUuid));
+        for (final uuid in reachedUuids) {
+          state.presence.remove(uuid);
+        }
+      });
+    }
     return unreached;
   }
 
-  /// Admin removes a member → immediate rotation (§3.6 steps 1–3).
+  /// Admin removes a member -> immediate rotation (§3.6 steps 1-3).
   Future<void> removeMember(String groupUuid,
       {required Uint8List memberPk}) async {
-    final state = await _load();
-    final g = _require(state, groupUuid);
-    if (!g.roster.isAdminPk(_env.identity.sign.publicKey)) {
-      throw StateError('REMOVE requires admin');
-    }
-    if (!g.roster.isMember(memberPk)) {
-      throw StateError('cannot remove a non-member');
-    }
-    final op = RemoveOp(
-        senderSignPk: _env.identity.sign.publicKey,
-        seq: 0,
-        issuedAt: _env.now(),
-        memberPk: memberPk);
-    _enqueueRosterOp(state, g, type: op.type, fields: op.fields);
-    g.roster = foldRoster(g.roster, [op]).roster;
-    performRotation(_env, state, g);
-    // REMOVAL is the hostile departure: the removed member still holds the
-    // old key, so they can decrypt any outstanding invite's escrow and
-    // recover its token — left redeemable, it would mint them a grant
-    // carrying the NEW key. Void + burn so the token is useless. (LEAVE
-    // deliberately does NOT void: the PRD gate-4 escrow rescue — a
-    // successor admin fulfilling the leaver's orphaned invite — depends on
-    // outstanding invites surviving a benign departure.)
-    await voidAndBurnOutstandingInvites(_env, g);
-    await Outbox.drain(state, _env.relay, now: _env.now());
-    await _env.stateStore.save(state);
-  }
-
-  /// Signed TRANSFER_ADMIN — no rotation (§3.7).
-  Future<void> transferAdmin(String groupUuid,
-      {required Uint8List toPk}) async {
-    final state = await _load();
-    final g = _require(state, groupUuid);
-    if (!g.roster.isAdminPk(_env.identity.sign.publicKey)) {
-      throw StateError('TRANSFER_ADMIN requires admin');
-    }
-    final op = TransferAdminOp(
-        senderSignPk: _env.identity.sign.publicKey,
-        seq: 0,
-        issuedAt: _env.now(),
-        toPk: toPk);
-    _enqueueRosterOp(state, g, type: op.type, fields: op.fields);
-    g.roster = foldRoster(g.roster, [op]).roster;
-    await Outbox.drain(state, _env.relay, now: _env.now());
-    await _env.stateStore.save(state);
-  }
-
-  /// Update the global profile and fan a signed PROFILE op to every group's
-  /// bulletin (§3.7) — the plaintext exists only in state + E2EE envelopes.
-  Future<void> updateProfile({String? displayName, String? contactNote}) async {
-    final state = await _load();
-    if (displayName != null) state.profile.displayName = displayName;
-    if (contactNote != null) state.profile.contactNote = contactNote;
-    for (final g in state.groups) {
-      final op = ProfileOp(
+    final openInviteIds = await _env.stateStore.update((state) {
+      final g = _require(state, groupUuid);
+      if (!g.roster.isAdminPk(_env.identity.sign.publicKey)) {
+        throw StateError('REMOVE requires admin');
+      }
+      if (!g.roster.isMember(memberPk)) {
+        throw StateError('cannot remove a non-member');
+      }
+      final op = RemoveOp(
           senderSignPk: _env.identity.sign.publicKey,
           seq: 0,
           issuedAt: _env.now(),
-          displayName: displayName,
-          contactNote: contactNote);
+          memberPk: memberPk);
       _enqueueRosterOp(state, g, type: op.type, fields: op.fields);
       g.roster = foldRoster(g.roster, [op]).roster;
-    }
-    await Outbox.drain(state, _env.relay, now: _env.now());
-    await _env.stateStore.save(state);
+      performRotation(_env, state, g);
+      // REMOVAL is the hostile departure: void outstanding invites locally
+      // inside this atomic transaction, then burn their relay slots below.
+      return voidOutstandingInvites(g);
+    });
+    await burnInviteSlots(_env, openInviteIds);
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: _env.now());
   }
 
-  /// Rotate a group whose roster has ALREADY dropped the departed member —
-  /// the reactive path when a folded LEAVE/REMOVE elects this device
-  /// (kept public for sync_service's tests; sync itself uses the shared
-  /// helper against its own loaded state).
+  /// Signed TRANSFER_ADMIN: no rotation (§3.7).
+  Future<void> transferAdmin(String groupUuid,
+      {required Uint8List toPk}) async {
+    await _env.stateStore.update((state) {
+      final g = _require(state, groupUuid);
+      if (!g.roster.isAdminPk(_env.identity.sign.publicKey)) {
+        throw StateError('TRANSFER_ADMIN requires admin');
+      }
+      final op = TransferAdminOp(
+          senderSignPk: _env.identity.sign.publicKey,
+          seq: 0,
+          issuedAt: _env.now(),
+          toPk: toPk);
+      _enqueueRosterOp(state, g, type: op.type, fields: op.fields);
+      g.roster = foldRoster(g.roster, [op]).roster;
+    });
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: _env.now());
+  }
+
+  /// Update the global profile and fan a signed PROFILE op to every group's
+  /// bulletin (§3.7): the plaintext exists only in state + E2EE envelopes.
+  Future<void> updateProfile({String? displayName, String? contactNote}) async {
+    await _env.stateStore.update((state) {
+      if (displayName != null) state.profile.displayName = displayName;
+      if (contactNote != null) state.profile.contactNote = contactNote;
+      for (final g in state.groups) {
+        final op = ProfileOp(
+            senderSignPk: _env.identity.sign.publicKey,
+            seq: 0,
+            issuedAt: _env.now(),
+            displayName: displayName,
+            contactNote: contactNote);
+        _enqueueRosterOp(state, g, type: op.type, fields: op.fields);
+        g.roster = foldRoster(g.roster, [op]).roster;
+      }
+    });
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: _env.now());
+  }
+
+  /// Rotate a group whose roster has ALREADY dropped the departed member:
+  /// the reactive path when a folded LEAVE/REMOVE elects this device.
   Future<void> rotateAfterDeparture(String groupUuid,
       {required Uint8List departedPk}) async {
-    final state = await _load();
-    final g = _require(state, groupUuid);
-    performRotation(_env, state, g);
-    await Outbox.drain(state, _env.relay, now: _env.now());
-    await _env.stateStore.save(state);
+    await _env.stateStore.update((state) {
+      final g = _require(state, groupUuid);
+      performRotation(_env, state, g);
+    });
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: _env.now());
   }
 
   void _enqueueRosterOp(PorchState state, StoredGroup g,
@@ -289,20 +308,20 @@ List<String> voidOutstandingInvites(StoredGroup g) {
   return wereOpen;
 }
 
-/// [voidOutstandingInvites], plus a best-effort foreground burn of each
-/// still-open invite's relay join slot: posting a deliberately
-/// undecryptable join blob consumes the one-time slot (§3.5 step 3 SET NX),
-/// so the removed member's redeem gets 410 — and any OTHER device that
-/// ingested the escrow and has not yet folded the REMOVE fetches the
-/// garbage blob and voids via the existing vandal path in fulfillPending.
-/// Failures are tolerated: the local void above is the load-bearing part,
-/// and an already-consumed, expired, or unreachable slot changes nothing.
-Future<void> voidAndBurnOutstandingInvites(PorchEnv env, StoredGroup g) async {
-  for (final inviteId in voidOutstandingInvites(g)) {
+/// Best-effort foreground burn of each invite's relay join slot: posting a
+/// deliberately undecryptable join blob consumes the one-time slot (§3.5 step
+/// 3 SET NX) so a removed member's redeem gets 410. Must run outside any
+/// [StateStore.update] transaction.
+Future<void> burnInviteSlots(PorchEnv env, Iterable<String> inviteIds) async {
+  for (final inviteId in inviteIds) {
     try {
       await env.relay.joinInvite(inviteId: inviteId, blob: Uint8List(1));
     } on RelayError {
-      // Best-effort by design — see doc comment.
+      // Best-effort by design: local voiding is the load-bearing part.
     }
   }
 }
+
+/// [voidOutstandingInvites] followed by [burnInviteSlots].
+Future<void> voidAndBurnOutstandingInvites(PorchEnv env, StoredGroup g) =>
+    burnInviteSlots(env, voidOutstandingInvites(g));

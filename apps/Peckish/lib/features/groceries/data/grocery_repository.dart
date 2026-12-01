@@ -2,24 +2,26 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:peckish/core/storage/app_database.dart';
+import 'package:peckish/features/diary/domain/diary_entry.dart';
 import 'package:peckish/features/groceries/domain/grocery_item.dart';
 import 'package:peckish/features/plan/data/plan_repository.dart';
 import 'package:peckish/features/plan/domain/plan_entry.dart';
+import 'package:peckish/features/plan/domain/week.dart';
 import 'package:peckish/features/recipes/data/recipe_repository.dart';
 import 'package:peckish/features/sync/data/sync_clock.dart';
 
 /// The list that writes itself. Regeneration laws:
 /// - manual items ALWAYS survive;
-/// - checked items survive and are never re-added as duplicates (you already
-///   bought the onions);
-/// - unchecked generated items are replaced wholesale — they exist only as a
-///   projection of the current plan.
+/// - checked or dismissed items survive and are never reset or duplicated;
+/// - unchecked, undismissed generated items track the current plan cleanly
+///   without re-stamping unchanged rows or clobbering shopping-trip state.
 ///
-/// Household-shared (the whole point: one list at the store — check off the
-/// milk while your partner is in aisle 3). Writes are HLC-stamped, removals
-/// tombstone, and derived rows get DETERMINISTIC ids from their normalized
-/// line, so two devices regenerating the same plan converge on the same rows
-/// instead of duplicating them.
+/// Household-shared: plan-derived fields (`name`, `aisle`, `sourceRecipeId`,
+/// `isDeleted`) carry `hlc`/`nodeId`, while shopping-trip actions (`checked`,
+/// `dismissed`) carry an independent causal stamp (`tripHlc`/`tripNodeId`).
+/// Derived rows get deterministic ids from `(weekCycle, normalizedName)` so
+/// two devices regenerating the same week converge without duplicating items
+/// and without letting a peer's regeneration clobber store check-offs.
 class GroceryRepository {
   GroceryRepository(
     this._db, {
@@ -34,10 +36,25 @@ class GroceryRepository {
 
   SyncClock get _clock => SyncClock.of(_db);
 
-  /// The convergence trick: same normalized ingredient line → same id on
-  /// every device, forever.
-  static String derivedId(String normalizedName) =>
-      const Uuid().v5(Namespace.url.value, 'peckish:grocery:$normalizedName');
+  /// Deterministic id for a plan-derived grocery line. Keyed by `(cycle,
+  /// normalizedName)` when [cycle] (the week's Monday stamp) is supplied so
+  /// two devices regenerating the same week converge on the same row while
+  /// future weeks start a fresh shopping trip.
+  static String derivedId(String normalizedName, {String? cycle}) =>
+      const Uuid().v5(
+        Namespace.url.value,
+        cycle == null || cycle.isEmpty
+            ? 'peckish:grocery:$normalizedName'
+            : 'peckish:grocery:$cycle:$normalizedName',
+      );
+
+  static String? _cycleForDays(List<String> days) {
+    if (days.isEmpty) return null;
+    final sorted = [...days]..sort();
+    final parsed = DateTime.tryParse(sorted.first);
+    if (parsed == null) return sorted.first;
+    return DiaryEntry.dayOf(mondayOf(parsed));
+  }
 
   Future<void> addManual(String name) async {
     final s = await _clock.stamp();
@@ -66,7 +83,7 @@ class GroceryRepository {
     final inserted = <String>[];
     await _db.transaction(() async {
       final existing = await (_db.select(_db.groceryItems)
-            ..where((g) => g.isDeleted.equals(false)))
+            ..where((g) => g.isDeleted.equals(false) & g.dismissed.equals(false)))
           .get();
       final seen = <String>{
         for (final row in existing) _normalize(row.name),
@@ -95,23 +112,43 @@ class GroceryRepository {
     return inserted;
   }
 
-  /// Tombstones a batch of grocery items by id (used by Undo after a batch
-  /// ingredient add).
+  /// Removes a batch of grocery items by id (used by Undo after a batch
+  /// ingredient add): manual rows tombstone, derived rows mark dismissed under
+  /// `tripHlc` so plan regeneration never resurrects them.
   Future<void> removeIds(Iterable<String> ids) async {
     final list = ids.toList();
     if (list.isEmpty) return;
     final s = await _clock.stamp();
-    await (_db.update(_db.groceryItems)..where((g) => g.id.isIn(list)))
-        .write(GroceryItemsCompanion(
-      isDeleted: const Value(true),
-      hlc: Value(s.hlc),
-      nodeId: Value(s.nodeId),
-    ));
+    await _db.transaction(() async {
+      final rows = await (_db.select(_db.groceryItems)
+            ..where((g) => g.id.isIn(list)))
+          .get();
+      final manualIds = [for (final r in rows) if (r.manual) r.id];
+      final derivedIds = [for (final r in rows) if (!r.manual) r.id];
+      if (manualIds.isNotEmpty) {
+        await (_db.update(_db.groceryItems)
+              ..where((g) => g.id.isIn(manualIds)))
+            .write(GroceryItemsCompanion(
+          isDeleted: const Value(true),
+          hlc: Value(s.hlc),
+          nodeId: Value(s.nodeId),
+        ));
+      }
+      if (derivedIds.isNotEmpty) {
+        await (_db.update(_db.groceryItems)
+              ..where((g) => g.id.isIn(derivedIds)))
+            .write(GroceryItemsCompanion(
+          dismissed: const Value(true),
+          tripHlc: Value(s.hlc),
+          tripNodeId: Value(s.nodeId),
+        ));
+      }
+    });
   }
 
-  /// Re-insert a whole item verbatim (the backup-restore path): every field
-  /// survives as exported, and the write is stamped like any other so the
-  /// restored row can travel to peers instead of only ever filling holes.
+  /// Re-insert a whole item (used by legacy v1 restore): every domain field
+  /// survives as exported, and checked state receives a trip stamp so it
+  /// travels across sync cleanly.
   Future<void> upsert(GroceryItem item) async {
     final s = await _clock.stamp();
     await _db.into(_db.groceryItems).insertOnConflictUpdate(
@@ -120,6 +157,9 @@ class GroceryRepository {
             name: Value(item.name),
             aisle: Value(GroceryAisleDb.values[item.aisle.index]),
             checked: Value(item.checked),
+            dismissed: const Value(false),
+            tripHlc: Value(item.checked ? s.hlc : null),
+            tripNodeId: Value(item.checked ? s.nodeId : null),
             manual: Value(item.manual),
             sourceRecipeId: Value(item.sourceRecipeId),
             createdAt: Value(item.createdAt),
@@ -135,62 +175,114 @@ class GroceryRepository {
     await (_db.update(_db.groceryItems)..where((g) => g.id.equals(id)))
         .write(GroceryItemsCompanion(
       checked: Value(checked),
-      hlc: Value(s.hlc),
-      nodeId: Value(s.nodeId),
+      tripHlc: Value(s.hlc),
+      tripNodeId: Value(s.nodeId),
     ));
   }
 
   Future<void> remove(String id) async {
     final s = await _clock.stamp();
-    await (_db.update(_db.groceryItems)..where((g) => g.id.equals(id)))
-        .write(GroceryItemsCompanion(
-      isDeleted: const Value(true),
-      hlc: Value(s.hlc),
-      nodeId: Value(s.nodeId),
-    ));
-  }
-
-  /// Sweep the bought things off the list. Returns the ids it tombstoned,
-  /// so the Undo can hand exactly those back (and say how many).
-  Future<List<String>> clearChecked() async {
-    final s = await _clock.stamp();
-    return _db.transaction(() async {
-      final ids = await (_db.selectOnly(_db.groceryItems)
-            ..addColumns([_db.groceryItems.id])
-            ..where(_db.groceryItems.checked.equals(true) &
-                _db.groceryItems.isDeleted.equals(false)))
-          .map((r) => r.read(_db.groceryItems.id)!)
-          .get();
-      if (ids.isEmpty) return ids;
-      await (_db.update(_db.groceryItems)..where((g) => g.id.isIn(ids)))
-          .write(GroceryItemsCompanion(
-        isDeleted: const Value(true),
-        hlc: Value(s.hlc),
-        nodeId: Value(s.nodeId),
-      ));
-      return ids;
+    await _db.transaction(() async {
+      final row = await (_db.select(_db.groceryItems)
+            ..where((g) => g.id.equals(id)))
+          .getSingleOrNull();
+      if (row == null) return;
+      if (row.manual) {
+        await (_db.update(_db.groceryItems)..where((g) => g.id.equals(id)))
+            .write(GroceryItemsCompanion(
+          isDeleted: const Value(true),
+          hlc: Value(s.hlc),
+          nodeId: Value(s.nodeId),
+        ));
+      } else {
+        await (_db.update(_db.groceryItems)..where((g) => g.id.equals(id)))
+            .write(GroceryItemsCompanion(
+          dismissed: const Value(true),
+          tripHlc: Value(s.hlc),
+          tripNodeId: Value(s.nodeId),
+        ));
+      }
     });
   }
 
-  /// Undo for [remove] and [clearChecked]: lifts the tombstones, stamped
-  /// fresh so the restore wins the household's last-write-wins merge over
-  /// the deletion it undoes. Rows come back exactly as they were (checked
-  /// ones still checked).
+  /// Sweep the bought things off the list. Returns the ids it cleared so the
+  /// Undo can hand exactly those back. Manual items tombstone; derived items
+  /// mark dismissed under `tripHlc` so plan regeneration never resurrects them.
+  Future<List<String>> clearChecked() async {
+    final s = await _clock.stamp();
+    return _db.transaction(() async {
+      final rows = await (_db.select(_db.groceryItems)
+            ..where((g) =>
+                g.checked.equals(true) &
+                g.isDeleted.equals(false) &
+                g.dismissed.equals(false)))
+          .get();
+      if (rows.isEmpty) return const <String>[];
+      final manualIds = [for (final r in rows) if (r.manual) r.id];
+      final derivedIds = [for (final r in rows) if (!r.manual) r.id];
+      if (manualIds.isNotEmpty) {
+        await (_db.update(_db.groceryItems)
+              ..where((g) => g.id.isIn(manualIds)))
+            .write(GroceryItemsCompanion(
+          isDeleted: const Value(true),
+          hlc: Value(s.hlc),
+          nodeId: Value(s.nodeId),
+        ));
+      }
+      if (derivedIds.isNotEmpty) {
+        await (_db.update(_db.groceryItems)
+              ..where((g) => g.id.isIn(derivedIds)))
+            .write(GroceryItemsCompanion(
+          dismissed: const Value(true),
+          tripHlc: Value(s.hlc),
+          tripNodeId: Value(s.nodeId),
+        ));
+      }
+      return [for (final r in rows) r.id];
+    });
+  }
+
+  /// Undo for [remove] and [clearChecked]: lifts tombstones and dismissals,
+  /// stamped fresh so the restore wins the household's LWW merge over the
+  /// removal it undoes. Rows come back exactly as they were (checked ones
+  /// still checked).
   Future<void> restore(Iterable<String> ids) async {
     final list = ids.toList();
     if (list.isEmpty) return;
     final s = await _clock.stamp();
-    await (_db.update(_db.groceryItems)..where((g) => g.id.isIn(list)))
-        .write(GroceryItemsCompanion(
-      isDeleted: const Value(false),
-      hlc: Value(s.hlc),
-      nodeId: Value(s.nodeId),
-    ));
+    await _db.transaction(() async {
+      final rows = await (_db.select(_db.groceryItems)
+            ..where((g) => g.id.isIn(list)))
+          .get();
+      final manualIds = [for (final r in rows) if (r.manual) r.id];
+      final derivedIds = [for (final r in rows) if (!r.manual) r.id];
+      if (manualIds.isNotEmpty) {
+        await (_db.update(_db.groceryItems)
+              ..where((g) => g.id.isIn(manualIds)))
+            .write(GroceryItemsCompanion(
+          isDeleted: const Value(false),
+          hlc: Value(s.hlc),
+          nodeId: Value(s.nodeId),
+        ));
+      }
+      if (derivedIds.isNotEmpty) {
+        await (_db.update(_db.groceryItems)
+              ..where((g) => g.id.isIn(derivedIds)))
+            .write(GroceryItemsCompanion(
+          isDeleted: const Value(false),
+          dismissed: const Value(false),
+          hlc: Value(s.hlc),
+          nodeId: Value(s.nodeId),
+          tripHlc: Value(s.hlc),
+          tripNodeId: Value(s.nodeId),
+        ));
+      }
+    });
   }
 
   Future<List<GroceryItem>> getAll() async {
     final rows = await (_db.select(_db.groceryItems)
-          ..where((g) => g.isDeleted.equals(false))
+          ..where((g) => g.isDeleted.equals(false) & g.dismissed.equals(false))
           ..orderBy([
             (g) => OrderingTerm.asc(g.aisle),
             (g) => OrderingTerm.asc(g.name),
@@ -204,17 +296,19 @@ class GroceryRepository {
 
   /// Rebuild the generated portion of the list from the recipes planned on
   /// [days]. Identical ingredient lines across recipes aggregate into one
-  /// line with a count ("2× 1 onion"). Derived rows keep their deterministic
-  /// id across regens (and across devices); rows that fall out of the plan
-  /// tombstone instead of vanishing, so the disappearance syncs too.
+  /// line with a count ("2x 1 onion"). Derived rows keep their deterministic
+  /// id per week cycle across regens and devices; checked or dismissed items
+  /// are never reset or re-stamped, unchanged rows incur zero writes, and
+  /// unchecked rows that fall out of the plan tombstone so the shrink syncs.
   Future<void> regenerateFromPlan(List<String> days) async {
     final plan = await PlanRepository(_db).entriesForDays(days);
     final recipes = RecipeRepository(_db);
+    final cycle = _cycleForDays(days);
 
     // Collect ingredient lines from every planned recipe.
-    final counts = <String, int>{}; // normalized → count
-    final display = <String, String>{}; // normalized → original line
-    final source = <String, String>{}; // normalized → recipeId
+    final counts = <String, int>{};
+    final display = <String, String>{};
+    final source = <String, String>{};
     for (final entry in plan.where((e) => e.kind == PlanKind.recipe)) {
       final recipe =
           entry.refId == null ? null : await recipes.byId(entry.refId!);
@@ -228,57 +322,97 @@ class GroceryRepository {
       }
     }
 
-    final s = await _clock.stamp();
+    ({String hlc, String nodeId})? stamp;
+    Future<({String hlc, String nodeId})> nextStamp() async =>
+        stamp ??= await _clock.stamp();
+
     await _db.transaction(() async {
       final existing = await (_db.select(_db.groceryItems)).get();
+      final existingById = {for (final r in existing) r.id: r};
 
-      // Live survivors suppress duplicates by normalized name (the "you
-      // already bought the onions" law). _normalize strips a leading "N× ",
-      // so a checked "2× 1 onion" suppresses "1 onion" too.
+      // Live survivors suppress duplicates by normalized name.
       final liveCheckedNorms = {
         for (final r in existing)
-          if (!r.isDeleted && r.checked) _normalize(r.name),
+          if (!r.isDeleted && !r.dismissed && r.checked) _normalize(r.name),
       };
       final liveManualNorms = {
         for (final r in existing)
-          if (!r.isDeleted && r.manual) _normalize(r.name),
+          if (!r.isDeleted && !r.dismissed && r.manual) _normalize(r.name),
       };
 
       final wantedIds = <String>{};
       for (final entry in counts.entries) {
         final norm = entry.key;
-        final id = derivedId(norm);
+        final id = derivedId(norm, cycle: cycle);
         wantedIds.add(id);
         if (liveCheckedNorms.contains(norm) || liveManualNorms.contains(norm)) {
+          continue;
+        }
+        final existingRow = existingById[id];
+        if (existingRow != null &&
+            (existingRow.checked || existingRow.dismissed)) {
+          // Never re-stamp or reset an item the shopper already checked off
+          // or dismissed.
           continue;
         }
         final name = entry.value > 1
             ? '${entry.value}× ${display[norm]}'
             : display[norm]!;
-        await _db.into(_db.groceryItems).insertOnConflictUpdate(
-              GroceryItemsCompanion(
-                id: Value(id),
-                name: Value(name),
-                aisle: Value(GroceryAisleDb
-                    .values[_classifyAisle(display[norm]!).index]),
-                checked: const Value(false),
-                manual: const Value(false),
-                sourceRecipeId: Value(source[norm]),
-                createdAt: Value(DateTime.now()),
-                hlc: Value(s.hlc),
-                nodeId: Value(s.nodeId),
-                isDeleted: const Value(false),
-              ),
-            );
+        final aisle = GroceryAisleDb.values[_classifyAisle(display[norm]!).index];
+        final src = source[norm];
+
+        if (existingRow != null) {
+          if (!existingRow.isDeleted &&
+              existingRow.name == name &&
+              existingRow.aisle == aisle &&
+              existingRow.sourceRecipeId == src) {
+            // Unchanged derived row: zero writes, zero HLC churn.
+            continue;
+          }
+          final s = await nextStamp();
+          await (_db.update(_db.groceryItems)
+                ..where((g) => g.id.equals(id)))
+              .write(GroceryItemsCompanion(
+            name: Value(name),
+            aisle: Value(aisle),
+            sourceRecipeId: Value(src),
+            isDeleted: const Value(false),
+            hlc: Value(s.hlc),
+            nodeId: Value(s.nodeId),
+          ));
+        } else {
+          final s = await nextStamp();
+          await _db.into(_db.groceryItems).insert(
+                GroceryItemsCompanion(
+                  id: Value(id),
+                  name: Value(name),
+                  aisle: Value(aisle),
+                  checked: const Value(false),
+                  dismissed: const Value(false),
+                  tripHlc: const Value(null),
+                  tripNodeId: const Value(null),
+                  manual: const Value(false),
+                  sourceRecipeId: Value(src),
+                  createdAt: Value(DateTime.now()),
+                  hlc: Value(s.hlc),
+                  nodeId: Value(s.nodeId),
+                  isDeleted: const Value(false),
+                ),
+              );
+        }
       }
 
-      // Derived + unchecked + no longer wanted → tombstone (the projection
-      // shrank, and the shrink has to travel).
+      // Derived rows no longer wanted by the plan:
+      // - unchecked live rows tombstone (the plan shrank and the shrink syncs);
+      // - already-dismissed rows from a prior plan/week tombstone too so
+      //   bounded tombstone compaction can eventually reclaim them;
+      // - live checked rows survive (never swept by a regen).
       for (final r in existing) {
         if (!r.manual &&
-            !r.checked &&
             !r.isDeleted &&
-            !wantedIds.contains(r.id)) {
+            !wantedIds.contains(r.id) &&
+            (!r.checked || r.dismissed)) {
+          final s = await nextStamp();
           await (_db.update(_db.groceryItems)..where((g) => g.id.equals(r.id)))
               .write(GroceryItemsCompanion(
             isDeleted: const Value(true),

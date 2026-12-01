@@ -65,11 +65,10 @@ void main() {
           createdAt: now,
           updatedAt: now,
         ));
-    await db.into(db.habitMarks).insert(HabitMarksCompanion.insert(
-          id: 'mark-1',
+    await db.into(db.dailyMarks).insert(DailyMarksCompanion.insert(
           habitId: 'temperance',
           dateDay: '2026-07-10',
-          completed: const Value(true),
+          value: const Value(1),
           createdAt: now,
           updatedAt: now,
         ));
@@ -107,7 +106,7 @@ void main() {
     final habits = await db2.select(db2.habits).get();
     expect(habits.map((h) => h.id), ['temperance']);
 
-    final marks = await db2.select(db2.habitMarks).get();
+    final marks = await db2.select(db2.dailyMarks).get();
     expect(marks, hasLength(1));
   });
 

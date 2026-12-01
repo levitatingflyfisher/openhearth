@@ -51,6 +51,7 @@ void main() {
     final repo = WeatherRepository(db, OpenMeteo(client: mock));
 
     // A fresh (under-ttl) but junk cache row, as an older build could have left.
+    await db.into(db.savedLocations).insert(loc());
     await db.into(db.forecastCache).insert(ForecastCacheCompanion.insert(
           locationId: 'L1',
           payload: '{}',

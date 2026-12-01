@@ -38,14 +38,15 @@ void main() {
   setUp(() => db = memoryDatabase());
   tearDown(() => db.close());
 
-  testWidgets('activate preserves triggerAnchorOverride and reminderEnabled',
+  testWidgets('activate preserves triggerAnchorOverride and forgotNudgeAckAt',
       (tester) async {
+    final ackAt = DateTime(2026, 1, 2, 18, 0);
     await HabitStateRepository(db).upsert(HabitState(
       interventionId: 'sleep-window',
       status: HabitStatus.queued,
       queuePosition: 0,
       triggerAnchorOverride: 'wake',
-      reminderEnabled: true,
+      forgotNudgeAckAt: ackAt,
       createdAt: DateTime(2026, 1, 1),
     ));
 
@@ -63,18 +64,19 @@ void main() {
     expect(row.queuePosition, isNull); // left the queue
     // The transition must not silently zero the per-habit fields.
     expect(row.triggerAnchorOverride, 'wake');
-    expect(row.reminderEnabled, isTrue);
+    expect(row.forgotNudgeAckAt, ackAt);
     expect(row.createdAt, DateTime(2026, 1, 1));
   });
 
   testWidgets('queue preserves the per-habit fields it does not change',
       (tester) async {
+    final ackAt = DateTime(2026, 1, 2, 18, 0);
     await HabitStateRepository(db).upsert(HabitState(
       interventionId: 'sleep-window',
       status: HabitStatus.active,
       activatedAt: DateTime(2026, 1, 2),
       triggerAnchorOverride: 'evening',
-      reminderEnabled: true,
+      forgotNudgeAckAt: ackAt,
       createdAt: DateTime(2026, 1, 1),
     ));
 
@@ -89,7 +91,7 @@ void main() {
     expect(row!.status, HabitStatus.queued);
     expect(row.queuePosition, 0);
     expect(row.triggerAnchorOverride, 'evening');
-    expect(row.reminderEnabled, isTrue);
+    expect(row.forgotNudgeAckAt, ackAt);
     expect(row.createdAt, DateTime(2026, 1, 1));
   });
 
@@ -97,20 +99,20 @@ void main() {
       'graduate persists graduated+graduatedAt, preserves fields, and fully '
       'refreshes the read models', (tester) async {
     final container = ProviderContainer(overrides: adoptionOverrides(db: db));
-    addTearDown(container.dispose);
+    final ackAt = DateTime(2026, 1, 2, 18, 0);
 
     await HabitStateRepository(db).upsert(HabitState(
       interventionId: 'sleep-window',
       status: HabitStatus.active,
       activatedAt: DateTime(2026, 1, 2),
       triggerAnchorOverride: 'wake',
-      reminderEnabled: true,
+      forgotNudgeAckAt: ackAt,
       createdAt: DateTime(2026, 1, 1),
     ));
 
-    // Materialize the keepAlive read models BEFORE the write. A broken
-    // invalidation would leave these stale caches in place; an after-only read
-    // would recompute from the DB and false-pass.
+    container.listen(activeHabitsProvider, (_, _) {});
+    container.listen(graduatedHabitsProvider, (_, _) {});
+    container.listen(pulseDueProvider, (_, _) {});
     final beforeActive = await container.read(activeHabitsProvider.future);
     final beforeGraduated = await container.read(graduatedHabitsProvider.future);
     await container.read(pulseDueProvider.future);
@@ -130,11 +132,10 @@ void main() {
     expect(row.graduatedAt, isNotNull);
     expect(row.activatedAt, DateTime(2026, 1, 2));
     expect(row.triggerAnchorOverride, 'wake');
-    expect(row.reminderEnabled, isTrue);
+    expect(row.forgotNudgeAckAt, ackAt);
     expect(row.createdAt, DateTime(2026, 1, 1));
 
-    // Read models refreshed against the SAME container: off the active list,
-    // onto the wall (graduatedHabits), and now owed a maintenance pulse.
+    // Read models refreshed reactively against the SAME container.
     final afterActive = await container.read(activeHabitsProvider.future);
     final afterGraduated = await container.read(graduatedHabitsProvider.future);
     final afterPulseDue = await container.read(pulseDueProvider.future);
@@ -143,6 +144,9 @@ void main() {
     expect(
         afterGraduated.map((h) => h.interventionId), contains('sleep-window'));
     expect(afterPulseDue.map((h) => h.interventionId), contains('sleep-window'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
   });
 
   test('graduationEligible includes an automatic habit, excludes a fresh one',
@@ -179,6 +183,7 @@ void main() {
           result: CheckinResult.forgot));
     }
 
+    container.listen(graduationEligibleProvider, (_, _) {});
     final eligible = await container.read(graduationEligibleProvider.future);
     final ids = eligible.map((h) => h.interventionId);
     expect(ids, contains('sleep-window'));

@@ -54,15 +54,22 @@ class WeatherRepository {
       // never reaches disk and poisons the cache.
       final forecast =
           Forecast.fromJson(jsonDecode(body) as Map<String, dynamic>);
-      await _db.into(_db.forecastCache).insertOnConflictUpdate(
-            ForecastCacheCompanion.insert(
-              locationId: loc.id,
-              payload: body,
-              fetchedAt: now,
-            ),
-          );
+      await _db.transaction(() async {
+        final exists = await (_db.select(_db.savedLocations)
+              ..where((t) => t.id.equals(loc.id)))
+            .getSingleOrNull();
+        if (exists == null) return;
+        await _db.into(_db.forecastCache).insertOnConflictUpdate(
+              ForecastCacheCompanion.insert(
+                locationId: loc.id,
+                payload: body,
+                fetchedAt: now,
+              ),
+            );
+      });
       return forecast.withFreshness(
-          fetchedAt: DateTime.fromMillisecondsSinceEpoch(now), stale: false);
+          fetchedAt: DateTime.fromMillisecondsSinceEpoch(now, isUtc: true),
+          stale: false);
     } catch (_) {
       // Offline, or a bad response: the last good forecast beats an error.
       final fallback =
@@ -80,7 +87,8 @@ class WeatherRepository {
     try {
       return Forecast.fromJson(jsonDecode(row.payload) as Map<String, dynamic>)
           .withFreshness(
-              fetchedAt: DateTime.fromMillisecondsSinceEpoch(row.fetchedAt),
+              fetchedAt:
+                  DateTime.fromMillisecondsSinceEpoch(row.fetchedAt, isUtc: true),
               stale: false);
     } catch (_) {
       await (_db.delete(_db.forecastCache)

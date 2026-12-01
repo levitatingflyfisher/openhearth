@@ -9,6 +9,7 @@ import 'package:furrow/features/habits/data/awards_dao.dart';
 import 'package:furrow/features/habits/data/habit_marks_dao.dart';
 import 'package:furrow/features/habits/data/habits_dao.dart';
 import 'package:furrow/features/habits/data/habits_repository.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/presentation/review_screen.dart';
 import 'package:furrow/features/settings/presentation/settings_screen.dart';
@@ -36,7 +37,7 @@ class _Habits extends HabitsRepository {
   _Habits(AppDatabase db, this.sw) : super(HabitsDao(db), HabitMarksDao(db));
   final _Switch sw;
   @override
-  Stream<List<HabitMark>> watchMarksForDay(String dateDay) =>
+  Stream<List<HabitEntry>> watchMarksForDay(String dateDay) =>
       sw.marks ? Stream.error(_disk) : super.watchMarksForDay(dateDay);
   @override
   Stream<List<Habit>> watchArchived() =>

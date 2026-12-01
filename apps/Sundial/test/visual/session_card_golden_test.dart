@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/session_card.dart';
 
 import 'visual_golden_helper.dart';
@@ -16,6 +17,7 @@ Session _session({String? profileId, String id = 's1', String? notes}) =>
       durationSecs: 3600,
       dateDay: '2026-04-09',
       profileId: profileId,
+      scope: SessionScope.inferFromProfileId(profileId),
       notes: notes,
       createdAt: 0,
       updatedAt: 0,

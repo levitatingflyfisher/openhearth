@@ -215,10 +215,11 @@ class ImportService {
     return (out, heldBack);
   }
 
-  /// Parents before children: the order the upsert below writes in.
+  /// Parents before children: receipts precede items so Items.receiptId ->
+  /// Receipts.id FK checks succeed without cycles.
   static const _parentsFirst = [
     'properties', 'rooms', 'storageContainers', 'categories', 'tags',
-    'profiles', 'items', 'loans', 'itemTags', 'photos', 'receipts',
+    'profiles', 'receipts', 'items', 'loans', 'itemTags', 'photos',
     'priceHistory', 'policies', 'maintenanceLogs', 'appraisals',
   ];
 
@@ -615,6 +616,11 @@ class ImportService {
               nodeId: Value(map['nodeId'] as String? ?? ''),
               hlc: Value(map['hlc'] as String? ?? ''),
               isDeleted: Value(map['isDeleted'] as bool? ?? false),
+              deletedWithItemAt: Value(
+                map['deletedWithItemAt'] is String
+                    ? DateTime.parse(map['deletedWithItemAt'] as String)
+                    : null,
+              ),
             ),
           );
         }
@@ -766,6 +772,11 @@ class ImportService {
                 nodeId: Value(map['nodeId'] as String? ?? ''),
                 hlc: Value(map['hlc'] as String? ?? ''),
                 isDeleted: Value(map['isDeleted'] as bool? ?? false),
+                deletedWithItemAt: Value(
+                  map['deletedWithItemAt'] is String
+                      ? DateTime.parse(map['deletedWithItemAt'] as String)
+                      : null,
+                ),
               );
             }(),
         ];
@@ -791,6 +802,9 @@ class ImportService {
           if (profileCompanions.isNotEmpty) {
             b.insertAllOnConflictUpdate(_db.profiles, profileCompanions);
           }
+          if (receiptCompanions.isNotEmpty) {
+            b.insertAllOnConflictUpdate(_db.receipts, receiptCompanions);
+          }
           if (itemCompanions.isNotEmpty) {
             b.insertAllOnConflictUpdate(_db.items, itemCompanions);
           }
@@ -802,9 +816,6 @@ class ImportService {
           }
           if (photoCompanions.isNotEmpty) {
             b.insertAllOnConflictUpdate(_db.photos, photoCompanions);
-          }
-          if (receiptCompanions.isNotEmpty) {
-            b.insertAllOnConflictUpdate(_db.receipts, receiptCompanions);
           }
           if (priceHistoryCompanions.isNotEmpty) {
             b.insertAllOnConflictUpdate(

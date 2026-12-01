@@ -26,4 +26,38 @@ class Name {
         NameGender.female => 'f',
         NameGender.neutral => 'n',
       };
+
+  /// Synthesizes a readable fallback [Name] from an ID such as "mary-kate-f"
+  /// when a persisted reference points at a retired or missing catalog entry.
+  static Name fallbackFromId(String id) {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) {
+      return const Name(
+        id: '',
+        display: 'Unknown',
+        gender: NameGender.neutral,
+      );
+    }
+    var rawName = trimmed;
+    var gender = NameGender.neutral;
+    final lastDash = trimmed.lastIndexOf('-');
+    if (lastDash > 0 && lastDash < trimmed.length - 1) {
+      final suffix = trimmed.substring(lastDash + 1);
+      if (suffix == 'm' || suffix == 'f' || suffix == 'n') {
+        gender = genderFromCode(suffix);
+        rawName = trimmed.substring(0, lastDash);
+      }
+    }
+    final display = rawName
+        .split('-')
+        .map((part) => part.isEmpty
+            ? ''
+            : '${part[0].toUpperCase()}${part.substring(1)}')
+        .join('-');
+    return Name(
+      id: id,
+      display: display.isEmpty ? trimmed : display,
+      gender: gender,
+    );
+  }
 }

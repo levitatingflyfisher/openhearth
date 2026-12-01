@@ -5,6 +5,7 @@ import 'package:sundial/features/badges/data/badges_dao.dart';
 import 'package:sundial/features/badges/data/local_badges_repository.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
 import 'package:sundial/features/sessions/data/local_sessions_repository.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 
 Session _makeSession(String id, int durationSecs, String day) => Session(
   id: id,
@@ -13,6 +14,7 @@ Session _makeSession(String id, int durationSecs, String day) => Session(
   durationSecs: durationSecs,
   notes: null,
   dateDay: day,
+  scope: SessionScope.household,
   locationLabel: null,
   lat: null,
   lng: null,
@@ -77,6 +79,16 @@ void main() {
       final tenHour = (await badgesRepo.watchAllBadges().first)
           .singleWhere((b) => b.thresholdHours == 10);
       expect(tenHour.earnedAt, isNotNull);
+    });
+
+    test('watchAllBadges derives attainment from session totals without calling checkAndAwardMilestones',
+        () async {
+      await sessionsRepo.saveSession(_makeSession('s1', 36000, '2026-03-28'));
+      final badges = await badgesRepo.watchAllBadges().first;
+      final tenHour = badges.singleWhere((b) => b.thresholdHours == 10);
+      final twentyFiveHour = badges.singleWhere((b) => b.thresholdHours == 25);
+      expect(tenHour.earnedAt, isNotNull);
+      expect(twentyFiveHour.earnedAt, isNull);
     });
   });
 }

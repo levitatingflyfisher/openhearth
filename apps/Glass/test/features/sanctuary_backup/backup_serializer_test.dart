@@ -5,20 +5,21 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/storage/app_database.dart';
 import 'package:glass/features/sanctuary_backup/data/backup_serializer.dart';
-import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/features/settings/data/settings_repository.dart';
+import 'package:glass/features/weather/domain/geo.dart';
+import 'package:glass/features/weather/domain/units.dart';
+import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   late AppDatabase db;
-  late SharedPreferences prefs;
+  late SettingsRepository settingsRepo;
   late GlassBackupSerializer serializer;
 
   setUp(() async {
     db = AppDatabase(NativeDatabase.memory());
-    SharedPreferences.setMockInitialValues({});
-    prefs = await SharedPreferences.getInstance();
-    serializer = GlassBackupSerializer(db, prefs);
+    settingsRepo = SettingsRepository(db);
+    serializer = GlassBackupSerializer(db);
   });
 
   tearDown(() => db.close());
@@ -78,9 +79,9 @@ void main() {
     });
 
     test('dumpAll includes a settings snapshot', () async {
-      await prefs.setString(SettingsPrefsKeys.units, 'imperial');
-      await prefs.setString(SettingsPrefsKeys.precision, 'precise');
-      await prefs.setString(SettingsPrefsKeys.themeMode, 'dark');
+      await settingsRepo.setUnits(UnitSystem.imperial);
+      await settingsRepo.setPrecisionAndReRound(LocationPrecision.precise);
+      await settingsRepo.setTheme(OhThemeModePreference.dark);
 
       final bytes = await serializer.dumpAll();
       final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
@@ -106,21 +107,23 @@ void main() {
     });
 
     test('restoreAll round-trips settings', () async {
-      await prefs.setString(SettingsPrefsKeys.units, 'imperial');
-      await prefs.setString(SettingsPrefsKeys.precision, 'precise');
-      await prefs.setString(SettingsPrefsKeys.themeMode, 'dark');
+      await settingsRepo.setUnits(UnitSystem.imperial);
+      await settingsRepo.setPrecisionAndReRound(LocationPrecision.precise);
+      await settingsRepo.setTheme(OhThemeModePreference.dark);
+      await settingsRepo.setLastPlaceId('L1');
       final bytes = await serializer.dumpAll();
 
       // Simulate a fresh device with defaults before restoring.
-      await prefs.remove(SettingsPrefsKeys.units);
-      await prefs.remove(SettingsPrefsKeys.precision);
-      await prefs.remove(SettingsPrefsKeys.themeMode);
+      final db2 = AppDatabase(NativeDatabase.memory());
+      addTearDown(db2.close);
+      final serializer2 = GlassBackupSerializer(db2);
+      await serializer2.restoreAll(bytes);
 
-      await serializer.restoreAll(bytes);
-
-      expect(prefs.getString(SettingsPrefsKeys.units), equals('imperial'));
-      expect(prefs.getString(SettingsPrefsKeys.precision), equals('precise'));
-      expect(prefs.getString(SettingsPrefsKeys.themeMode), equals('dark'));
+      final restored = await SettingsRepository(db2).load();
+      expect(restored.units, equals(UnitSystem.imperial));
+      expect(restored.precision, equals(LocationPrecision.precise));
+      expect(restored.theme, equals(OhThemeModePreference.dark));
+      expect(restored.lastPlaceId, equals('L1'));
     });
 
     test('restoreAll wipes existing locations before inserting', () async {
@@ -128,9 +131,7 @@ void main() {
 
       final db2 = AppDatabase(NativeDatabase.memory());
       addTearDown(db2.close);
-      SharedPreferences.setMockInitialValues({});
-      final prefs2 = await SharedPreferences.getInstance();
-      final serializer2 = GlassBackupSerializer(db2, prefs2);
+      final serializer2 = GlassBackupSerializer(db2);
       await db2.into(db2.savedLocations).insert(SavedLocationsCompanion.insert(
             id: 'new',
             label: 'Tokyo',
@@ -209,7 +210,10 @@ void main() {
       final locations = await db.select(db.savedLocations).get();
       expect(locations.single.id, 'legacy1');
       expect(locations.single.label, 'Oslo');
-      expect(prefs.getString(SettingsPrefsKeys.units), 'metric');
+      expect((await settingsRepo.load()).units, UnitSystem.metric);
+      expect((await settingsRepo.load()).precision, LocationPrecision.coarse);
+      expect(locations.single.lat, 59.9);
+      expect(locations.single.lon, 10.8);
     });
 
     test('restoreAll rejects a backup from a different app', () async {
@@ -288,7 +292,7 @@ void main() {
     test('a rejected restore never touches existing data (fail closed)',
         () async {
       await seedLocation();
-      await prefs.setString(SettingsPrefsKeys.units, 'imperial');
+      await settingsRepo.setUnits(UnitSystem.imperial);
 
       final badPayload = jsonEncode({
         'app': 'weatherglass',
@@ -305,15 +309,143 @@ void main() {
 
       final locations = await db.select(db.savedLocations).get();
       expect(locations, hasLength(1), reason: 'original data must survive');
-      expect(prefs.getString(SettingsPrefsKeys.units), equals('imperial'),
+      expect((await settingsRepo.load()).units, equals(UnitSystem.imperial),
           reason: 'original settings must survive');
+    });
+
+    test('dumpAll explicitly serializes resolved defaults when no row exists',
+        () async {
+      final bytes = await serializer.dumpAll();
+      final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      final settings = json['settings'] as Map<String, dynamic>;
+
+      expect(settings['units'], 'metric');
+      expect(settings['precision'], 'balanced');
+      expect(settings['themeMode'], 'system');
+      expect(settings.containsKey('lastPlaceId'), isTrue);
+      expect(settings['lastPlaceId'], isNull);
+    });
+
+    test(
+        'restoreAll of a default backup overwrites non-default settings on '
+        'the receiving device', () async {
+      // Source has untouched defaults.
+      final defaultDump = await serializer.dumpAll();
+
+      // Receiving device has non-default settings and a remembered place.
+      final dstDb = AppDatabase(NativeDatabase.memory());
+      addTearDown(dstDb.close);
+      final dstRepo = SettingsRepository(dstDb);
+      await dstRepo.setUnits(UnitSystem.imperial);
+      await dstRepo.setPrecisionAndReRound(LocationPrecision.precise);
+      await dstRepo.setTheme(OhThemeModePreference.dark);
+      await dstRepo.setLastPlaceId('old-place');
+
+      await GlassBackupSerializer(dstDb).restoreAll(defaultDump);
+
+      final restored = await dstRepo.load();
+      expect(restored.units, UnitSystem.metric);
+      expect(restored.precision, LocationPrecision.balanced);
+      expect(restored.theme, OhThemeModePreference.system);
+      expect(restored.lastPlaceId, isNull);
+    });
+
+    test('restoreAll re-rounds restored coordinates to the restored precision',
+        () async {
+      final blob = Uint8List.fromList(utf8.encode(jsonEncode({
+        'app': 'weatherglass',
+        'schemaVersion': 2,
+        'exportedAt': '2026-06-01T00:00:00.000Z',
+        'createdAt': '2026-06-01T00:00:00.000Z',
+        'tables': {
+          'savedLocations': [
+            {
+              'id': 'fine1',
+              'label': 'Berlin',
+              'sublabel': null,
+              'lat': 52.524,
+              'lon': 13.414,
+              'isCurrent': false,
+              'sortOrder': 0,
+              'createdAt': 1000,
+            },
+          ],
+        },
+        'settings': {
+          'units': 'metric',
+          'precision': 'coarse',
+          'themeMode': 'system',
+        },
+      })));
+
+      await serializer.restoreAll(blob);
+
+      final row = await db.select(db.savedLocations).getSingle();
+      expect((row.lat, row.lon), (52.5, 13.4));
+      expect((await settingsRepo.load()).precision, LocationPrecision.coarse);
+    });
+
+    test(
+        'restoreAll rolls back both SavedLocations and AppSettings atomically '
+        'if SQLite insert fails mid-transaction', () async {
+      await seedLocation(id: 'original');
+      await settingsRepo.setUnits(UnitSystem.imperial);
+      await settingsRepo.setTheme(OhThemeModePreference.dark);
+
+      // Duplicate primary key 'dup' passes shape checks but violates SQLite PK
+      // mid-transaction, proving settings and locations roll back together.
+      final duplicatePkBlob = Uint8List.fromList(utf8.encode(jsonEncode({
+        'app': 'weatherglass',
+        'schemaVersion': 2,
+        'exportedAt': '2026-06-01T00:00:00.000Z',
+        'tables': {
+          'savedLocations': [
+            {
+              'id': 'dup',
+              'label': 'One',
+              'sublabel': null,
+              'lat': 10.0,
+              'lon': 20.0,
+              'isCurrent': false,
+              'sortOrder': 0,
+              'createdAt': 1,
+            },
+            {
+              'id': 'dup',
+              'label': 'Two',
+              'sublabel': null,
+              'lat': 11.0,
+              'lon': 21.0,
+              'isCurrent': false,
+              'sortOrder': 1,
+              'createdAt': 2,
+            },
+          ],
+        },
+        'settings': {
+          'units': 'metric',
+          'precision': 'coarse',
+          'themeMode': 'light',
+        },
+      })));
+
+      await expectLater(
+        () => serializer.restoreAll(duplicatePkBlob),
+        throwsA(anything),
+      );
+
+      final locations = await db.select(db.savedLocations).get();
+      expect(locations.map((l) => l.id).toList(), ['original']);
+      final settings = await settingsRepo.load();
+      expect(settings.units, UnitSystem.imperial);
+      expect(settings.theme, OhThemeModePreference.dark);
     });
   });
 
   group('describeBackup (PreviewableBackupSerializer)', () {
     test('describes a valid backup without writing anything', () async {
       await seedLocation();
-      await prefs.setString(SettingsPrefsKeys.units, 'imperial');
+      await settingsRepo.setUnits(UnitSystem.imperial);
       final bytes = await serializer.dumpAll();
 
       // Wipe, then describe — a dry run must not resurrect anything.

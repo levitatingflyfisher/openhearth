@@ -200,9 +200,9 @@ void main() {
 
   group('what better Japanese costs', () {
     test('the estimate is priced for the model the app sends to', () {
-      // The prices in brainTranslationCents are claude-sonnet-5's. A new
-      // default model must bring its own prices with it.
-      expect(AnthropicBrain.defaultModel, 'claude-sonnet-5');
+      // The prices in brainTranslationCents match AnthropicBrain.defaultModel.
+      // A new default model must bring its own prices with it.
+      expect(AnthropicBrain.defaultModel, 'claude-sonnet-4-20250514');
     });
 
     test('a short work costs about a cent', () {

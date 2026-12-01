@@ -19,13 +19,16 @@ import 'dart:typed_data';
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/badges/data/badges_dao.dart';
 import 'package:sundial/features/badges/data/local_badges_repository.dart';
 import 'package:sundial/features/sanctuary_backup/data/backup_serializer.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/settings/data/local_settings_repository.dart';
+import 'package:sundial/features/settings/domain/user_prefs.dart';
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -50,7 +53,7 @@ void main() {
       );
 
   Future<void> seedSession(String id,
-          {String? profileId, int durationSecs = 3600}) =>
+          {String? profileId, String? scope, int durationSecs = 3600}) =>
       db.into(db.sessions).insert(
             SessionsCompanion.insert(
               id: id,
@@ -59,6 +62,7 @@ void main() {
               durationSecs: durationSecs,
               dateDay: '2026-04-01',
               profileId: Value(profileId),
+              scope: Value(scope ?? SessionScope.inferFromProfileId(profileId)),
               createdAt: 0,
               updatedAt: 0,
             ),
@@ -324,6 +328,132 @@ void main() {
         () => serializer.restoreAll(bytes),
         throwsA(isA<FormatException>()),
       );
+    });
+
+    test('round-trips ALL UserPrefs and explicit session scopes losslessly',
+        () async {
+      final settings = LocalSettingsRepository(db);
+      await settings.setAnnualGoalHours(750);
+      await settings.setMonthlyGoalHours(65);
+      await settings.setAppMode(AppMode.rich);
+      await settings.setFlowTimerStyle(FlowTimerStyle.arc);
+      await settings.setAutoStop(enabled: true, thresholdHours: 4);
+      await settings.setThemeMode(OhThemeModePreference.dark);
+      await settings.setTimeFormat(TimeFormat.h24);
+      await settings.setWeekStart(WeekStart.monday);
+
+      await seedProfile('p1', 'Alice');
+      await seedSession('s_profile', profileId: 'p1');
+      await seedSession('s_household', scope: SessionScope.household);
+      await seedSession('s_unassigned', scope: SessionScope.unassigned);
+
+      final bytes = await serializer.dumpAll();
+
+      // Mutate settings and wipe sessions before restore.
+      await settings.setAnnualGoalHours(1000);
+      await settings.setMonthlyGoalHours(null);
+      await settings.setAppMode(AppMode.flow);
+      await settings.setFlowTimerStyle(FlowTimerStyle.gnomon);
+      await settings.setAutoStop(enabled: false, thresholdHours: 2);
+      await settings.setThemeMode(OhThemeModePreference.light);
+      await settings.setTimeFormat(TimeFormat.h12);
+      await settings.setWeekStart(WeekStart.sunday);
+
+      await serializer.restoreAll(bytes);
+
+      final restoredPrefs = await settings.getUserPrefs();
+      expect(restoredPrefs.annualGoalHours, 750);
+      expect(restoredPrefs.monthlyGoalHours, 65);
+      expect(restoredPrefs.appMode, AppMode.rich);
+      expect(restoredPrefs.flowTimerStyle, FlowTimerStyle.arc);
+      expect(restoredPrefs.autoStopEnabled, isTrue);
+      expect(restoredPrefs.autoStopThresholdHours, 4);
+      expect(restoredPrefs.themeMode, OhThemeModePreference.dark);
+      expect(restoredPrefs.timeFormat, TimeFormat.h24);
+      expect(restoredPrefs.weekStart, WeekStart.monday);
+
+      final sessions = {
+        for (final s in await db.select(db.sessions).get()) s.id: s,
+      };
+      expect(sessions['s_profile']!.scope, SessionScope.profile);
+      expect(sessions['s_household']!.scope, SessionScope.household);
+      expect(sessions['s_unassigned']!.scope, SessionScope.unassigned);
+    });
+
+    test(
+        'fails closed on malformed session row without wiping live data',
+        () async {
+      await seedProfile('p1', 'Alice');
+      await seedSession('live_s1', profileId: 'p1');
+
+      final malformed = Uint8List.fromList(utf8.encode(jsonEncode({
+        'app': 'sundial',
+        'schemaVersion': db.schemaVersion,
+        'payload': {
+          'version': db.schemaVersion,
+          'profiles': [
+            {
+              'id': 'p1',
+              'name': 'Alice',
+              'color_value': 0xFF5E9478,
+              'sort_order': 0,
+              'created_at': 0,
+            }
+          ],
+          'sessions': [
+            {
+              'id': 'corrupt_1',
+              'start_time': 2000,
+              'end_time': 1000, // invalid: start > end
+              'duration_secs': 3600,
+              'date_day': '2026-04-01',
+              'scope': 'household',
+            }
+          ],
+          'badges': [],
+        },
+      })));
+
+      await expectLater(
+        () => serializer.restoreAll(malformed),
+        throwsA(isA<FormatException>()),
+      );
+      // Live data must remain untouched when strict validation fails.
+      final rows = await db.select(db.sessions).get();
+      expect(rows.map((s) => s.id), ['live_s1']);
+    });
+
+    test('fails closed on session referencing unknown profile_id', () async {
+      await seedProfile('p1', 'Alice');
+      await seedSession('live_s1', profileId: 'p1');
+
+      final dangling = Uint8List.fromList(utf8.encode(jsonEncode({
+        'app': 'sundial',
+        'schemaVersion': db.schemaVersion,
+        'payload': {
+          'version': db.schemaVersion,
+          'profiles': [],
+          'sessions': [
+            {
+              'id': 's_orphan',
+              'start_time': 0,
+              'end_time': 3600000,
+              'duration_secs': 3600,
+              'date_day': '2026-04-01',
+              'profile_id': 'missing_profile',
+              'scope': 'profile',
+            }
+          ],
+          'badges': [],
+        },
+      })));
+
+      await expectLater(
+        () => serializer.restoreAll(dangling),
+        throwsA(isA<FormatException>()),
+      );
+      final rows = await db.select(db.sessions).get();
+      expect(rows.map((s) => s.id), ['live_s1']);
     });
   });
 }

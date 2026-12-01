@@ -10,7 +10,8 @@ import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/flow_mode/presentation/flow_screen.dart';
 import 'package:sundial/features/sessions/data/local_sessions_repository.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
-import 'package:sundial/features/timer/data/timer_notification_service.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
+import 'package:sundial/features/timer/data/active_timer_store.dart';
 import 'package:sundial/features/timer/domain/timer_state.dart';
 import 'package:sundial/features/timer/presentation/timer_notifier.dart';
 import 'package:sundial/features/timer/presentation/timer_screen.dart';
@@ -45,6 +46,14 @@ void main() {
     SharedPreferences.setMockInitialValues(initial);
     prefs = await SharedPreferences.getInstance();
     db = AppDatabase(NativeDatabase.memory());
+    await db.into(db.profiles).insertOnConflictUpdate(
+          ProfilesCompanion.insert(
+            id: 'kid',
+            name: 'Kid',
+            colorValue: 0xFF5E9478,
+            createdAt: 0,
+          ),
+        );
     repo = _FlakyRepo(SessionsDao(db));
     final container = ProviderContainer(overrides: [
       sharedPreferencesProvider.overrideWithValue(prefs),
@@ -78,7 +87,7 @@ void main() {
       expect(draft.profileId, 'kid');
       expect(prefs.getString(_draftKey), isNotNull,
           reason: 'the draft survives the app being closed');
-      expect(prefs.getInt('timer_start_ms'), isNull,
+      expect(ActiveTimerStore(prefs).read().status, ActiveTimerStatus.idle,
           reason: 'the timer itself is over');
 
       // Nothing saves on its own later.
@@ -143,42 +152,62 @@ void main() {
       expect(rows.single.profileId, 'kid');
     });
 
-    test('for Everyone saves later as Everyone (no profile)', () async {
+    test('for Everyone saves later as Everyone (household scope, no profile)',
+        () async {
       final container = await makeContainer({});
       final notifier = container.read(timerProvider.notifier);
       await notifier.start();
       await notifier.stopAndSave();
       final draft =
           (container.read(timerProvider) as TimerStopped).session;
-      expect(draft.profileId, kEveryoneProfileId);
+      expect(draft.profileId, isNull);
+      expect(draft.scope, SessionScope.household);
 
       repo.failing = false;
       await notifier.confirmSession(draft);
       final rows = await db.select(db.sessions).get();
       expect(rows.single.profileId, isNull);
+      expect(rows.single.scope, SessionScope.household);
     });
 
-    test('from the notification keeps the draft too', () async {
+    test('from a native stop event keeps the draft too', () async {
       final container = await makeContainer({});
       final notifier = container.read(timerProvider.notifier);
       await notifier.start();
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final stoppedRecord = ActiveTimerRecord(
+        status: ActiveTimerStatus.stopped,
+        profileId: kEveryoneProfileId,
+        startedAtMs: nowMs - 60000,
+        pausedAtMs: null,
+        stoppedAtMs: nowMs,
+        accumulatedSecs: 60,
+        revision: 2,
+      );
 
-      final result = await notifier.stopAndSave(fromNative: true);
+      await notifier.onNativeStateEvent(stoppedRecord.toJsonString());
 
-      expect(result.isLeft(), isTrue);
       expect(container.read(timerProvider), isA<TimerStopped>());
       expect(prefs.getString(_draftKey), isNotNull);
     });
 
     test('from a notification STOP tapped while the app was closed keeps '
-        'the draft', () async {
+        'the draft with exact stoppedAtMs', () async {
       final startMs = DateTime.now()
-          .subtract(const Duration(minutes: 20))
+          .subtract(const Duration(hours: 5))
           .millisecondsSinceEpoch;
+      final stoppedMs = startMs + const Duration(minutes: 20).inMilliseconds;
+      final stoppedRecord = ActiveTimerRecord(
+        status: ActiveTimerStatus.stopped,
+        profileId: 'default',
+        startedAtMs: startMs,
+        pausedAtMs: null,
+        stoppedAtMs: stoppedMs,
+        accumulatedSecs: 1200,
+        revision: 3,
+      );
       final container = await makeContainer({
-        'timer_start_ms': startMs,
-        'timer_profile_id': 'default',
-        notifPendingStop: true,
+        ActiveTimerStore.stateKey: stoppedRecord.toJsonString(),
       });
 
       container.read(timerProvider);
@@ -187,7 +216,10 @@ void main() {
       expect(repo.attempts, 1);
       final state = container.read(timerProvider);
       expect(state, isA<TimerStopped>());
-      expect((state as TimerStopped).session.startTime, startMs);
+      final draft = (state as TimerStopped).session;
+      expect(draft.startTime, startMs);
+      expect(draft.endTime, stoppedMs);
+      expect(draft.durationSecs, 1200);
       expect(prefs.getString(_draftKey), isNotNull);
     });
   });

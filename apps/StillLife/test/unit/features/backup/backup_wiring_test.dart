@@ -20,19 +20,13 @@ void main() {
       expect(config.aadContext, 'stilllife-backup/v1');
     });
 
-    // StillLife's restore is an upsert-MERGE (importFromJson lww:false), not a
-    // destructive replace. The package defaults its confirm dialog to
-    // 'Replace all data?' / 'Replace everything' — which would be a lie over a
-    // merge. backup_config.dart's own doc says merge apps MUST override both.
-    test('confirm dialog copy is merge-honest, not the replace defaults', () {
-      expect(config.confirmTitle, 'Merge backup into this device?');
-      expect(config.confirmActionLabel, 'Merge backup');
+    test('confirm dialog copy reflects true point-in-time replace semantics', () {
+      expect(config.confirmTitle, 'Replace all data?');
+      expect(config.confirmActionLabel, 'Replace everything');
     });
 
-    test('consequence copy describes the merge, echoing the honest wording',
-        () {
-      expect(config.restoreReplaceConsequence, contains('merges'));
-      expect(config.restoreReplaceConsequence, isNot(contains('delete all')));
+    test('consequence copy describes point-in-time replace honestly', () {
+      expect(config.restoreReplaceConsequence, contains('replaces all'));
     });
   });
 

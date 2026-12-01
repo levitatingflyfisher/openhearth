@@ -2,27 +2,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderOrFamily;
 import 'package:openhearth_design/openhearth_design.dart';
 
-import '../features/home/home_screen.dart';
 import '../features/matchup/matchup_notifier.dart';
 import '../features/name_detail/name_detail_screen.dart';
 import '../features/results/couple_results_screen.dart';
 import '../features/results/solo_results_screen.dart';
 import '../features/settings/settings_screen.dart';
-import '../features/shortlist/shortlist_screen.dart';
 
-/// Every provider that lives as long as the app and keeps a copy of stored
-/// data. None of them watches a Drift stream: each reads once and keeps
-/// what it read, so a restore or an erase must invalidate each one, or the
-/// old sessions and rankings stay on screen.
+/// Every long-lived provider that keeps a one-shot copy of stored data
+/// (the session/round-keyed families). Session and shortlist listings
+/// (`allSessionsProvider`, `clearedSessionsProvider`, `shortlistEntriesProvider`)
+/// watch Drift streams directly and propagate restore/erase updates
+/// automatically.
 ///
 /// test/app/stored_data_caches_test.dart scans lib/ and fails when a
 /// provider that is not autoDispose is in neither this list nor its table
-/// of providers that hold no stored data.
+/// of providers that hold no stored data (or watch Drift reactively).
 final List<ProviderOrFamily> storedDataCaches = [
-  allSessionsProvider,
-  clearedSessionsProvider,
-  shortlistEntriesProvider,
-  // The session-keyed families. A family invalidates every session's copy.
+  // The session/round-keyed families. A family invalidates every instance.
   soloResultsProvider,
   methodologyProvider,
   coupleResultsProvider,
@@ -30,7 +26,7 @@ final List<ProviderOrFamily> storedDataCaches = [
   matchupProvider,
 ];
 
-/// Reloads every cache in [storedDataCaches] from the database.
+/// Reloads every one-shot cache in [storedDataCaches] from the database.
 void refreshStoredDataCaches(void Function(ProviderOrFamily) invalidate) {
   for (final cache in storedDataCaches) {
     invalidate(cache);

@@ -22,7 +22,7 @@ abstract class RecordWriter {
 
   /// Create (or wholly set) [id] in [table] with every field in [fields].
   Future<void> put(RecordTable table, String id, Map<String, Object?> fields) =>
-      send(table, id, encodeFields(table, fields));
+      send(table, id, stripDerivedDuration(table, encodeFields(table, fields)));
 
   /// Change [id], sending only the fields that differ from what is stored. A
   /// field the person did not touch is never re-stamped, so a partner's
@@ -30,9 +30,13 @@ abstract class RecordWriter {
   /// `modified_at` would change, nothing is sent.
   Future<void> update(
       RecordTable table, String id, Map<String, Object?> fields) async {
-    final next = encodeFields(table, fields);
+    final encoded = encodeFields(table, fields);
     final stored = await projection.readRow(table, id);
-    if (stored == null) return send(table, id, next);
+    if (stored == null) {
+      return send(table, id, stripDerivedDuration(table, encoded));
+    }
+    final next =
+        stripDerivedDuration(table, encoded, storedEndTime: stored['end_time']);
     final changed = {
       for (final e in next.entries)
         if (stored[e.key] != e.value) e.key: e.value,
@@ -50,9 +54,11 @@ abstract class RecordWriter {
 
   /// Leave a handoff note about [babyId] for whoever takes the next shift.
   Future<void> addHandoffNote({
+    String? id,
     required String babyId,
     required String text,
     required DateTime at,
+    String? author,
   });
 
   /// Write log-encoded [fields] of [id].
@@ -94,19 +100,24 @@ class DirectRecordWriter extends RecordWriter {
 
   @override
   Future<void> addHandoffNote({
+    String? id,
     required String babyId,
     required String text,
     required DateTime at,
+    String? author,
   }) async {
     final db = projection.db;
-    await db.into(db.handoffNotes).insert(HandoffNotesCompanion.insert(
-          id: const Uuid().v4(),
-          babyId: babyId,
-          body: text,
-          author: Value(author),
-          writtenAt: DateTime.fromMillisecondsSinceEpoch(
-              (at.millisecondsSinceEpoch ~/ 1000) * 1000),
-        ));
+    await db.into(db.handoffNotes).insertOnConflictUpdate(
+          HandoffNotesCompanion.insert(
+            id: id ?? const Uuid().v4(),
+            babyId: babyId,
+            body: text,
+            author: Value(author ?? this.author),
+            writtenAt: DateTime.fromMillisecondsSinceEpoch(
+                (at.millisecondsSinceEpoch ~/ 1000) * 1000),
+            logEntryId: const Value(null),
+          ),
+        );
   }
 }
 
@@ -135,16 +146,19 @@ class HearthRecordWriter extends RecordWriter {
 
   @override
   Future<void> addHandoffNote({
+    String? id,
     required String babyId,
     required String text,
     required DateTime at,
+    String? author,
   }) =>
       hs.append(
         handoffStream,
         jsonEncode({
+          'id': id ?? const Uuid().v4(),
           'baby': babyId,
           'text': text,
-          'by': author,
+          'by': author ?? this.author,
           'at': at.millisecondsSinceEpoch ~/ 1000,
         }),
       );

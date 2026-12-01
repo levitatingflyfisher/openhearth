@@ -20,7 +20,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../domain/domain.dart' show b64;
+import '../domain/domain.dart' show BulletinWriterId, PresenceSlotId, b64;
 import 'relay_api.dart';
 import 'relay_transport.dart';
 import 'relay_transport_io.dart'
@@ -115,11 +115,14 @@ class HttpRelayApi implements RelayApi {
   @override
   Future<void> presencePost(
           {required String channelId,
-          required String slotId,
+          required PresenceSlotId slotId,
           required Uint8List blob,
           required int ttlSec}) =>
-      _send('POST', '/v1/ch/$channelId/presence',
-          jsonBody: {'slotId': slotId, 'blob': b64(blob), 'ttlSec': ttlSec});
+      _send('POST', '/v1/ch/$channelId/presence', jsonBody: {
+        'slotId': slotId.value,
+        'blob': b64(blob),
+        'ttlSec': ttlSec,
+      });
 
   @override
   Future<List<PresenceSlot>> presenceGet(String channelId) async {
@@ -134,7 +137,7 @@ class HttpRelayApi implements RelayApi {
             s['slotId'] is String &&
             s['expiresAt'] is int)
           PresenceSlot(
-            slotId: s['slotId'] as String,
+            slotId: PresenceSlotId(s['slotId'] as String),
             blob: decodeBlobField(s, 'blob'),
             expiresAt: s['expiresAt'] as int,
           )
@@ -149,10 +152,10 @@ class HttpRelayApi implements RelayApi {
       required Uint8List blob,
       bool pinned = false,
       int ttlSec = 0,
-      String? slotId}) async {
+      BulletinWriterId? writerId}) async {
     final body = await _send('POST', '/v1/ch/$channelId/bulletin',
         jsonBody: {
-          'slotId': ?slotId,
+          if (writerId != null) 'slotId': writerId.value,
           'blob': b64(blob),
           'pinned': pinned,
           'ttlSec': ttlSec,

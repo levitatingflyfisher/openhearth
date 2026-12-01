@@ -34,7 +34,7 @@ const int snapshotStaleSeconds = 15 * 60;
 /// Everything needed to POST /v1/ch/{channelId}/presence.
 class PresencePost {
   final String channelId;
-  final String slotId;
+  final PresenceSlotId slotId;
   final Uint8List blob;
   final int ttlSec;
   const PresencePost({

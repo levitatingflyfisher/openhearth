@@ -8,8 +8,6 @@ import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:still_life/services/backup/photo_backup_container.dart';
 import 'package:still_life/services/backup/still_life_backup_serializer.dart';
 import 'package:still_life/services/database/database.dart';
-import 'package:still_life/services/export/import_service.dart';
-import 'package:still_life/services/export/json_export_service.dart';
 
 import '../../../test_setup.dart';
 
@@ -31,10 +29,7 @@ final _receiptImg = Uint8List.fromList(List.generate(64, (i) => (i * 3) & 0xFF))
 
 PhotoBackupContainer _container(AppDatabase db, {int? maxEntries}) {
   final repo = BackupRepository(
-    StillLifeBackupSerializer(
-      exportService: JsonExportService(db),
-      importService: ImportService(db),
-    ),
+    StillLifeBackupSerializer(db: db),
     EnvelopeCipher(),
     aadContext: 'stilllife-backup/v1',
   );
@@ -117,16 +112,54 @@ void main() {
       expect(receipt.photoBytes, _receiptImg);
     });
 
+    test('full .ohbkz restore performs true point-in-time wipe-and-replace (post-backup items removed)',
+        () async {
+      final db = AppDatabase.memory();
+      addTearDown(db.close);
+      await _seed(db);
+
+      // Export point-in-time snapshot with i1 + ph1 + rc1.
+      final export = await _container(db).exportContainer(_key);
+
+      // Add a post-backup item and photo after the backup was taken.
+      final now = DateTime(2026, 2);
+      await db.into(db.items).insert(ItemsCompanion.insert(
+        id: 'i_after',
+        name: 'Added After Backup',
+        categoryId: 'c1',
+        roomId: 'r1',
+        createdAt: now,
+        modifiedAt: now,
+      ));
+      await db.into(db.photos).insert(PhotosCompanion.insert(
+        id: 'ph_after',
+        itemId: 'i_after',
+        filePath: '',
+        bytes: Value(_png),
+        capturedAt: now,
+        createdAt: now,
+        modifiedAt: now,
+      ));
+
+      final result = await _container(db).importContainer(export.bytes, _key);
+      expect(result.wasContainer, isTrue);
+
+      final items = await db.select(db.items).get();
+      expect(items.map((i) => i.id), ['i1'],
+          reason: 'post-backup item must not survive point-in-time restore');
+      final photos = await db.select(db.photos).get();
+      expect(photos.map((p) => p.id), ['ph1'],
+          reason: 'post-backup photo must not survive point-in-time restore');
+      expect(photos.single.bytes, _png);
+    });
+
     test('a bare .ohbk is detected and restored as metadata-only', () async {
       final src = AppDatabase.memory();
       addTearDown(src.close);
       await _seed(src);
       // Build a bare metadata .ohbk via the repo directly.
       final repo = BackupRepository(
-        StillLifeBackupSerializer(
-          exportService: JsonExportService(src),
-          importService: ImportService(src),
-        ),
+        StillLifeBackupSerializer(db: src),
         EnvelopeCipher(),
         aadContext: 'stilllife-backup/v1',
       );

@@ -18,9 +18,9 @@ import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 ///
 /// The 32-byte key is HKDF-derived from the existing shared sync secret.
 /// The AAD binds each frame to the protocol, its endpoint, the protocol
-/// version, and — for the mutating endpoint — the single-use replay
-/// challenge, so a frame can never be replayed across endpoints or protocol
-/// versions.
+/// version, and a fresh 16-byte replay challenge (server-issued for import,
+/// client-generated for export), so neither pull nor push frames can be
+/// replayed across requests, endpoints, or protocol versions.
 class SyncCodec {
   /// HKDF `info` label for deriving the LAN-sync frame key. A distinct label
   /// keeps this key cryptographically separated from every other sanctuary
@@ -29,15 +29,20 @@ class SyncCodec {
 
   /// Wire-protocol version. Negotiated in cleartext over `/sync/status` and
   /// bound into the AAD; bump on any wire-format change so peers fail closed.
-  static const int protocolVersion = 1;
+  /// v2 binds a fresh 16-byte client challenge into `GET /sync/export` AAD.
+  static const int protocolVersion = 2;
 
-  /// AAD namespace prefix — binds every frame to the Peckish LAN protocol.
+  /// Required raw byte length of every replay challenge bound into AAD.
+  static const int challengeLength = 16;
+
+  /// AAD namespace prefix binding every frame to the Peckish LAN protocol.
   static const String _aadPrefix = 'peckish-lan/v1';
 
-  /// Endpoint tag for the read-only export response body.
+  /// Endpoint tag for the export response body (bound to client nonce).
   static const String endpointExport = 'export';
 
-  /// Endpoint tag for the state-mutating import request body.
+  /// Endpoint tag for the state-mutating import request body (bound to server
+  /// challenge).
   static const String endpointImport = 'import';
 
   static const int _nonceLen = 12;
@@ -62,31 +67,39 @@ class SyncCodec {
 
   /// Builds the AAD bytes for a frame on [endpointTag].
   ///
-  /// [challenge] is the single-use replay nonce issued by `/sync/status`;
-  /// pass null for endpoints (export) that carry no challenge.
-  static Uint8List additionalData(String endpointTag, {Uint8List? challenge}) {
+  /// [challenge] is a fresh 16-byte replay nonce: client-generated on export,
+  /// server-issued via `/sync/status` on import.
+  static Uint8List additionalData(
+    String endpointTag, {
+    required Uint8List challenge,
+  }) {
+    if (challenge.length != challengeLength) {
+      throw ArgumentError.value(
+        challenge.length,
+        'challenge',
+        'Sync challenge must be exactly $challengeLength bytes',
+      );
+    }
     final label = StringBuffer()
       ..write(_aadPrefix)
       ..write('|')
       ..write(endpointTag)
       ..write('|')
-      ..write(protocolVersion);
-    if (challenge != null) {
-      label
-        ..write('|')
-        ..write(base64.encode(challenge));
-    }
+      ..write(protocolVersion)
+      ..write('|')
+      ..write(base64.encode(challenge));
     return Uint8List.fromList(utf8.encode(label.toString()));
   }
 
   /// Seals [plaintext] into a binary frame under [key].
   ///
-  /// [key] must be exactly 32 bytes (see [deriveKey]).
+  /// [key] must be exactly 32 bytes (see [deriveKey]) and [challenge] must be
+  /// exactly 16 bytes.
   Future<Uint8List> seal(
     Uint8List plaintext,
     Uint8List key, {
     required String endpointTag,
-    Uint8List? challenge,
+    required Uint8List challenge,
   }) async {
     final env = await _cipher.encrypt(
       plaintext,
@@ -105,14 +118,14 @@ class SyncCodec {
   /// Opens a binary frame produced by [seal].
   ///
   /// Throws [BackupFormatException] on a structurally-invalid frame (too short
-  /// to hold a nonce + tag — e.g. a plaintext body), and [CryptoException]
+  /// to hold a nonce + tag, e.g. a plaintext body), and [CryptoException]
   /// on a wrong key, tampered bytes, or an AAD mismatch (wrong endpoint,
   /// protocol version, or replay challenge). Never returns partial plaintext.
   Future<Uint8List> open(
     Uint8List frame,
     Uint8List key, {
     required String endpointTag,
-    Uint8List? challenge,
+    required Uint8List challenge,
   }) async {
     if (frame.length < frameOverhead) {
       throw BackupFormatException(

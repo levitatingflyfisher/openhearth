@@ -6,7 +6,10 @@ abstract interface class SettingsRepository {
   Stream<UserPrefs> watchUserPrefs();
   Future<void> setThemeMode(OhThemeModePreference mode);
   Future<void> setTimeFormat(TimeFormat format);
-  /// Records that onboarding is done. The router sends a device with no
-  /// preference rows to onboarding, so this is what lets a new user out.
+
+  /// Whether onboarding has been completed (`'onboarded' == 'true'`).
+  Future<bool> isOnboarded();
+
+  /// Records that onboarding is done so the router lets the user into `/today`.
   Future<void> markOnboarded();
 }

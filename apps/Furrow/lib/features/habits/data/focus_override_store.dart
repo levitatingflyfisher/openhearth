@@ -2,32 +2,33 @@ import 'package:furrow/core/storage/app_database.dart';
 import 'package:furrow/features/habits/domain/franklin_virtues.dart';
 import 'package:furrow/shared/extensions/datetime_ext.dart';
 
-/// Per-week focus-virtue overrides, keyed by the week's Monday in the
-/// userPrefs KV table (`focus_virtue_2026-07-27`). Written only from the
-/// Today surface — never before onboarding, whose "prefs table empty"
-/// sentinel must stay meaningful.
+/// Per-week focus-virtue overrides stored in the dedicated
+/// [VirtueFocusOverrides] table, keyed by the week's local Monday (`yyyy-MM-dd`).
 class FocusOverrideStore {
   FocusOverrideStore(this._db);
 
   final AppDatabase _db;
 
-  String _key(DateTime weekMonday) =>
-      'focus_virtue_${weekMonday.startOfWeek.toDateDay()}';
+  String _weekKey(DateTime weekMonday) => weekMonday.startOfWeek.toDateDay();
 
   Future<String?> overrideFor(DateTime weekMonday) async {
-    final row = await (_db.select(_db.userPrefs)
-          ..where((p) => p.key.equals(_key(weekMonday))))
+    final row = await (_db.select(_db.virtueFocusOverrides)
+          ..where((r) => r.weekMonday.equals(_weekKey(weekMonday))))
         .getSingleOrNull();
-    return row?.value;
+    return row?.virtueKey;
   }
 
   Future<void> setOverride(DateTime weekMonday, String virtueKey) =>
-      _db.into(_db.userPrefs).insertOnConflictUpdate(
-          UserPrefsCompanion.insert(key: _key(weekMonday), value: virtueKey));
+      _db.into(_db.virtueFocusOverrides).insertOnConflictUpdate(
+            VirtueFocusOverridesCompanion.insert(
+              weekMonday: _weekKey(weekMonday),
+              virtueKey: virtueKey,
+            ),
+          );
 
   Future<void> clearOverride(DateTime weekMonday) async {
-    await (_db.delete(_db.userPrefs)
-          ..where((p) => p.key.equals(_key(weekMonday))))
+    await (_db.delete(_db.virtueFocusOverrides)
+          ..where((r) => r.weekMonday.equals(_weekKey(weekMonday))))
         .go();
   }
 }

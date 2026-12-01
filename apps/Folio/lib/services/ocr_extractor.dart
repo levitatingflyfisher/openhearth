@@ -5,6 +5,15 @@ import 'package:flutter/foundation.dart';
 import '../models/vault_document.dart';
 import 'pdf_parser.dart';
 
+/// Honest capability state for on-device image OCR.
+enum OcrCapabilityStatus {
+  /// A local image OCR runtime/delegate is connected and ready.
+  available,
+
+  /// No native image OCR runtime is linked in this build.
+  unavailable,
+}
+
 /// Contract for offline text extraction and OCR hooks inside Folio.
 ///
 /// Implementations run strictly on-device with zero network calls.
@@ -14,6 +23,12 @@ abstract class OcrExtractor {
 
   /// Whether an on-device neural OCR model is currently loaded and ready.
   bool get supportsImageOcr;
+
+  /// Structured capability state for image OCR.
+  OcrCapabilityStatus get imageOcrCapability;
+
+  /// Honest human-readable summary of what extraction works in this build.
+  String get capabilityStatusMessage;
 
   /// Extracts searchable plain text from [bytes] given its [mimeType].
   Future<String> extractText(
@@ -44,10 +59,21 @@ class LocalOcrExtractor implements OcrExtractor {
   @override
   String get engineName => docTrOcrDelegate != null
       ? 'DocTR / Tesseract-5 (local)'
-      : 'Built-in Multi-Page PDF & Text Extractor (DocTR / Tesseract-5 hook ready)';
+      : 'PDF & Plain-Text Extractor (Image OCR unavailable: no native OCR runtime linked)';
 
   @override
   bool get supportsImageOcr => docTrOcrDelegate != null;
+
+  @override
+  OcrCapabilityStatus get imageOcrCapability => docTrOcrDelegate != null
+      ? OcrCapabilityStatus.available
+      : OcrCapabilityStatus.unavailable;
+
+  @override
+  String get capabilityStatusMessage => docTrOcrDelegate != null
+      ? 'Local image OCR runtime connected alongside built-in PDF and text extraction.'
+      : 'Image OCR is unavailable in this build (no native OCR runtime linked). '
+          'Text-based PDFs and plain-text files still extract locally.';
 
   @override
   Future<String> extractText(

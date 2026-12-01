@@ -2,18 +2,15 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'espalier_backup.dart';
+import 'trellis_import.dart' show trellisAppDomain;
 
 /// The tables of one backup payload: table name -> ordered row maps.
 ///
-/// DB-agnostic on purpose — the storage adapter (Drift native or drift-wasm)
+/// DB-agnostic on purpose: the storage adapter (Drift native or drift-wasm)
 /// decides how rows become SQL; this package never sees a database.
 typedef RowTables = Map<String, List<Map<String, Object?>>>;
 
-/// The canonical table set of the backup payload, in canonical order.
-///
-/// `consents` is deliberately NOT here and can never be added by accident:
-/// both [RowPayload.encode] and [RowPayload.decode] fail closed on it —
-/// consents never travel (ADR-0003 law 6: consent is per-device, re-asked).
+/// Legacy v1 11-table set kept for donor importer compatibility.
 const List<String> espalierBackupTables = [
   'profiles',
   'works',
@@ -28,6 +25,41 @@ const List<String> espalierBackupTables = [
   'playerPositions',
 ];
 
+/// Canonical v2 first-class table set of the Trellis backup payload.
+///
+/// Every user-owned table travels as a first-class top-level table entry
+/// (no untyped riders stuffed inside parent rows). `consents` is deliberately
+/// absent and rejected on both encode and decode (ADR-0003 law 6).
+const List<String> trellisBackupTables = [
+  'profiles',
+  'works',
+  'segments',
+  'segmentLinks',
+  'layers',
+  'translationSentences',
+  'alignments',
+  'positions',
+  'playerPositions',
+  'feeds',
+  'episodes',
+  'versions',
+  'audiobooks',
+  'audiobookFiles',
+  'captures',
+  'wordLedger',
+  'readingDays',
+  'queue',
+  'savedViews',
+  'dailyReviewCards',
+  'courses',
+  'cardImages',
+  'cards',
+  'revlog',
+  'knowledgeCaptures',
+  'listeningBuckets',
+  'householdPin',
+];
+
 /// The one table name that must never appear in a payload, in or out.
 const String _forbiddenTable = 'consents';
 
@@ -36,8 +68,8 @@ class DecodedPayload {
   final int schemaVersion;
   final DateTime? createdAt;
 
-  /// Always carries every table in [espalierBackupTables]; tables absent
-  /// from the file decode as empty lists.
+  /// Always carries every table in [trellisBackupTables]; tables absent
+  /// from an older v1 file decode as empty lists.
   final RowTables tables;
 
   const DecodedPayload({
@@ -47,25 +79,19 @@ class DecodedPayload {
   });
 }
 
-/// Versioned JSON payload of DB-agnostic row maps — the plaintext that goes
-/// inside the encrypted OHBK envelope.
-///
-/// The JSON is the fleet-standard envelope shape
-/// `{app, schemaVersion, createdAt, payload}` (sanctuary_backup_ui
-/// `BackupEnvelope`), so the shared preview/restore UI can describe our
-/// backups without special-casing. The `app` stamp is defense in depth — the
-/// AEAD context already cryptographically binds the blob to this app.
+/// Versioned JSON payload of DB-agnostic row maps inside the encrypted OHBK
+/// envelope, matching the fleet-standard `{app, schemaVersion, createdAt,
+/// payload}` shape of `sanctuary_backup_ui`'s `BackupEnvelope`.
 abstract final class RowPayload {
-  /// Bumped only when the payload shape changes in a way an older running
-  /// app could not restore correctly.
-  static const int schemaVersion = 1;
+  /// Bumped to v2 when all 27 user tables promoted from nested riders to
+  /// first-class top-level payload tables under `app: 'trellis'`.
+  static const int schemaVersion = 2;
 
   /// Encodes [tables] as envelope JSON in UTF-8 bytes.
   ///
   /// Tables omitted from [tables] are written as empty lists so every backup
   /// carries the full canonical shape. Throws [ArgumentError] on a
-  /// `consents` table (consents never travel) or any unknown table name
-  /// (no silent schema drift).
+  /// `consents` table (consents never travel) or any unknown table name.
   static Uint8List encode(RowTables tables, {required DateTime createdAt}) {
     for (final name in tables.keys) {
       if (name == _forbiddenTable) {
@@ -75,15 +101,15 @@ abstract final class RowPayload {
           'consents never travel; they are re-asked on the target device',
         );
       }
-      if (!espalierBackupTables.contains(name)) {
+      if (!trellisBackupTables.contains(name)) {
         throw ArgumentError.value(name, 'tables', 'unknown backup table');
       }
     }
     final payload = <String, Object?>{
-      for (final name in espalierBackupTables) name: tables[name] ?? const [],
+      for (final name in trellisBackupTables) name: tables[name] ?? const [],
     };
     final envelope = <String, Object?>{
-      'app': espalierAppDomain,
+      'app': trellisAppDomain,
       'schemaVersion': schemaVersion,
       'createdAt': createdAt.toUtc().toIso8601String(),
       'payload': payload,
@@ -91,12 +117,12 @@ abstract final class RowPayload {
     return Uint8List.fromList(utf8.encode(jsonEncode(envelope)));
   }
 
-  /// Decodes and validates bytes produced by [encode].
+  /// Decodes and validates bytes produced by [encode] (v2 `trellis`) as well
+  /// as legacy v1 `espalier` backups.
   ///
   /// Throws [FormatException] for non-JSON bytes, a payload stamped for
   /// another app, a schemaVersion newer than this build understands, a
-  /// missing/malformed payload, or a payload containing a `consents` table
-  /// (fail closed — a foreign or tampered file never half-imports).
+  /// missing/malformed payload, or a payload containing a `consents` table.
   static DecodedPayload decode(Uint8List bytes) {
     final Object? root;
     try {
@@ -108,12 +134,6 @@ abstract final class RowPayload {
       throw const FormatException('Backup payload is not a JSON object');
     }
 
-    final app = root['app'];
-    if (app != espalierAppDomain) {
-      throw FormatException(
-          "Not a backup for this app (app='${app ?? 'missing'}')");
-    }
-
     final version = root['schemaVersion'];
     if (version is! int) {
       throw const FormatException('Missing schemaVersion in backup envelope');
@@ -122,6 +142,14 @@ abstract final class RowPayload {
       throw FormatException(
           'Backup schema v$version is newer than this app understands '
           '(v$schemaVersion). Update the app, then restore');
+    }
+
+    final app = root['app'];
+    final validV2 = version >= 2 && app == trellisAppDomain;
+    final validLegacyV1 = version == 1 && app == legacyEspalierAppDomain;
+    if (!validV2 && !validLegacyV1) {
+      throw FormatException(
+          "Not a backup for this app (app='${app ?? 'missing'}', v$version)");
     }
 
     final payload = root['payload'];
@@ -135,7 +163,7 @@ abstract final class RowPayload {
     }
 
     final tables = <String, List<Map<String, Object?>>>{};
-    for (final name in espalierBackupTables) {
+    for (final name in trellisBackupTables) {
       final raw = payload[name];
       if (raw == null) {
         tables[name] = const [];

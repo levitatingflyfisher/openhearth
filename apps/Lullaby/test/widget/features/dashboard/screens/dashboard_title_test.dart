@@ -15,11 +15,6 @@ import 'package:lullaby/features/tracking/presentation/controllers/feeding_contr
 import 'package:lullaby/features/tracking/presentation/controllers/sleep_controller.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/timer_controller.dart';
 
-class _NoTimers extends ActiveTimersNotifier {
-  @override
-  List<ActiveTimer> build() => const [];
-}
-
 class _FakeSleepController extends SleepController {
   @override
   AsyncValue<void> build() => const AsyncData(null);
@@ -61,7 +56,7 @@ void main() {
           allEventsProvider.overrideWith(
               (ref, babyId) => Stream.value(const <TimelineEvent>[])),
           lastFeedingProvider.overrideWith((ref, babyId) => Stream.value(null)),
-          activeTimersProvider.overrideWith(() => _NoTimers()),
+          activeTimersProvider.overrideWithValue(const []),
           // Off the real database: a Drift stream left open at the end leaves a
           // close timer the test cannot flush.
           recentHandoffNotesProvider.overrideWith(

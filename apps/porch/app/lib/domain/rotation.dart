@@ -181,10 +181,20 @@ bool validateRotation(
   if (selfHeal) {
     return localRoster.isMember(bundle.rotatorSignPk);
   }
-  if (bundle.epoch != currentEpoch + 1) return false; // gap → go self-heal
-  final expected = departedPk != null
-      ? electRotator(localRoster, departedPk: departedPk)
-      : localRoster.adminPk;
+  if (bundle.epoch != currentEpoch + 1) return false; // gap -> go self-heal
+  final Uint8List? expected;
+  if (departedPk != null) {
+    expected = electRotator(localRoster, departedPk: departedPk);
+  } else {
+    final admin = localRoster.adminPk;
+    if (admin != null && !bundle.roster.isMember(admin)) {
+      // Mailbox-only admin-departure rotation: the candidate post-roster omits
+      // the local admin, so only the deterministic successor is authorized.
+      expected = electRotator(localRoster, departedPk: admin);
+    } else {
+      expected = admin;
+    }
+  }
   return expected != null && bytesEqual(expected, bundle.rotatorSignPk);
 }
 

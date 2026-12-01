@@ -111,12 +111,20 @@ void main() {
       );
 
       final json = clip.toJson();
+      // Portable JSON must never bake raw OS absolute paths.
+      expect(json.containsKey('filePath'), isFalse);
+      expect(json.containsKey('thumbnailPath'), isFalse);
+      expect(json['mediaAsset'], 'abc123.mp4');
+      expect(json['thumbnailAsset'], 'abc123.jpg');
+
       final restored = Clip.fromJson(json);
 
       expect(restored.id, clip.id);
       expect(restored.date, clip.date);
-      expect(restored.filePath, clip.filePath);
-      expect(restored.thumbnailPath, clip.thumbnailPath);
+      expect(restored.mediaAsset, 'abc123.mp4');
+      expect(restored.thumbnailAsset, 'abc123.jpg');
+      expect(restored.filePath, 'clips/abc123.mp4');
+      expect(restored.thumbnailPath, 'thumbnails/abc123.jpg');
       expect(restored.type, clip.type);
       expect(restored.createdAt, clip.createdAt);
       expect(restored.capturedAt, clip.capturedAt);
@@ -285,8 +293,13 @@ void main() {
         duration: 30.0,
         volume: 0.8,
       );
-      final back = AudioSegment.fromJson(seg.toJson());
-      expect(back.filePath, seg.filePath);
+      final json = seg.toJson();
+      expect(json.containsKey('filePath'), isFalse);
+      expect(json['audioAsset'], 'track.mp3');
+
+      final back = AudioSegment.fromJson(json);
+      expect(back.audioAsset, 'track.mp3');
+      expect(back.filePath, 'audio/track.mp3');
       expect(back.fileName, seg.fileName);
       expect(back.startTimeInCompilation, 5.0);
       expect(back.audioOffset, 10.0);

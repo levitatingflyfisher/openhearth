@@ -31,6 +31,11 @@ class ShoppingRepository {
   Future<List<ShoppingState>> getAll() async =>
       (await _db.select(_db.shoppingStates).get()).map(_fromRow).toList();
 
+  Stream<List<ShoppingState>> watchAll() => _db
+      .select(_db.shoppingStates)
+      .watch()
+      .map((rows) => rows.map(_fromRow).toList());
+
   ShoppingState _fromRow(ShoppingStateRow r) => ShoppingState(
         interventionId: r.interventionId,
         purchased: r.purchased,

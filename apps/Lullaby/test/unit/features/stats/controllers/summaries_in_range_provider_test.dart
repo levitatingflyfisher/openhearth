@@ -38,6 +38,9 @@ class _FakeFeedingRepo implements FeedingRepository {
   Future<Result<FeedingLogEntity?>> getActiveBreastFeeding(String babyId) async =>
       const Success(null);
   @override
+  Stream<FeedingLogEntity?> watchActiveBreastFeeding(String babyId) =>
+      Stream.value(null);
+  @override
   Future<Result<void>> createFeeding(FeedingLogEntity log) async =>
       const Success(null);
   @override

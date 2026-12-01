@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:mastery_core/mastery_core.dart';
@@ -11,9 +9,11 @@ import '../../../shared/painters/cell_fill_sweep.dart';
 import '../../../shared/painters/shortfall_overflow.dart';
 import '../../../shared/scene/seeded.dart';
 
+export 'package:mastery_core/mastery_core.dart' show StrategyOffer;
+
 /// Where the round is right now. Per event the flow is
-/// building? → answering → feedback → next; a 3rd consecutive miss detours
-/// through strategyOffer → strategyPlaying → a remediation re-ask.
+/// building? -> answering -> feedback -> next; a 3rd consecutive miss detours
+/// through strategyOffer -> strategyPlaying -> a remediation re-ask.
 enum NurseryPhase {
   idle,
   vignette,
@@ -28,34 +28,17 @@ enum NurseryPhase {
   done,
 }
 
-/// The 3rd-miss strategy choice: the engine's offered route, the family's
-/// alternate when it has one, and always the free "show me" reveal.
-class StrategyOffer {
-  const StrategyOffer({
-    required this.fact,
-    required this.direction,
-    required this.offered,
-    required this.alternate,
-  });
-
-  final Fact fact;
-  final AskDirection direction;
-  final StrategyRoute offered;
-  final StrategyRoute? alternate;
-}
-
-/// The Nursery round state machine over one EngineService. The engine
-/// decides what to ask (RoundSpec) and what each answer changed
-/// (RecordResult); this controller sequences the child's path through it:
-/// vignette → 3 forced practices → events → requeue continuations →
-/// celebration → hatch moments. All time flows through package:clock.
+/// The Nursery UI choreography controller over one EngineService and its
+/// mastery_core [RoundCursor]. Pedagogical sequencing (vignette practice
+/// synthesis, remediation and prerequisite-probe insertion, typed requeue
+/// continuation, and personalized MotorBaseline speed tiers) lives in
+/// mastery_core; this controller sequences UI phases and sound cues.
 class NurseryController extends ChangeNotifier {
   NurseryController(this._service, {void Function(SoundCue cue)? playCue})
     : _playCue = playCue ?? _silent;
 
   static void _silent(SoundCue cue) {}
 
-  static const _pack = MultiplicationPack();
   static const practiceCount = 3;
 
   final EngineService _service;
@@ -64,13 +47,11 @@ class NurseryController extends ChangeNotifier {
   /// Read-only reach into the engine (requeue debts, sampler, stats).
   EngineService get service => _service;
 
-  /// Prompt→first-key latency for the current ask (engine law 3).
+  /// Prompt->first-key latency for the current ask (engine law 3).
   final AnswerStopwatch stopwatch = AnswerStopwatch();
 
   NurseryPhase _phase = NurseryPhase.idle;
-  final List<RoundEventSpec> _events = [];
-  int _eventIndex = 0;
-  VignetteSpec? _vignette;
+  RoundCursor? _cursor;
   StrategyOffer? _strategyOffer;
   StrategyRoute? _playingRoute;
   bool _showMeReveal = false;
@@ -81,12 +62,11 @@ class NurseryController extends ChangeNotifier {
   bool _submitting = false;
 
   NurseryPhase get phase => _phase;
-  List<RoundEventSpec> get events => List.unmodifiable(_events);
-  int get eventIndex => _eventIndex;
-  int get completedCount => math.min(_eventIndex, _events.length);
-  RoundEventSpec? get current =>
-      _eventIndex < _events.length ? _events[_eventIndex] : null;
-  VignetteSpec? get vignette => _vignette;
+  List<RoundEventSpec> get events => _cursor?.events ?? const [];
+  int get eventIndex => _cursor?.index ?? 0;
+  int get completedCount => _cursor?.completedCount ?? 0;
+  RoundEventSpec? get current => _cursor?.current;
+  VignetteSpec? get vignette => _cursor?.pendingVignette;
   StrategyOffer? get strategyOffer => _strategyOffer;
 
   /// The route now playing as a mini-vignette; null while phase is
@@ -103,7 +83,7 @@ class NurseryController extends ChangeNotifier {
   SweepTier get sweepTier => _sweepTier;
   ShortfallOverflow? get shortfall => _shortfall;
 
-  /// Display order respects the asked direction (reversed shows b×a).
+  /// Display order respects the asked direction (reversed shows bxa).
   (int, int) displayFactors(RoundEventSpec spec) =>
       spec.direction == AskDirection.forward
       ? (spec.fact.a, spec.fact.b)
@@ -123,7 +103,7 @@ class NurseryController extends ChangeNotifier {
   /// no wall-clock randomness).
   List<int> choiceOptions(RoundEventSpec spec) {
     final options = [...spec.choiceDistractors, spec.fact.product];
-    final seed = seededInt(seedFor(spec.fact.a, spec.fact.b), _eventIndex);
+    final seed = seededInt(seedFor(spec.fact.a, spec.fact.b), eventIndex);
     for (var i = options.length - 1; i > 0; i--) {
       final j = seededPick(seed, i, i + 1);
       final swap = options[i];
@@ -137,43 +117,41 @@ class NurseryController extends ChangeNotifier {
   /// plays first; completion is only recorded when the child finishes it, so
   /// an interrupted vignette simply replays next time.
   void startRound() {
-    _events.clear();
-    _eventIndex = 0;
     _hatchQueue.clear();
     _hatchIndex = 0;
     _strategyOffer = null;
     _playingRoute = null;
     _showMeReveal = false;
     _shortfall = null;
-    _vignette = _service.engine.nextVignette();
-    if (_vignette != null) {
+    _cursor = _service.startRound(RoundIntent.piecing, checkVignette: true);
+    if (_cursor!.pendingVignette != null) {
       _phase = NurseryPhase.vignette;
       notifyListeners();
       return;
     }
-    _beginEvents(_assembled());
+    _beginCurrentEvents();
   }
 
-  List<RoundEventSpec> _assembled() =>
-      _service.assembleRound(RoundIntent.piecing).events;
-
-  /// The child finished watching the vignette: record it, then lead the
-  /// round with 3 forced practices before the engine's own events.
+  /// The child finished watching the vignette: persist completion, then let
+  /// the cursor synthesize the guided practices and assembled round.
   Future<void> vignetteFinished() async {
-    final spec = _vignette;
-    if (spec == null || _phase != NurseryPhase.vignette) return;
+    final cursor = _cursor;
+    final spec = cursor?.pendingVignette;
+    if (cursor == null || spec == null || _phase != NurseryPhase.vignette) {
+      return;
+    }
     await _service.completeVignette(spec.family);
     _playCue(SoundCue.chime);
-    _vignette = null;
-    _beginEvents([..._practicesFor(spec), ..._assembled()]);
+    cursor.onVignetteCompleted(
+      _service.engine,
+      now: clock.now(),
+      practiceCount: practiceCount,
+    );
+    _beginCurrentEvents();
   }
 
-  void _beginEvents(List<RoundEventSpec> specs) {
-    _events
-      ..clear()
-      ..addAll(specs);
-    _eventIndex = 0;
-    if (_events.isEmpty) {
+  void _beginCurrentEvents() {
+    if (current == null) {
       _completeRound();
       return;
     }
@@ -181,7 +159,11 @@ class NurseryController extends ChangeNotifier {
   }
 
   void _enterEvent() {
-    final spec = _events[_eventIndex];
+    final spec = current;
+    if (spec == null) {
+      _completeRound();
+      return;
+    }
     if (needsConstruction(spec)) {
       _phase = NurseryPhase.building;
     } else {
@@ -204,27 +186,41 @@ class NurseryController extends ChangeNotifier {
 
   Future<void> submitAnswer(int value, {required bool production}) async {
     if (_phase != NurseryPhase.answering || _submitting) return;
-    final spec = _events[_eventIndex];
+    final cursor = _cursor;
+    final spec = cursor?.current;
+    if (cursor == null || spec == null) return;
     _submitting = true;
     final correct = value == spec.fact.product;
-    final result = await _service.record(
-      AnswerEvent(
-        fact: spec.fact,
-        direction: spec.direction,
-        kind: spec.kind,
-        rung: spec.rung,
-        correct: correct,
-        latencyMs: stopwatch.firstKeyLatencyMs,
-        production: production,
-        at: clock.now(),
-      ),
+    final now = clock.now();
+    late final RecordResult result;
+    try {
+      result = await _service.record(
+        AnswerEvent(
+          fact: spec.fact,
+          direction: spec.direction,
+          kind: spec.kind,
+          rung: spec.rung,
+          correct: correct,
+          latencyMs: stopwatch.firstKeyLatencyMs,
+          production: production,
+          at: now,
+        ),
+      );
+    } finally {
+      _submitting = false;
+    }
+    cursor.onAnswerRecorded(
+      _service.engine,
+      answered: spec,
+      result: result,
+      correct: correct,
+      now: now,
     );
-    _submitting = false;
     if (result.factFired) _hatchQueue.add(spec.fact);
     if (result.familiesUnlocked.isNotEmpty) _playCue(SoundCue.chime);
     if (correct) {
       _shortfall = null;
-      _sweepTier = _tierFor(stopwatch.firstKeyLatencyMs);
+      _sweepTier = SweepTier.fromSpeedTier(result.speedTier);
       _phase = NurseryPhase.feedbackCorrect;
       _playCue(SoundCue.settle);
     } else {
@@ -232,41 +228,20 @@ class NurseryController extends ChangeNotifier {
       _shortfall = ShortfallOverflow(a: a, b: b, answer: value);
       _strategyOffer = result.offerStrategySwitch == null
           ? null
-          : _offerFor(spec, result.offerStrategySwitch!);
+          : _service.engine.strategyOfferFor(
+              spec.fact,
+              spec.direction,
+              result.offerStrategySwitch!,
+            );
       _phase = NurseryPhase.feedbackMiss;
       _playCue(SoundCue.miss);
     }
     notifyListeners();
   }
 
-  static SweepTier _tierFor(int? latencyMs) {
-    if (latencyMs == null) return SweepTier.slow;
-    if (latencyMs <= 1600) return SweepTier.fast;
-    if (latencyMs <= 3000) return SweepTier.medium;
-    return SweepTier.slow;
-  }
-
-  StrategyOffer _offerFor(RoundEventSpec spec, StrategyRoute offered) {
-    final routes = _pack.routesFor(_pack.ownerOf(spec.fact));
-    StrategyRoute? alternate;
-    for (final route in routes) {
-      if (route != offered) {
-        alternate = route;
-        break;
-      }
-    }
-    return StrategyOffer(
-      fact: spec.fact,
-      direction: spec.direction,
-      offered: offered,
-      alternate: alternate,
-    );
-  }
-
   /// The feedback choreography finished. A miss that tripped the 3rd-miss
-  /// threshold pauses into the strategy offer; otherwise the round moves on
-  /// (the engine holds the requeue — the re-ask returns later, never a
-  /// reveal-then-move-on).
+  /// threshold pauses into the strategy offer; otherwise the cursor advances
+  /// (handling any prerequisite probe or end-of-round typed requeue debts).
   void feedbackDone() {
     if (_phase == NurseryPhase.feedbackCorrect) {
       _advance();
@@ -300,46 +275,36 @@ class NurseryController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The chosen route (or reveal) finished playing: re-ask the same fact
-  /// immediately, unfolded to labeled.
+  /// The chosen route (or reveal) finished playing: insert a remediation
+  /// re-ask unfolded to labeled and advance to it immediately.
   void strategyPlayed() {
     if (_phase != NurseryPhase.strategyPlaying) return;
-    final offer = _strategyOffer!;
+    final cursor = _cursor;
+    final offer = _strategyOffer;
+    if (cursor == null || offer == null) return;
     final route = _playingRoute;
     _strategyOffer = null;
     _playingRoute = null;
     _showMeReveal = false;
-    _events.insert(
-      _eventIndex + 1,
-      RoundEventSpec(
-        fact: offer.fact,
-        direction: offer.direction,
-        kind: EventKind.remediation,
-        rung: Rung.labeled,
-        choiceDistractors: const [],
-        strategyHint: route,
-      ),
+    cursor.insertRemediation(
+      _service.engine,
+      fact: offer.fact,
+      direction: offer.direction,
+      strategyHint: route,
     );
     _advance();
   }
 
   void _advance() {
-    _eventIndex++;
-    if (_eventIndex < _events.length) {
-      _enterEvent();
+    final cursor = _cursor;
+    if (cursor == null) {
+      _completeRound();
       return;
     }
-    // The round only closes once every miss has been re-retrieved (law 8):
-    // assemble a continuation and take just the leading re-asks.
-    final pending = _service.engine.pendingRequeues;
-    if (pending.isNotEmpty) {
-      final continuation = _assembled();
-      final take = math.min(pending.length, continuation.length);
-      if (take > 0) {
-        _events.addAll(continuation.take(take));
-        _enterEvent();
-        return;
-      }
+    final next = cursor.advance(_service.engine, now: clock.now());
+    if (next != null) {
+      _enterEvent();
+      return;
     }
     _completeRound();
   }
@@ -364,39 +329,5 @@ class NurseryController extends ChangeNotifier {
       _phase = NurseryPhase.done;
     }
     notifyListeners();
-  }
-
-  /// Three forced practices on the freshly-taught family: construct-lite
-  /// (the seam arrives pre-highlighted) for seam routes, plain STACK for
-  /// skip-count families.
-  List<RoundEventSpec> _practicesFor(VignetteSpec spec) {
-    final route = spec.route;
-    List<Fact> facts;
-    if (spec.family == Family.squares) {
-      final sampler = _service.samplerView();
-      facts = [
-        for (var n = 2; n <= 10; n++)
-          if (sampler[Fact(n, n)]?.phase != Phase.automatic) Fact(n, n),
-      ];
-      if (facts.isEmpty) {
-        facts = [for (var n = 2; n <= 4; n++) Fact(n, n)];
-      }
-    } else {
-      facts = [..._pack.ownedBy(spec.family).where((f) => f.a > 0)]
-        ..sort((x, y) => x.product.compareTo(y.product));
-      if (facts.isEmpty) facts = _pack.ownedBy(spec.family);
-    }
-    final skipCount = route == StrategyRoute.skipCount;
-    return [
-      for (final fact in facts.take(practiceCount))
-        RoundEventSpec(
-          fact: fact,
-          direction: AskDirection.forward,
-          kind: EventKind.vignettePractice,
-          rung: skipCount ? Rung.grid : Rung.labeled,
-          choiceDistractors: const [],
-          strategyHint: skipCount ? null : route,
-        ),
-    ];
   }
 }

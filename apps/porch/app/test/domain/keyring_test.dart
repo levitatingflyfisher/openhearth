@@ -36,9 +36,9 @@ void main() {
       final bob = Uint8List.fromList(List.generate(32, (i) => 100 + i));
       final slotA = deriveSlotId(sodium, gkOf(1), alice);
       expect(slotA, deriveSlotId(sodium, gkOf(1), alice));
-      expect(b64urlNoPadDecode(slotA), hasLength(16));
+      expect(b64urlNoPadDecode(slotA.value), hasLength(16));
       expect(slotA, isNot(deriveSlotId(sodium, gkOf(1), bob)));
-      // Rotation moves everyone to fresh slots: same member, new key → new id.
+      // Rotation moves everyone to fresh slots: same member, new key -> new id.
       expect(slotA, isNot(deriveSlotId(sodium, gkOf(2), alice)));
     });
 
@@ -48,20 +48,20 @@ void main() {
       final bob = Uint8List.fromList(List.generate(32, (i) => 100 + i));
       final writerA = deriveBulletinWriterId(sodium, gkOf(1), alice);
       expect(writerA, deriveBulletinWriterId(sodium, gkOf(1), alice));
-      expect(b64urlNoPadDecode(writerA), hasLength(16));
-      expect(writerA, hasLength(22)); // the relay takes 16..64 id chars
+      expect(b64urlNoPadDecode(writerA.value), hasLength(16));
+      expect(writerA.value, hasLength(22)); // the relay takes 16..64 id chars
       expect(writerA, isNot(deriveBulletinWriterId(sodium, gkOf(1), bob)));
       expect(writerA, isNot(deriveBulletinWriterId(sodium, gkOf(2), alice)));
       // The relay must not be able to tie a member's bulletins to their
       // presence: the two ids share nothing.
-      expect(writerA, isNot(deriveSlotId(sodium, gkOf(1), alice)));
+      expect(writerA.value, isNot(deriveSlotId(sodium, gkOf(1), alice).value));
     });
 
     test('bulletin writer id matches its spec: BLAKE2b-128 keyed by gk '
         'over "porch/bulletin-writer/v1" ‖ member sign pk', () {
       final alice = Uint8List.fromList(List.generate(32, (i) => i));
       // Computed apart from libsodium, with Python's hashlib.blake2b.
-      expect(deriveBulletinWriterId(sodium, gkOf(1), alice),
+      expect(deriveBulletinWriterId(sodium, gkOf(1), alice).value,
           '3IznLwMyDJKTtgSLMsDGBg');
     });
 

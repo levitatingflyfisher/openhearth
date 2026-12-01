@@ -8,6 +8,7 @@ import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/export/data/pdf_export_impl.dart';
 import 'package:sundial/features/flow_mode/presentation/flow_screen.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/stats/presentation/cumulative_chart.dart';
 import 'package:sundial/shared/extensions/duration_ext.dart';
 
@@ -30,6 +31,7 @@ void main() {
       endTime: now.millisecondsSinceEpoch + secs * 1000,
       durationSecs: secs,
       dateDay: day,
+      scope: SessionScope.household,
       createdAt: 0,
       updatedAt: 0,
     );

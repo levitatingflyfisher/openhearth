@@ -7,33 +7,14 @@ import '../../case/domain/entities/poll.dart';
 import '../../outside_view/domain/entities/outside_view.dart';
 import '../domain/entities/export_bundle.dart';
 
-/// Rehydrates [AppDatabase] from an [ExportBundle] — the mirror image of
-/// [ExportService.gather()]. Used only by the encrypted-backup restore path
+/// Rehydrates [AppDatabase] from an [ExportBundle], the mirror image of
+/// [ExportService.gather()]. Used by the encrypted-backup restore path
 /// (`lib/features/sanctuary_backup/data/backup_serializer.dart`).
 ///
-/// **Destructive.** Wipes every case-scoped table this app owns and
-/// re-inserts inside ONE transaction, in FK-safe order (children before
-/// parents on wipe, parents before children on insert) — SANCTUARY-BRIEF
-/// §2.5. A failure anywhere rolls the whole transaction back; there is no
-/// partial restore.
-///
-/// `model_predictions` (the forecaster-duel prediction/track-record history)
-/// **is** part of [ExportBundle] (W4 F1 — the confirm-dialog copy and
-/// docs/privacy-model.md both promise restore "replaces" this data, so it
-/// must genuinely round-trip, not be silently destroyed). It is still wiped
-/// before the parent `cases` rows are wiped, same as every other
-/// case-scoped table — its `caseId` column has an enforced foreign key to
-/// `cases` with no cascade (`model_predictions_table.dart`), so leaving it
-/// out of the wipe would throw `SQLITE_CONSTRAINT_FOREIGNKEY`. Rows for a
-/// case that is present in the bundle are re-inserted right after that case;
-/// rows for a case that has been dropped from the bundle (e.g. the backup
-/// predates a case created since) have nothing to attach to and are left
-/// cleared, matching the promised replace semantics.
-///
-/// Party sync (`parties`, `party_ballots`, `groups`, `group_members`,
-/// `forecasters`) is untouched: none of those tables reference `cases`, they
-/// are not part of the backup payload, and this writer never opens them
-/// (SANCTUARY-BRIEF §4.W2 — "party sync untouched").
+/// **Destructive.** Wipes every user-owned table in [AppDatabase] (leaving only
+/// bundled `reference_classes` untouched) and re-inserts inside ONE transaction
+/// in FK-safe order (children before parents on wipe, parents before children
+/// on insert). A failure anywhere rolls the whole transaction back.
 class ImportService {
   ImportService(this._db, {Uuid? uuid}) : _uuid = uuid ?? const Uuid();
   final AppDatabase _db;
@@ -47,6 +28,12 @@ class ImportService {
       await _db.delete(_db.outsideViews).go();
       await _db.delete(_db.polls).go();
       await _db.delete(_db.cases).go();
+      await _db.delete(_db.partyBallots).go();
+      await _db.delete(_db.parties).go();
+      await _db.delete(_db.groupMembers).go();
+      await _db.delete(_db.groups).go();
+      await _db.delete(_db.forecasters).go();
+      await _db.delete(_db.communityForecasts).go();
 
       // Re-insert parents before children.
       for (final entry in bundle.cases) {
@@ -65,8 +52,6 @@ class ImportService {
 
         final resolution = entry.resolution;
         if (resolution != null) {
-          // ResolutionExport carries no id/caseId of its own (nested under
-          // CaseExport, one-per-case) — mint a fresh row id on restore.
           await _db.into(_db.resolutions).insert(
                 ResolutionsCompanion.insert(
                   id: _uuid.v4(),
@@ -94,6 +79,80 @@ class ImportService {
                 ),
               );
         }
+      }
+
+      for (final group in bundle.groups) {
+        await _db.into(_db.groups).insert(
+              GroupsCompanion.insert(
+                id: group.id,
+                name: group.name,
+                createdAt: group.createdAt,
+                archived: Value(group.archived),
+              ),
+            );
+      }
+
+      for (final member in bundle.groupMembers) {
+        await _db.into(_db.groupMembers).insert(
+              GroupMembersCompanion.insert(
+                id: member.id,
+                groupId: member.groupId,
+                memberId: member.memberId,
+                displayName: member.displayName,
+                joinedAt: member.joinedAt,
+              ),
+            );
+      }
+
+      for (final party in bundle.parties) {
+        await _db.into(_db.parties).insert(
+              PartiesCompanion.insert(
+                id: party.id,
+                title: party.title,
+                votingMethod: party.votingMethod.name,
+                options: [
+                  for (final o in party.options) {'id': o.id, 'label': o.label},
+                ],
+                createdAt: party.createdAt,
+                closed: Value(party.closed),
+                groupId: Value(party.groupId),
+                considered: Value(party.considered),
+              ),
+            );
+      }
+
+      for (final ballot in bundle.partyBallots) {
+        await _db.into(_db.partyBallots).insert(
+              PartyBallotsCompanion.insert(
+                id: ballot.id,
+                partyId: ballot.partyId,
+                method: ballot.method.name,
+                approvals: ballot.approvals,
+                ranking: ballot.ranking,
+                submittedAt: ballot.submittedAt,
+                memberId: Value(ballot.memberId),
+                revision: Value(ballot.revision),
+              ),
+            );
+      }
+
+      for (final forecaster in bundle.forecasters) {
+        await _db.into(_db.forecasters).insert(
+              ForecastersCompanion.insert(
+                id: forecaster.id,
+                displayName: forecaster.displayName,
+                kind: forecaster.kind.name,
+                configJson: forecaster.config,
+                enabled: Value(forecaster.enabled),
+                createdAt: forecaster.createdAt,
+              ),
+            );
+      }
+
+      for (final id in bundle.communityForecastIds) {
+        await _db.into(_db.communityForecasts).insert(
+              CommunityForecastsCompanion.insert(id: id),
+            );
       }
 
       await _db.into(_db.userProfile).insertOnConflictUpdate(

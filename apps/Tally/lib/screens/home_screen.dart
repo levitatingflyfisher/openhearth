@@ -89,6 +89,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final allReceipts = ref.watch(receiptsProvider);
+    final storageCorruption = ref.watch(receiptStorageCorruptionProvider);
     final activeReceipts = computeActiveReceipts(allReceipts);
     final filter = ref.watch(receiptFilterProvider);
     final receipts = computeFilteredReceipts(activeReceipts, filter);
@@ -131,6 +132,73 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             bottom: OhSpacing.xl,
           ),
           children: [
+            if (storageCorruption != null) ...[
+              Card(
+                key: const Key('storage_corruption_banner'),
+                color: roles.urgencySurface,
+                child: Padding(
+                  padding: const EdgeInsets.all(OhSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.error_outline, color: roles.urgency),
+                          const SizedBox(width: OhSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              'Receipt ledger needs recovery',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                color: roles.urgency,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: OhSpacing.xs),
+                      Text(
+                        'Your local receipt file could not be read and was safely quarantined so nothing was overwritten. Restore an encrypted backup in Settings, or start a fresh ledger.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: roles.urgency,
+                        ),
+                      ),
+                      const SizedBox(height: OhSpacing.sm),
+                      Wrap(
+                        spacing: OhSpacing.sm,
+                        runSpacing: OhSpacing.xs,
+                        children: [
+                          OutlinedButton.icon(
+                            key: const Key('corruption_open_settings_button'),
+                            onPressed: _openSettings,
+                            icon: const Icon(Icons.settings_backup_restore),
+                            label: const Text('Backup settings'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: roles.urgency,
+                              side: BorderSide(color: roles.urgency),
+                              minimumSize: const Size(48, 48),
+                            ),
+                          ),
+                          TextButton.icon(
+                            key: const Key('corruption_reset_ledger_button'),
+                            onPressed: () => ref
+                                .read(receiptsProvider.notifier)
+                                .acknowledgeCorruptionAndReset(),
+                            icon: const Icon(Icons.restart_alt),
+                            label: const Text('Start fresh ledger'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: roles.urgency,
+                              minimumSize: const Size(48, 48),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: OhSpacing.md),
+            ],
             _MonthlySummaryCard(summary: summary),
             const SizedBox(height: OhSpacing.md),
             TextField(
@@ -301,7 +369,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   children: [
                     FilledButton.icon(
                       key: const Key('scan_receipt_primary_button'),
-                      onPressed: () => _openCapture(),
+                      onPressed: storageCorruption != null
+                          ? null
+                          : () => _openCapture(),
                       icon: const Icon(Icons.receipt_long),
                       label: const Text('Scan receipt'),
                       style: FilledButton.styleFrom(

@@ -22,27 +22,18 @@ class LocationsScreen extends ConsumerStatefulWidget {
 }
 
 class _LocationsScreenState extends ConsumerState<LocationsScreen> {
-  // One pending Undo at a time. It never times out: it ends on Undo, on
-  // Dismiss, on the next removal, or when the person leaves this screen
-  // (the fleet delete ruling).
-  final _undo = OhUndoController();
-
-  @override
-  void dispose() {
-    _undo.dispose();
-    super.dispose();
-  }
-
   /// A tap on the trash button is deliberate, so it does not ask first: the
   /// place goes at once and the bar offers it back.
   Future<void> _remove(SavedLocation loc) async {
     final repo = ref.read(locationsRepositoryProvider);
     final removed = await repo.remove(loc.id);
     if (!mounted) return;
-    _undo.show(
+    ref.read(locationsUndoControllerProvider).show(
       message: 'Removed ${loc.label}',
-      onUndo: () => repo.restore(removed,
-          precision: ref.read(settingsProvider).precision),
+      onUndo: () async {
+        final precision = (await ref.read(settingsProvider.future)).precision;
+        await repo.restore(removed, precision: precision);
+      },
     );
   }
 
@@ -54,6 +45,7 @@ class _LocationsScreenState extends ConsumerState<LocationsScreen> {
   @override
   Widget build(BuildContext context) {
     final async = ref.watch(savedLocationsProvider);
+    final undo = ref.watch(locationsUndoControllerProvider);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Places'),
@@ -64,12 +56,12 @@ class _LocationsScreenState extends ConsumerState<LocationsScreen> {
             onPressed: () => showAddLocationSheet(context),
           ),
           OhThemeToggle(
-            value: ref.watch(settingsProvider.select((s) => s.theme)),
+            value: ref.watch(currentSettingsProvider.select((s) => s.theme)),
             onChanged: ref.read(settingsProvider.notifier).setTheme,
           ),
         ],
       ),
-      bottomNavigationBar: OhUndoBar(controller: _undo),
+      bottomNavigationBar: OhUndoBar(controller: undo),
       // No gutter: the list tiles carry their own 16 dp padding.
       body: OhPage(
         padding: EdgeInsets.zero,
@@ -162,7 +154,7 @@ class _CityConditions extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final units = ref.watch(settingsProvider).units;
+    final units = ref.watch(currentSettingsProvider).units;
     final async = ref.watch(forecastProvider(locationId));
     final cs = Theme.of(context).colorScheme;
     return async.when(
@@ -170,7 +162,7 @@ class _CityConditions extends ConsumerWidget {
           width: 18,
           height: 18,
           child: CircularProgressIndicator(strokeWidth: 2)),
-      error: (_, __) => Text('—', style: TextStyle(color: cs.onSurfaceVariant)),
+      error: (_, _) => Text('—', style: TextStyle(color: cs.onSurfaceVariant)),
       data: (f) => Row(
         mainAxisSize: MainAxisSize.min,
         children: [

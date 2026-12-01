@@ -157,8 +157,8 @@ Future<Uint8List> _sealedUnder(Uint8List key) async {
   await _seed(src);
   final repo = BackupRepository(
     StillLifeBackupSerializer(
-      exportService: JsonExportService(src),
-      importService: ImportService(src, photoRootResolver: () async => null),
+      db: src,
+      photoRootResolver: () async => null,
     ),
     EnvelopeCipher(),
     aadContext: 'stilllife-backup/v1',
@@ -335,8 +335,8 @@ void main() {
 
       await tapButton(tester, 'Restore from WebDAV');
       // The encrypted backup's own preview and confirm.
-      expect(find.text('Merge backup into this device?'), findsOneWidget);
-      await tester.tap(find.text('Merge backup'));
+      expect(find.text('Replace all data?'), findsOneWidget);
+      await tester.tap(find.text('Replace everything'));
       await tester.pumpAndSettle();
 
       expect(await itemName(), _itemName);

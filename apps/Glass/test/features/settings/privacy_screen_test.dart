@@ -8,6 +8,7 @@ import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
 import 'package:glass/features/settings/domain/settings.dart';
 import 'package:glass/features/settings/presentation/privacy_screen.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/sanctuary_backup/presentation/backup_notice.dart';
 import 'package:glass/features/weather/data/open_meteo_client.dart';
 import 'package:glass/features/weather/data/weather_repository.dart';
@@ -16,7 +17,6 @@ import 'package:glass/shared/theme/app_theme.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:openhearth_design/openhearth_design.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// The transparency screen is the app's central claim, so each sentence on
 /// it is pinned here (audit checklist-manifesto-02/06, finding 3/4/9).
@@ -46,15 +46,13 @@ void main() {
 
   Future<void> pump(WidgetTester tester, LocationPrecision precision,
       {double scale = 1, Size size = const Size(400, 4000)}) async {
-    SharedPreferences.setMockInitialValues(
-        {SettingsPrefsKeys.precision: precision.name});
-    final prefs = await SharedPreferences.getInstance();
+    final settings = GlassSettings.initial.copyWith(precision: precision);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
+        settingsProvider.overrideWithBuild((ref, _) => settings),
         savedLocationsProvider
             .overrideWith((ref) => Stream.value(const [fine, other])),
       ],
@@ -77,14 +75,17 @@ void main() {
         .readAsStringSync();
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
-    await tester.runAsync(() => WeatherRepository(
-            db,
-            OpenMeteo(
-                client: MockClient((r) async {
-              sent = r.url;
-              return http.Response(fixture, 200);
-            })))
-        .getForecast(fine, precision: LocationPrecision.coarse));
+    await tester.runAsync(() async {
+      await db.into(db.savedLocations).insert(fine);
+      await WeatherRepository(
+              db,
+              OpenMeteo(
+                  client: MockClient((r) async {
+                sent = r.url;
+                return http.Response(fixture, 200);
+              })))
+          .getForecast(fine, precision: LocationPrecision.coarse);
+    });
 
     await pump(tester, LocationPrecision.coarse);
     expect(sent, isNotNull);
@@ -192,16 +193,15 @@ void main() {
 
   testWidgets('a failed read of saved places is said, with Try again',
       (tester) async {
-    SharedPreferences.setMockInitialValues(
-        {SettingsPrefsKeys.precision: LocationPrecision.coarse.name});
-    final prefs = await SharedPreferences.getInstance();
+    final settings =
+        GlassSettings.initial.copyWith(precision: LocationPrecision.coarse);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(400, 4000);
     addTearDown(tester.view.reset);
     var failing = true;
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
+        settingsProvider.overrideWithBuild((ref, _) => settings),
         savedLocationsProvider.overrideWith((ref) => failing
             ? Stream.error(Exception('disk read failed'))
             : Stream.value(const [fine])),

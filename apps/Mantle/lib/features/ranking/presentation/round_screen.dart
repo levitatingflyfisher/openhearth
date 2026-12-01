@@ -410,7 +410,7 @@ class _ImageTile extends StatelessWidget {
           Image.asset(
             assetPath,
             fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) =>
+            errorBuilder: (_, _, _) =>
                 ImagePlaceholderTile(imageId: imageId),
           ),
           if (chosen)

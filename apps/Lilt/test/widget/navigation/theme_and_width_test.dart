@@ -30,8 +30,9 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final (a, b) =
+    final (a, _) =
         await tester.runAsync(() => h.couple()).then((v) => v!);
+    final roundId = (await tester.runAsync(() => h.roundIdOf(a)))!;
     final nameId = NavHarness.idOf('Beatrice');
     await h.pumpApp(tester);
 
@@ -39,7 +40,7 @@ void main() {
       '/',
       '/pool-config',
       '/results/solo/$a',
-      '/results/couple?a=$a&b=$b',
+      '/results/couple/$roundId',
       '/name/$nameId?a=$a',
       '/shortlist',
       '/settings',

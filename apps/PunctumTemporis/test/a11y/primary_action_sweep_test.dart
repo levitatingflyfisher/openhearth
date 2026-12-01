@@ -58,7 +58,7 @@ void main() {
         pumpScreen: () => pump(
             tester,
             CalendarScreen(
-                storageService: storage, onThemeChanged: (_, __) {}),
+                storageService: storage, onThemeChanged: (_, _) {}),
             b),
         primaryAction: find.text('CAPTURE'),
         interact: () async {

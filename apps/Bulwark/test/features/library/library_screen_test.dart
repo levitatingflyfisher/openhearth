@@ -38,7 +38,7 @@ const _profile = Profile(
 Widget _screen({double textScale = 1.0}) => ProviderScope(
       overrides: [
         contentLibraryProvider.overrideWith((ref) => _library()),
-        profileProvider.overrideWith((ref) async => _profile),
+        profileProvider.overrideWith((ref) => Stream.value(_profile)),
       ],
       child: MaterialApp(
         theme: AppTheme.light,

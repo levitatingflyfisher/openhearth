@@ -29,11 +29,15 @@ class PickedReceiptFile {
 /// receipt file import deterministically without platform channels.
 typedef ReceiptFilePicker = Future<PickedReceiptFile?> Function();
 
-Future<PickedReceiptFile?> _defaultReceiptFilePicker() async {
+Future<PickedReceiptFile?> _defaultReceiptFilePicker({
+  required bool allowImages,
+}) async {
   final result = await FilePicker.platform.pickFiles(
     withData: true,
     type: FileType.custom,
-    allowedExtensions: const ['txt', 'ocr', 'jpg', 'jpeg', 'png'],
+    allowedExtensions: allowImages
+        ? const ['txt', 'ocr', 'jpg', 'jpeg', 'png']
+        : const ['txt', 'ocr'],
   );
   if (result == null || result.files.isEmpty) return null;
   final file = result.files.first;
@@ -121,8 +125,19 @@ final sharedPreferencesProvider = Provider<SharedPreferences>(
   ),
 );
 
+/// Injectable directory for atomic file-backed receipt storage (`receipts.jsonl`).
+///
+/// Overridden in `main()` with `<appDocumentsDirectory>/tally_ledger` on native
+/// platforms and overridable with a temp directory in unit/widget tests.
+final receiptStorageDirectoryProvider = Provider<Directory?>(
+  (_) => null,
+);
+
 final receiptRepositoryProvider = Provider<ReceiptRepository>(
-  (ref) => ReceiptRepository(ref.watch(sharedPreferencesProvider)),
+  (ref) => ReceiptRepository(
+    ref.watch(sharedPreferencesProvider),
+    storageDirectory: ref.watch(receiptStorageDirectoryProvider),
+  ),
 );
 
 final receiptParserProvider = Provider<ReceiptParser>(
@@ -133,8 +148,17 @@ final ocrEngineProvider = Provider<ReceiptOcrEngine>(
   (_) => const LocalTextFileOcrEngine(),
 );
 
+/// Honest capability flag reporting whether a native on-device image OCR
+/// runtime and model weights are actually linked and ready in this build.
+final nativeOcrAvailableProvider = Provider<bool>(
+  (ref) => ref.watch(ocrEngineProvider).isNativeOcrAvailable,
+);
+
 final receiptFilePickerProvider = Provider<ReceiptFilePicker>(
-  (_) => _defaultReceiptFilePicker,
+  (ref) {
+    final allowImages = ref.watch(nativeOcrAvailableProvider);
+    return () => _defaultReceiptFilePicker(allowImages: allowImages);
+  },
 );
 
 final journalFileWriterProvider = Provider<JournalFileWriter>(
@@ -195,7 +219,14 @@ final tallySettingsProvider =
 class ReceiptsNotifier extends Notifier<List<Receipt>> {
   @override
   List<Receipt> build() {
-    return ref.watch(receiptRepositoryProvider).loadReceipts();
+    try {
+      return ref.watch(receiptRepositoryProvider).loadReceipts();
+    } on ReceiptStorageCorruptionException {
+      // Repository has quarantined the corrupt ledger and locked writes.
+      // Surface the error via receiptStorageCorruptionProvider rather than
+      // crashing the root widget tree or wiping quarantined data.
+      return const [];
+    }
   }
 
   Future<void> addReceipt(Receipt receipt) async {
@@ -276,13 +307,45 @@ class ReceiptsNotifier extends Notifier<List<Receipt>> {
   }
 
   void reloadFromStorage() {
-    state = ref.read(receiptRepositoryProvider).loadReceipts();
+    try {
+      state = ref.read(receiptRepositoryProvider).loadReceipts();
+    } on ReceiptStorageCorruptionException {
+      state = const [];
+    }
+    ref.read(_receiptStorageRevisionProvider.notifier).bump();
+  }
+
+  Future<void> acknowledgeCorruptionAndReset() async {
+    await ref.read(receiptRepositoryProvider).acknowledgeCorruptionAndReset();
+    state = const [];
+    ref.read(_receiptStorageRevisionProvider.notifier).bump();
   }
 }
+
+class _ReceiptStorageRevisionNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state = state + 1;
+}
+
+final _receiptStorageRevisionProvider =
+    NotifierProvider<_ReceiptStorageRevisionNotifier, int>(
+  _ReceiptStorageRevisionNotifier.new,
+);
 
 final receiptsProvider = NotifierProvider<ReceiptsNotifier, List<Receipt>>(
   ReceiptsNotifier.new,
 );
+
+/// Active storage corruption error if the local receipt ledger failed to parse
+/// and was quarantined on disk.
+final receiptStorageCorruptionProvider =
+    Provider<ReceiptStorageCorruptionException?>((ref) {
+  ref.watch(receiptsProvider);
+  ref.watch(_receiptStorageRevisionProvider);
+  return ref.watch(receiptRepositoryProvider).activeCorruption;
+});
 
 class ReceiptFilterNotifier extends Notifier<ReceiptFilterState> {
   @override

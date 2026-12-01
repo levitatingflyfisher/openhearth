@@ -30,22 +30,8 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
   final Map<String, String> _notes = {};
   final Set<String> _notesOpen = {};
   final Map<String, PulseResult> _pulses = {};
+  final Map<String, ActiveHabit> _answeredPulses = {};
   bool _seeded = false;
-
-  // Every answer is written the moment it is given (audit humane-interface-01:
-  // a day's answers used to live in widget state until a Save that the back
-  // gesture skipped). The repository upserts on (interventionId, date), so a
-  // changed mind corrects today's row in place.
-
-  /// Refreshes the read models a write touches. Progress's erosion and
-  /// adherence models are keepAlive and outlive this screen, so they are
-  /// invalidated too, or a fresh answer would not reach the wall.
-  void _refreshReadModels() {
-    ref.invalidate(todaysCheckinsProvider);
-    ref.invalidate(pulseDueProvider);
-    ref.invalidate(allCheckinsProvider);
-    ref.invalidate(allPulsesProvider);
-  }
 
   void _saveFailed(Object e, StackTrace st) {
     debugPrint('Check-in write failed: $e\n$st');
@@ -61,11 +47,10 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
     final note = _notes[id]?.trim() ?? '';
     await ref.read(checkinRepositoryProvider).upsert(Checkin(
           interventionId: id,
-          date: DateTime.now().dateOnly,
+          date: ref.read(nowClockProvider)().dateOnly,
           result: result,
           note: note.isEmpty ? null : note,
         ));
-    _refreshReadModels();
   }
 
   Future<void> _answer(String id, CheckinResult r) async {
@@ -92,20 +77,29 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
     }
   }
 
-  Future<void> _pulse(String id, PulseResult r) async {
+  Future<void> _pulse(ActiveHabit habit, PulseResult r) async {
+    final id = habit.interventionId;
     final before = _pulses[id];
-    setState(() => _pulses[id] = r);
+    setState(() {
+      _pulses[id] = r;
+      _answeredPulses[id] = habit;
+    });
     try {
       await ref.read(pulseRepositoryProvider).upsert(Pulse(
             interventionId: id,
-            weekStart: DateTime.now().startOfWeek,
+            weekStart: ref.read(nowClockProvider)().startOfWeek,
             result: r,
           ));
-      _refreshReadModels();
     } catch (e, st) {
       if (mounted) {
-        setState(
-            () => before == null ? _pulses.remove(id) : _pulses[id] = before);
+        setState(() {
+          if (before == null) {
+            _pulses.remove(id);
+            _answeredPulses.remove(id);
+          } else {
+            _pulses[id] = before;
+          }
+        });
       }
       _saveFailed(e, st);
     }
@@ -139,13 +133,18 @@ class _CheckinScreenState extends ConsumerState<CheckinScreen> {
             Builder(
               builder: (context) {
                 final habits = habitsAsync.requireValue;
-                final pulseDue = pulseDueAsync.requireValue;
-                if (habits.isEmpty && pulseDue.isEmpty) {
+                final livePulseDue = pulseDueAsync.requireValue;
+                final visiblePulses = <String, ActiveHabit>{
+                  for (final h in livePulseDue) h.interventionId: h,
+                  for (final e in _answeredPulses.entries) e.key: e.value,
+                }.values.toList()
+                  ..sort((a, b) => a.interventionId.compareTo(b.interventionId));
+                if (habits.isEmpty && visiblePulses.isEmpty) {
                   return const _NothingToLog();
                 }
                 return _CheckinBody(
                   habits: habits,
-                  pulseDue: pulseDue,
+                  pulseDue: visiblePulses,
                   resultFor: (id) => _results[id],
                   onResult: _answer,
                   noteOpen: _notesOpen.contains,
@@ -190,7 +189,7 @@ class _CheckinBody extends StatelessWidget {
   final void Function(String id) onToggleNote;
   final void Function(String id, String v) onNote;
   final PulseResult? Function(String id) pulseFor;
-  final void Function(String id, PulseResult r) onPulse;
+  final void Function(ActiveHabit habit, PulseResult r) onPulse;
   final VoidCallback onDone;
 
   @override
@@ -227,7 +226,7 @@ class _CheckinBody extends StatelessWidget {
                   _PulseRow(
                     habit: habit,
                     selected: pulseFor(habit.interventionId),
-                    onPulse: (r) => onPulse(habit.interventionId, r),
+                    onPulse: (r) => onPulse(habit, r),
                   ),
               ],
             ],

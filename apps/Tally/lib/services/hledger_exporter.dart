@@ -1,4 +1,37 @@
+import 'package:flutter/foundation.dart';
+
 import '../models/receipt.dart';
+
+/// A single double-entry posting produced by [HledgerExporter.buildBalancedPostings].
+@immutable
+class HledgerPosting {
+  const HledgerPosting({
+    required this.account,
+    required this.amountCents,
+    this.comment,
+  });
+
+  final String account;
+  final int amountCents;
+  final String? comment;
+
+  /// Canonical JSON map shape expected by `HledgerCrdtStore` `glean.tx` ops.
+  Map<String, Object?> toCourierMap() => {
+        'account': account,
+        'amount_cents': amountCents,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    return other is HledgerPosting &&
+        other.account == account &&
+        other.amountCents == amountCents &&
+        other.comment == comment;
+  }
+
+  @override
+  int get hashCode => Object.hash(account, amountCents, comment);
+}
 
 /// Configuration options for Glean / hledger `.journal` output.
 class HledgerExportOptions {
@@ -56,9 +89,10 @@ class HledgerExporter {
 
     buf.writeln('$dateStr $marker$payee  ; tally-id:$shortId, source:tally');
 
-    final postings = _buildPostings(receipt);
+    final postings = buildBalancedPostings(receipt, options: options);
     for (final posting in postings) {
-      final amountStr = formatCents(posting.cents, currency: receipt.currency);
+      final amountStr =
+          formatCents(posting.amountCents, currency: receipt.currency);
       final paddedAccount = posting.account.padRight(34);
       final alignedAmount = amountStr.padLeft(12);
       if (posting.comment != null && posting.comment!.isNotEmpty) {
@@ -96,8 +130,16 @@ class HledgerExporter {
     return buf.toString();
   }
 
-  List<_Posting> _buildPostings(Receipt receipt) {
-    final postings = <_Posting>[];
+  /// Canonical balanced posting builder shared by plain-text `.journal` export
+  /// and encrypted Courier CRDT bundle export.
+  ///
+  /// Guarantees that the sum of all returned [HledgerPosting.amountCents]
+  /// equals exact 0 cents.
+  static List<HledgerPosting> buildBalancedPostings(
+    Receipt receipt, {
+    HledgerExportOptions options = const HledgerExportOptions(),
+  }) {
+    final postings = <HledgerPosting>[];
 
     // Edge case: receipt has no itemized lines, only a total.
     if (receipt.lineItems.isEmpty) {
@@ -105,17 +147,35 @@ class HledgerExporter {
       final base = receipt.totalCents - receipt.taxCents - receipt.tipCents;
       if (!options.allocateTaxProportionally && receipt.taxCents != 0) {
         if (base != 0) {
-          postings.add(_Posting(category, base));
+          postings.add(HledgerPosting(account: category, amountCents: base));
         }
-        postings.add(_Posting(ExpenseCategories.salesTax, receipt.taxCents,
-            comment: 'sales tax'));
+        postings.add(
+          HledgerPosting(
+            account: ExpenseCategories.salesTax,
+            amountCents: receipt.taxCents,
+            comment: 'sales tax',
+          ),
+        );
         if (receipt.tipCents != 0) {
-          postings.add(_Posting(category, receipt.tipCents, comment: 'tip'));
+          postings.add(
+            HledgerPosting(
+              account: category,
+              amountCents: receipt.tipCents,
+              comment: 'tip',
+            ),
+          );
         }
       } else {
-        postings.add(_Posting(category, receipt.totalCents));
+        postings.add(
+          HledgerPosting(account: category, amountCents: receipt.totalCents),
+        );
       }
-      postings.add(_Posting(receipt.paymentAccount, -receipt.totalCents));
+      postings.add(
+        HledgerPosting(
+          account: receipt.paymentAccount,
+          amountCents: -receipt.totalCents,
+        ),
+      );
       return postings;
     }
 
@@ -167,9 +227,9 @@ class HledgerExporter {
       }
 
       postings.add(
-        _Posting(
-          category,
-          combined,
+        HledgerPosting(
+          account: category,
+          amountCents: combined,
           comment: commentParts.isEmpty ? null : commentParts.join('; '),
         ),
       );
@@ -179,9 +239,9 @@ class HledgerExporter {
     if (!options.allocateTaxProportionally && receipt.taxCents != 0) {
       runningDebits += receipt.taxCents;
       postings.add(
-        _Posting(
-          ExpenseCategories.salesTax,
-          receipt.taxCents,
+        HledgerPosting(
+          account: ExpenseCategories.salesTax,
+          amountCents: receipt.taxCents,
           comment: 'sales tax',
         ),
       );
@@ -191,9 +251,9 @@ class HledgerExporter {
     if (receipt.tipCents != 0) {
       runningDebits += receipt.tipCents;
       postings.add(
-        _Posting(
-          receipt.primaryCategory,
-          receipt.tipCents,
+        HledgerPosting(
+          account: receipt.primaryCategory,
+          amountCents: receipt.tipCents,
           comment: 'tip',
         ),
       );
@@ -206,16 +266,21 @@ class HledgerExporter {
     if (discrepancy != 0) {
       runningDebits += discrepancy;
       postings.add(
-        _Posting(
-          ExpenseCategories.unitemized,
-          discrepancy,
+        HledgerPosting(
+          account: ExpenseCategories.unitemized,
+          amountCents: discrepancy,
           comment: 'math discrepancy adjustment',
         ),
       );
     }
 
     // Balancing credit posting on the payment account.
-    postings.add(_Posting(receipt.paymentAccount, -runningDebits));
+    postings.add(
+      HledgerPosting(
+        account: receipt.paymentAccount,
+        amountCents: -runningDebits,
+      ),
+    );
     return postings;
   }
 
@@ -371,12 +436,4 @@ class HledgerExporter {
   static String _sanitizeComment(String comment) {
     return comment.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
   }
-}
-
-class _Posting {
-  const _Posting(this.account, this.cents, {this.comment});
-
-  final String account;
-  final int cents;
-  final String? comment;
 }

@@ -44,7 +44,7 @@ class PhotoRestoreFlow {
       // Sniff the bytes FIRST: a `.ohbkz` container gets a photos-included
       // snapshot, a bare `.ohbk` a records-only one — the dialog must
       // promise the snapshot the guard will actually take.
-      final confirm = await _confirmMerge(
+      final confirm = await _confirmRestore(
         context,
         photosIncluded: PhotoBackupContainer.isZipContainer(bytes),
       );
@@ -149,7 +149,7 @@ class PhotoRestoreFlow {
           content: const Text(
             'Still Life could not save a verified snapshot of your current '
             'data, so the restore was not started. Nothing on this device '
-            'was changed. This can happen when storage is full—free some '
+            'was changed. This can happen when storage is full. Free some '
             'space and try again.',
           ),
           actions: [
@@ -200,7 +200,7 @@ class PhotoRestoreFlow {
     forgetCachedData(container.invalidate, container.read);
   }
 
-  Future<bool?> _confirmMerge(
+  Future<bool?> _confirmRestore(
     BuildContext context, {
     required bool photosIncluded,
   }) =>
@@ -209,22 +209,16 @@ class PhotoRestoreFlow {
         builder: (context) => AlertDialog(
           scrollable: true,
           title: const Text('Restore this backup?'),
-          // With the mandatory pre-restore snapshot, "cannot be undone"
-          // stopped being true, so the copy stopped saying it (the
-          // BackupFlow precedent). The snapshot's scope matches what the
-          // restore can overwrite, and the copy matches the snapshot.
           content: Text(
             photosIncluded
-                ? 'Restoring merges this backup into Still Life on this '
-                    'device, overwriting records and photos that share an '
-                    'id. A snapshot of what is on this device now—photos '
-                    'included—is saved to “Previous photo backups” first, '
-                    'so you can roll back.'
-                : 'Restoring merges this backup into Still Life on this '
-                    'device, overwriting records that share an id—photos '
-                    'on this device are kept. A snapshot of this device’s '
-                    'records—without photos, since none can be '
-                    'overwritten—is saved first, so you can roll back.',
+                ? 'Restoring replaces all records and photos on this device '
+                    'with this backup snapshot. A snapshot of what is on this '
+                    'device now (photos included) is saved to “Previous photo '
+                    'backups” first, so you can roll back.'
+                : 'Restoring replaces all records on this device with this '
+                    'backup snapshot, keeping existing photos for backed-up '
+                    'items. A snapshot of this device’s records (without '
+                    'photos) is saved first, so you can roll back.',
           ),
           actions: [
             TextButton(

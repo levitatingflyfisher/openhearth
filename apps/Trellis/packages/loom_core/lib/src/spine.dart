@@ -16,7 +16,17 @@ enum LayerKind { original, transcript, mt, human }
 
 enum Modality { read, listen, speak }
 
-enum WorkKind { book, article, episode, courseIntake, generated, note }
+enum WorkKind {
+  book,
+  article,
+  episode,
+  courseIntake,
+  generated,
+  note,
+  audiobook,
+  version,
+  frozen,
+}
 
 enum Persistence { work, ephemeron }
 
@@ -91,12 +101,18 @@ class Spine {
   /// may pass transcript order.
   final List<Alignment> alignments;
 
+  final Map<int, Segment> _segmentsByIdx;
+
   Spine(
       {required this.segments,
       required this.layers,
       required List<Alignment> alignments})
       : alignments = List.of(alignments)
-          ..sort((a, b) => a.tStartMs.compareTo(b.tStartMs));
+          ..sort((a, b) => a.tStartMs.compareTo(b.tStartMs)),
+        _segmentsByIdx = {for (final s in segments) s.idx: s};
+
+  /// Looks up a segment by its logical [idx], supporting sparse indices.
+  Segment? segmentByIdx(int idx) => _segmentsByIdx[idx];
 
   /// Audio time → position. Out-of-range clamps to the first/last aligned
   /// segment; a time inside a silence gap resolves to the PRECEDING segment
@@ -122,6 +138,8 @@ class Spine {
         if (l.segmentIdx == pos.segmentIdx && l.lang == lang) return l.text;
       }
     }
+    final seg = _segmentsByIdx[pos.segmentIdx];
+    if (seg != null) return seg.text;
     return segments[pos.segmentIdx].text;
   }
 

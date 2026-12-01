@@ -115,15 +115,18 @@ class OnnxPiperTtsAdapter implements OfflineTtsEngine {
         ],
       );
 
+  /// True only when a native ONNX Runtime FFI synthesis callback is linked.
+  bool get hasNativeRuntime => _nativeSynthesizer != null;
+
   @override
-  bool get isModelReady => manifest.verifyAllOnDisk();
+  bool get isModelReady => hasNativeRuntime && manifest.verifyAllOnDisk();
 
   @override
   Stream<SynthesizedChunk> synthesizeStream(
     String text, {
     TtsConfig config = const TtsConfig(),
   }) async* {
-    if (!isModelReady) {
+    if (!manifest.verifyAllOnDisk()) {
       throw VoiceEngineUnavailableException(
         'Local Piper ONNX weights missing or over budget at $modelPath.',
       );
@@ -199,8 +202,11 @@ class OnnxMoonshineSttAdapter implements OfflineSttEngine {
         ],
       );
 
+  /// True only when a native ONNX Runtime FFI transcription callback is linked.
+  bool get hasNativeRuntime => _nativeTranscriber != null;
+
   @override
-  bool get isModelReady => manifest.verifyAllOnDisk();
+  bool get isModelReady => hasNativeRuntime && manifest.verifyAllOnDisk();
 
   @override
   Future<TranscriptResult> transcribePcm16(
@@ -208,7 +214,7 @@ class OnnxMoonshineSttAdapter implements OfflineSttEngine {
     int sampleRateHz = 16000,
     SttConfig config = const SttConfig(),
   }) async {
-    if (!isModelReady) {
+    if (!manifest.verifyAllOnDisk()) {
       throw VoiceEngineUnavailableException(
         'Local Moonshine-v2 ONNX weights missing at $encoderPath.',
       );

@@ -27,8 +27,7 @@ class HabitStates extends Table {
   DateTimeColumn get activatedAt => dateTime().nullable()();
   DateTimeColumn get graduatedAt => dateTime().nullable()();
   TextColumn get triggerAnchorOverride => text().nullable()();
-  BoolColumn get reminderEnabled =>
-      boolean().withDefault(const Constant(false))();
+  DateTimeColumn get forgotNudgeAckAt => dateTime().nullable()();
   DateTimeColumn get createdAt => dateTime()();
 }
 
@@ -94,11 +93,6 @@ class Profiles extends Table {
   Set<Column> get primaryKey => {id};
 }
 
-/// The key prefix for a forgot-nudge answer in [UserPrefs]
-/// (`forgot_nudge:<interventionId>`). Here, beside [AppDatabase.eraseUserData],
-/// which clears these keys, and used by `NudgeRepository`.
-const forgotNudgeKeyPrefix = 'forgot_nudge:';
-
 // ─── Database ─────────────────────────────────────────────────────────────────
 
 @DriftDatabase(
@@ -119,15 +113,12 @@ class AppDatabase extends _$AppDatabase {
             ));
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   /// Wipe every user-data table (habit states, check-ins, pulses, shopping
-  /// states, profile) and the forgot-nudge answers in one transaction: the
-  /// "Erase all data" path, and the first step of a backup restore. The
-  /// answers sit in the key→value table but record what the household did,
-  /// so they are its data; the backup does not carry them, so a restore
-  /// clears them too. The preferences in that table (theme, reminders
-  /// switch) stay. Erasing the profile is what returns the app to
+  /// states, profile) in one transaction: the "Erase all data" path, and the
+  /// first step of a backup restore. Shell preferences in [UserPrefs] (theme,
+  /// reminders switch) stay. Erasing the profile is what returns the app to
   /// onboarding.
   Future<void> eraseUserData() => transaction(() async {
         await delete(habitStates).go();
@@ -135,23 +126,49 @@ class AppDatabase extends _$AppDatabase {
         await delete(pulses).go();
         await delete(shoppingStates).go();
         await delete(profiles).go();
-        await (delete(userPrefs)
-              ..where((t) => t.key.like('$forgotNudgeKeyPrefix%')))
-            .go();
       });
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) => m.createAll(),
         onUpgrade: (m, from, to) async {
-          // Fresh app, never released: v2 adds the adoption/state tables. Any
-          // dev DB still at v1 only has UserPrefs, so create the rest.
+          // v2 added the adoption/state tables; v3 drops dead reminderEnabled
+          // and adds forgotNudgeAckAt on HabitStates (migrating legacy
+          // forgot_nudge:<id> keys out of UserPrefs).
           if (from < 2) {
             await m.createTable(habitStates);
             await m.createTable(checkins);
             await m.createTable(pulses);
             await m.createTable(shoppingStates);
             await m.createTable(profiles);
+          }
+          if (from == 2) {
+            await m.alterTable(TableMigration(
+              habitStates,
+              newColumns: [habitStates.forgotNudgeAckAt],
+            ));
+          }
+          if (from < 3) {
+            const legacyPrefix = 'forgot_nudge:';
+            final legacyRows = await (select(userPrefs)
+                  ..where((t) => t.key.like('$legacyPrefix%')))
+                .get();
+            for (final row in legacyRows) {
+              final interventionId = row.key.substring(legacyPrefix.length);
+              final parsed = DateTime.tryParse(row.value);
+              if (parsed != null) {
+                await (update(habitStates)
+                      ..where((t) => t.interventionId.equals(interventionId)))
+                    .write(HabitStatesCompanion(
+                  forgotNudgeAckAt: Value(parsed),
+                ));
+              }
+            }
+            if (legacyRows.isNotEmpty) {
+              await (delete(userPrefs)
+                    ..where((t) => t.key.like('$legacyPrefix%')))
+                  .go();
+            }
           }
         },
         beforeOpen: (details) async {

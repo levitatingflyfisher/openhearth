@@ -602,17 +602,22 @@ class PureDartPdfParser {
   PdfMetadata _parseMetadata(String latin, Map<int, _PdfObject> objects) {
     String? infoDict;
 
-    // Look for /Info N 0 R in trailer
-    final infoRef = RegExp(r'/Info\s+(\d+)\s+\d+\s+R').firstMatch(latin);
-    if (infoRef != null) {
+    // Inspect the last trailer dictionary so incremental updates that update
+    // or strip /Info take precedence over earlier revisions.
+    final trailerMatches =
+        RegExp(r'\btrailer\s*<<([\s\S]*?)>>').allMatches(latin).toList();
+    if (trailerMatches.isNotEmpty) {
+      final lastTrailer = trailerMatches.last.group(1) ?? '';
+      final infoRef = RegExp(r'/Info\s+(\d+)\s+\d+\s+R').firstMatch(lastTrailer);
+      if (infoRef == null) {
+        return const PdfMetadata();
+      }
       final id = int.tryParse(infoRef.group(1)!);
       if (id != null && objects.containsKey(id)) {
         infoDict = objects[id]!.dictText;
       }
-    }
-
-    // Fallback: locate an object containing /Title or /Producer
-    if (infoDict == null) {
+    } else {
+      // Fallback for trailer-less PDFs: locate an object containing /Title or /Producer.
       for (final obj in objects.values) {
         if (obj.dictText.contains('/Title') ||
             obj.dictText.contains('/Producer')) {

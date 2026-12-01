@@ -22,8 +22,8 @@ void main() {
   });
   tearDown(() => db.close());
 
-  Future<List<HabitMark>> marksFor(String habitId, String day) =>
-      (db.select(db.habitMarks)
+  Future<List<DailyMark>> marksFor(String habitId, String day) =>
+      (db.select(db.dailyMarks)
             ..where((m) => m.habitId.equals(habitId))
             ..where((m) => m.dateDay.equals(day)))
           .get();
@@ -62,6 +62,6 @@ void main() {
 
     final marks = await marksFor(habit.id, '2026-07-01');
     expect(marks.length, 1);
-    expect(marks.single.completed, isTrue);
+    expect(marks.single.value, 1);
   });
 }

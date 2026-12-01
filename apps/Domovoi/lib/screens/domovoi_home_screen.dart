@@ -694,7 +694,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                   controller: _stoveHostController,
                   decoration: InputDecoration(
                     labelText: l10n.stoveQrOrIp,
-                    hintText: 'stove://192.168.1.50:4663',
+                    hintText: 'stove://stove.local:4663',
                     border: const OutlineInputBorder(),
                   ),
                 ),

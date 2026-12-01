@@ -42,8 +42,8 @@ void main() {
         backupSerializerProvider.overrideWithValue(FakeBackupSerializer()),
       ],
     );
-    addTearDown(container.dispose);
     addTearDown(db.close);
+    addTearDown(container.dispose);
     expect(await container.read(profilesDaoProvider).createProfile(), 1);
 
     final router = container.read(appRouterProvider);

@@ -27,56 +27,30 @@ class RecordProjection {
   RecordProjection(this.db);
 
   final AppDatabase db;
-  bool _parkedReady = false;
 
   TableInfo _info(String name) =>
       db.allTables.firstWhere((t) => t.actualTableName == name);
-
-  Future<void> _ensureParked() async {
-    if (_parkedReady) return;
-    await db.customStatement(
-      'CREATE TABLE IF NOT EXISTS sync_parked_rows ('
-      'tbl TEXT NOT NULL, id TEXT NOT NULL, baby_id TEXT, fields TEXT NOT NULL, '
-      'PRIMARY KEY (tbl, id))',
-    );
-    _parkedReady = true;
-  }
-
-  bool _gapReady = false;
-
-  Future<void> _ensureGap() async {
-    if (_gapReady) return;
-    await db.customStatement(
-      'CREATE TABLE IF NOT EXISTS sync_gap_deletes ('
-      'tbl TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tbl, id))',
-    );
-    _gapReady = true;
-  }
 
   /// [id] was deleted while sync was on but the log could not be opened (the
   /// words were missing): remember it, so the delete reaches the log when the
   /// words return instead of the record living on in the household.
   Future<void> noteGapDelete(RecordTable table, String id) async {
-    await _ensureGap();
-    await db.customStatement(
-      'INSERT OR IGNORE INTO sync_gap_deletes (tbl, id) VALUES (?, ?)',
-      [table.name, id],
-    );
+    await db.into(db.syncGapDeletes).insert(
+          SyncGapDeletesCompanion.insert(tbl: table.name, id: id),
+          mode: InsertMode.insertOrIgnore,
+        );
   }
 
   /// [id] was written again (an Undo) in the gap: it is no longer deleted.
   Future<void> clearGapDelete(RecordTable table, String id) async {
-    await _ensureGap();
-    await db.customStatement(
-      'DELETE FROM sync_gap_deletes WHERE tbl = ? AND id = ?',
-      [table.name, id],
-    );
+    await (db.delete(db.syncGapDeletes)
+          ..where((r) => r.tbl.equals(table.name) & r.id.equals(id)))
+        .go();
   }
 
   /// Every delete made in the gap, oldest first. Each stays recorded until
   /// [clearGapDelete] after its replay, so a stop halfway loses none.
   Future<List<(RecordTable, String)>> gapDeletes() async {
-    await _ensureGap();
     final rows = await db
         .customSelect('SELECT tbl, id FROM sync_gap_deletes ORDER BY rowid')
         .get();
@@ -88,13 +62,11 @@ class RecordProjection {
 
   /// Sync is off: no delete is owed to any log.
   Future<void> clearGapDeletes() async {
-    await _ensureGap();
-    await db.customStatement('DELETE FROM sync_gap_deletes');
+    await db.delete(db.syncGapDeletes).go();
   }
 
   /// Apply one call's changes. The caller holds the transaction.
   Future<void> apply(Changes changes) async {
-    await _ensureParked();
     Map<String, ({bool active, String? photo})> local = {};
     if (changes.replaceView) local = await _clearAll();
 
@@ -142,7 +114,6 @@ class RecordProjection {
   /// Insert [id] or update the given log-encoded [fields] of it. A record whose
   /// baby is not on this phone is parked instead.
   Future<void> upsert(RecordTable table, String id, Map<String, Object?> fields) async {
-    await _ensureParked();
     final known = {
       for (final e in fields.entries)
         if (table.field(e.key) != null) e.key: e.value,
@@ -193,15 +164,13 @@ class RecordProjection {
         updates: {_info(table.name)},
       );
     }
-    await db.customUpdate(
-      'DELETE FROM sync_parked_rows WHERE tbl = ? AND id = ?',
-      variables: [Variable<String>(table.name), Variable<String>(id)],
-    );
+    await (db.delete(db.syncParkedRows)
+          ..where((r) => r.tbl.equals(table.name) & r.id.equals(id)))
+        .go();
   }
 
   /// Remove [id] from Drift. Hiding a baby removes its records with it.
   Future<void> hide(RecordTable table, String id) async {
-    await _ensureParked();
     if (table == babiesSpec) {
       for (final child in childRecordTables) {
         await db.customUpdate(
@@ -211,10 +180,7 @@ class RecordProjection {
           updateKind: UpdateKind.delete,
         );
       }
-      await db.customUpdate(
-        'DELETE FROM sync_parked_rows WHERE baby_id = ?',
-        variables: [Variable<String>(id)],
-      );
+      await (db.delete(db.syncParkedRows)..where((r) => r.babyId.equals(id))).go();
     }
     await db.customUpdate(
       'DELETE FROM ${table.name} WHERE id = ?',
@@ -222,10 +188,9 @@ class RecordProjection {
       updates: {_info(table.name)},
       updateKind: UpdateKind.delete,
     );
-    await db.customUpdate(
-      'DELETE FROM sync_parked_rows WHERE tbl = ? AND id = ?',
-      variables: [Variable<String>(table.name), Variable<String>(id)],
-    );
+    await (db.delete(db.syncParkedRows)
+          ..where((r) => r.tbl.equals(table.name) & r.id.equals(id)))
+        .go();
   }
 
   /// [id] of [table] as the log holds it (every synced field), or null.
@@ -277,9 +242,8 @@ class RecordProjection {
       await db.customUpdate('DELETE FROM ${t.name}',
           updates: {_info(t.name)}, updateKind: UpdateKind.delete);
     }
-    await db.customUpdate('DELETE FROM handoff_notes',
-        updates: {db.handoffNotes}, updateKind: UpdateKind.delete);
-    await db.customStatement('DELETE FROM sync_parked_rows');
+    await db.delete(db.handoffNotes).go();
+    await db.delete(db.syncParkedRows).go();
     return kept;
   }
 
@@ -295,51 +259,49 @@ class RecordProjection {
             variables: [Variable<String>(id)])
         .get();
     if (rows.isNotEmpty) return rows.single.read<String>('baby_id');
-    final parked = await db
-        .customSelect('SELECT baby_id FROM sync_parked_rows WHERE tbl = ? AND id = ?',
-            variables: [Variable<String>(table.name), Variable<String>(id)])
-        .get();
-    return parked.isEmpty ? null : parked.single.readNullable<String>('baby_id');
+    final parked = await (db.select(db.syncParkedRows)
+          ..where((r) => r.tbl.equals(table.name) & r.id.equals(id)))
+        .getSingleOrNull();
+    return parked?.babyId;
   }
 
   Future<void> _park(RecordTable table, String id, String? babyId,
       Map<String, Object?> fields) async {
-    final before = await db
-        .customSelect('SELECT fields FROM sync_parked_rows WHERE tbl = ? AND id = ?',
-            variables: [Variable<String>(table.name), Variable<String>(id)])
-        .get();
+    final before = await (db.select(db.syncParkedRows)
+          ..where((r) => r.tbl.equals(table.name) & r.id.equals(id)))
+        .getSingleOrNull();
     final merged = <String, Object?>{
-      if (before.isNotEmpty)
-        ...(jsonDecode(before.single.read<String>('fields')) as Map<String, Object?>),
+      if (before != null)
+        ...(jsonDecode(before.fields) as Map<String, Object?>),
       ...fields,
     };
-    await db.customStatement(
-      'INSERT OR REPLACE INTO sync_parked_rows (tbl, id, baby_id, fields) '
-      'VALUES (?, ?, ?, ?)',
-      [table.name, id, babyId, jsonEncode(merged)],
-    );
+    await db.into(db.syncParkedRows).insertOnConflictUpdate(
+          SyncParkedRowsCompanion.insert(
+            tbl: table.name,
+            id: id,
+            babyId: Value(babyId),
+            fields: jsonEncode(merged),
+          ),
+        );
   }
 
   Future<void> _unpark(String babyId) async {
-    final rows = await db
-        .customSelect('SELECT tbl, id, fields FROM sync_parked_rows WHERE baby_id = ?',
-            variables: [Variable<String>(babyId)])
+    final rows = await (db.select(db.syncParkedRows)
+          ..where((r) => r.babyId.equals(babyId)))
         .get();
     for (final r in rows) {
-      final table = recordTable(r.read<String>('tbl'));
+      final table = recordTable(r.tbl);
       if (table == null) continue;
-      await upsert(table, r.read<String>('id'),
-          jsonDecode(r.read<String>('fields')) as Map<String, Object?>);
+      await upsert(table, r.id, jsonDecode(r.fields) as Map<String, Object?>);
     }
   }
 
   Future<void> _note(StreamUpdate s) async {
-    final id = hex(s.id);
+    final entryId = hex(s.id);
     if (!s.present) {
-      await db.customUpdate('DELETE FROM handoff_notes WHERE id = ?',
-          variables: [Variable<String>(id)],
-          updates: {db.handoffNotes},
-          updateKind: UpdateKind.delete);
+      await (db.delete(db.handoffNotes)
+            ..where((n) => n.logEntryId.equals(entryId) | n.id.equals(entryId)))
+          .go();
       return;
     }
     final Map<String, Object?> body;
@@ -351,15 +313,18 @@ class RecordProjection {
     }
     final baby = body['baby'], text = body['text'];
     if (baby is! String || text is! String) return;
+    final rawId = body['id'];
+    final noteId = rawId is String && rawId.isNotEmpty ? rawId : entryId;
     final at = body['at'];
     await db.into(db.handoffNotes).insertOnConflictUpdate(HandoffNotesCompanion.insert(
-          id: id,
+          id: noteId,
           babyId: baby,
           body: text,
           author: Value(body['by'] is String ? body['by'] as String : null),
           writtenAt: at is int
               ? DateTime.fromMillisecondsSinceEpoch(at * 1000)
               : DateTime.fromMillisecondsSinceEpoch(s.millis),
+          logEntryId: Value(entryId),
         ));
   }
 }

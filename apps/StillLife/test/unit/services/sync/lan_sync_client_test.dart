@@ -1,13 +1,13 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crdt/crdt.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:still_life/services/export/import_service.dart';
-import 'package:still_life/services/export/json_export_service.dart';
 import 'package:still_life/services/sync/changeset.dart';
 import 'package:still_life/services/sync/crdt_manager.dart';
+import 'package:still_life/services/sync/database_snapshot_codec.dart';
 import 'package:still_life/services/sync/lan_sync_client.dart';
 import 'package:still_life/services/sync/sync_codec.dart';
 
@@ -15,38 +15,47 @@ class _MockDio extends Mock implements Dio {}
 
 class _MockCrdtManager extends Mock implements CrdtManager {}
 
-class _MockExportService extends Mock implements JsonExportService {}
-
-class _MockImportService extends Mock implements ImportService {}
+class _MockSnapshotCodec extends Mock implements DatabaseSnapshotCodec {}
 
 const _secret = 'a-shared-sync-code-16chars';
 
 void main() {
   late _MockDio dio;
   late _MockCrdtManager crdtManager;
+  late _MockSnapshotCodec snapshotCodec;
   late LanSyncClient client;
 
-  const host = '192.168.1.42';
+  const host = '127.0.0.1';
   const port = 8420;
 
-  Response<dynamic> okJson(Object data) => Response(
+  Response<dynamic> okJson(Object data, {int statusCode = 200}) => Response(
     requestOptions: RequestOptions(path: ''),
     data: data,
-    statusCode: 200,
+    statusCode: statusCode,
   );
 
   setUp(() {
     dio = _MockDio();
     crdtManager = _MockCrdtManager();
+    snapshotCodec = _MockSnapshotCodec();
 
     client = LanSyncClient(
       crdtManager: crdtManager,
-      exportService: _MockExportService(),
-      importService: _MockImportService(),
+      snapshotCodec: snapshotCodec,
       dio: dio,
     );
 
     when(() => crdtManager.getSyncSecret()).thenAnswer((_) async => _secret);
+    when(() => crdtManager.getNodeId()).thenAnswer((_) async => 'local-node');
+    when(() => crdtManager.nextHlc())
+        .thenAnswer((_) async => Hlc.zero('local-node').increment());
+    when(() => crdtManager.mergeHlc(any()))
+        .thenAnswer((_) async => Hlc.zero('local-node'));
+    when(() => snapshotCodec.collectLocalMediaByHash())
+        .thenAnswer((_) async => {});
+    when(() => snapshotCodec.exportTypedData(
+      includeMediaHashes: any(named: 'includeMediaHashes'),
+    )).thenAnswer((_) async => {});
   });
 
   group('LanSyncClient.getStatus', () {
@@ -93,6 +102,107 @@ void main() {
             (e) => e.message,
             'message',
             kOutdatedSyncPeerMessage,
+          ),
+        ),
+      );
+    });
+
+    test('aborts BEFORE pushing when pull-merge fails (newer payloadSchemaVersion)', () async {
+      final challengeBytes = Uint8List.fromList(List.filled(16, 3));
+      final challenge = base64.encode(challengeBytes);
+      when(() => dio.get<dynamic>(any())).thenAnswer(
+        (_) async => okJson({
+          'nodeId': 'remote-id',
+          'hlc': 'hlc-value',
+          'proto': SyncCodec.protocolVersion,
+          'challenge': challenge,
+        }),
+      );
+
+      final key = await SyncCodec.deriveKey(_secret);
+      const futureCs = SyncChangeset(
+        senderNodeId: 'remote-id',
+        senderHlc: 'hlc',
+        data: {},
+        payloadSchemaVersion: SyncChangeset.currentPayloadSchemaVersion + 1,
+      );
+      final frame = await SyncCodec().seal(
+        Uint8List.fromList(utf8.encode(futureCs.toJsonString())),
+        key,
+        endpointTag: SyncCodec.endpointExport,
+      );
+      when(() => dio.get<List<int>>(any(), options: any(named: 'options')))
+          .thenAnswer((_) async => Response(
+                requestOptions: RequestOptions(path: ''),
+                data: frame,
+                statusCode: 200,
+              ));
+
+      await expectLater(
+        () => client.syncWith(host, port),
+        throwsA(isA<SyncMergeException>()),
+      );
+
+      verifyNever(() => dio.post<dynamic>(
+        any(),
+        data: any(named: 'data'),
+        options: any(named: 'options'),
+      ));
+    });
+
+    test('throws SyncPushException when peer returns PushResult.error', () async {
+      final challengeBytes = Uint8List.fromList(List.filled(16, 4));
+      final challenge = base64.encode(challengeBytes);
+      when(() => dio.get<dynamic>(any())).thenAnswer(
+        (_) async => okJson({
+          'nodeId': 'remote-id',
+          'hlc': 'hlc-value',
+          'proto': SyncCodec.protocolVersion,
+          'challenge': challenge,
+        }),
+      );
+
+      final key = await SyncCodec.deriveKey(_secret);
+      const remoteCs = SyncChangeset(
+        senderNodeId: 'remote-id',
+        senderHlc: 'hlc',
+        data: {},
+      );
+      final frame = await SyncCodec().seal(
+        Uint8List.fromList(utf8.encode(remoteCs.toJsonString())),
+        key,
+        endpointTag: SyncCodec.endpointExport,
+      );
+      when(() => dio.get<List<int>>(any(), options: any(named: 'options')))
+          .thenAnswer((_) async => Response(
+                requestOptions: RequestOptions(path: ''),
+                data: frame,
+                statusCode: 200,
+              ));
+      when(() => snapshotCodec.applyLwwChangeset(
+        any(),
+        mediaBlobs: any(named: 'mediaBlobs'),
+      )).thenAnswer(
+        (_) async => const SnapshotApplyResult(recordsApplied: 0, heldBack: 0),
+      );
+      when(() => dio.post<dynamic>(
+        any(),
+        data: any(named: 'data'),
+        options: any(named: 'options'),
+      )).thenAnswer(
+        (_) async => okJson(
+          {'recordsApplied': 0, 'error': 'Peer runs an older schema'},
+          statusCode: 422,
+        ),
+      );
+
+      await expectLater(
+        () => client.syncWith(host, port),
+        throwsA(
+          isA<SyncPushException>().having(
+            (e) => e.message,
+            'message',
+            contains('older schema'),
           ),
         ),
       );

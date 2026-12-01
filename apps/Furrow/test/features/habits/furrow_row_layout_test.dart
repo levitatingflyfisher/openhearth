@@ -16,7 +16,7 @@ void main() {
         targetValue: 1,
         weekdayMask: 127,
         colorValue: 0xFFB07A2E,
-        archived: false,
+        lifecycleState: 'active',
         sortOrder: 0,
         createdAt: 0,
         updatedAt: 0,

@@ -14,8 +14,12 @@ import io.flutter.embedding.engine.FlutterEngine
 /// it stops the app painting a first frame at all (1.4.0's launch-logo
 /// hang). Guarded by test/android_host_engine_test.dart.
 class MainActivity : AudioServiceActivity() {
+    private var registeredEngine: FlutterEngine? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        registeredEngine = flutterEngine
+        TrellisEngineRegistry.registerAppEngine(flutterEngine)
         // The background feed check's scheduling door (ADR-0018).
         FeedCheckScheduler.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         // Share to Trellis (1.5.5).
@@ -24,6 +28,14 @@ class MainActivity : AudioServiceActivity() {
         WidgetBridge.attach(flutterEngine, this)
         // The phone's own voice, saved to a file (board-0126).
         PhoneVoice.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        TrellisEngineRegistry.unregisterAppEngine(flutterEngine)
+        if (registeredEngine === flutterEngine) {
+            registeredEngine = null
+        }
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

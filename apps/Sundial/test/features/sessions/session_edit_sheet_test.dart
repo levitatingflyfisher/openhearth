@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/session_edit_sheet.dart';
 
 Session _makeSession() => Session(
@@ -14,6 +15,7 @@ Session _makeSession() => Session(
   durationSecs: 9000,
   notes: null,
   dateDay: '2026-03-28',
+  scope: SessionScope.household,
   locationLabel: null, lat: null, lng: null,
   createdAt: 0, updatedAt: 0,
 );

@@ -1,12 +1,12 @@
 import 'package:crdt/crdt.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:still_life/services/export/import_service.dart';
 import 'package:still_life/services/sync/changeset.dart';
 import 'package:still_life/services/sync/crdt_manager.dart';
+import 'package:still_life/services/sync/database_snapshot_codec.dart';
 import 'package:still_life/services/sync/merge_engine.dart';
 
-class _MockImportService extends Mock implements ImportService {}
+class _MockSnapshotCodec extends Mock implements DatabaseSnapshotCodec {}
 
 class _MockCrdtManager extends Mock implements CrdtManager {}
 
@@ -59,10 +59,10 @@ void main() {
   group('MergeEngine payload schema gate', () {
     test('refuses a future payload version before touching the database',
         () async {
-      final importService = _MockImportService();
+      final snapshotCodec = _MockSnapshotCodec();
       final crdtManager = _MockCrdtManager();
       final engine = MergeEngine(
-        importService: importService,
+        snapshotCodec: snapshotCodec,
         crdtManager: crdtManager,
       );
 
@@ -80,7 +80,10 @@ void main() {
       expect(result.error, contains('newer'),
           reason: 'the error must tell the user their app is older');
       verifyNever(
-        () => importService.importFromJson(any(), lww: any(named: 'lww')),
+        () => snapshotCodec.applyLwwChangeset(
+          any(),
+          mediaBlobs: any(named: 'mediaBlobs'),
+        ),
       );
       verifyNever(() => crdtManager.mergeHlc(any()));
     });

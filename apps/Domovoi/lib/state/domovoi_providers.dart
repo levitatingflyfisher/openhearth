@@ -1,9 +1,15 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:domovoi/domovoi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/domovoi_host_bridge.dart';
+import '../services/model_vault_storage.dart';
 import '../services/model_zoo_catalog.dart';
 
 /// Shared non-Chinese local model entry served across all OpenHearth apps.
@@ -120,6 +126,39 @@ const List<CloudProviderSpec> kOfficialCloudProviders = [
   ),
 ];
 
+/// Verifies a Home Stove endpoint with a real encrypted challenge/response
+/// handshake via [StoveClient]. Throws [AskException] on network failure or
+/// household phrase mismatch.
+typedef StovePairingVerifier = Future<void> Function({
+  required String host,
+  required int port,
+  required Uint8List seed,
+});
+
+Future<void> defaultStovePairingVerifier({
+  required String host,
+  required int port,
+  required Uint8List seed,
+}) async {
+  final dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 5),
+      receiveTimeout: const Duration(seconds: 10),
+    ),
+  );
+  try {
+    final client = StoveClient(
+      host: host,
+      port: port,
+      secret: () async => seed,
+      dio: dio,
+    );
+    await client.complete('ping');
+  } finally {
+    dio.close();
+  }
+}
+
 /// Immutable state for the Domovoi companion app.
 class DomovoiState {
   const DomovoiState({
@@ -193,8 +232,31 @@ final domovoiHostBridgeProvider = Provider<DomovoiHostBridge>(
   (ref) => MethodChannelDomovoiHostBridge(),
 );
 
+final domovoiHostSnapshotProvider = Provider<DomovoiHostSnapshot>(
+  (ref) => const DomovoiHostSnapshot(),
+);
+
+/// Loaded in `main.dart` from `assets/model_zoo_manifest.json` (synced from
+/// `model-zoo/manifest.json`). Defaults to empty to prevent hardcoded drift.
 final modelZooEntriesProvider = Provider<List<ModelZooEntry>>(
-  (ref) => ModelZooCatalog.bundledDefaults,
+  (ref) => const <ModelZooEntry>[],
+);
+
+final modelVaultStorageProvider = Provider<ModelVaultStorage>(
+  (ref) {
+    final bridge = ref.watch(domovoiHostBridgeProvider);
+    return ModelVaultStorage(
+      resolveModelsDir: () async {
+        final path = await bridge.getModelsDirectory();
+        if (path == null || path.isEmpty) return null;
+        return Directory(path);
+      },
+    );
+  },
+);
+
+final stovePairingVerifierProvider = Provider<StovePairingVerifier>(
+  (ref) => defaultStovePairingVerifier,
 );
 
 final themeModePreferenceProvider =
@@ -228,86 +290,170 @@ final domovoiControllerProvider =
 );
 
 class DomovoiController extends Notifier<DomovoiState> {
-  static const _kCloudAssist = 'domovoi_airlock_enabled';
-  static const _kStoveHost = 'domovoi_stove_host';
-  static const _kStovePaired = 'domovoi_stove_paired';
   static const _kFamilyNames = 'domovoi_family_names';
   static const _kStoreAliases = 'domovoi_store_aliases';
-  static const _kInstalledModels = 'domovoi_installed_models';
-  static const _kSavedProviders = 'domovoi_saved_providers';
 
   @override
   DomovoiState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final zooEntries = ref.watch(modelZooEntriesProvider);
-    final cloudAssistEnabled = prefs.getBool(_kCloudAssist) ?? false;
-    final stoveHost = prefs.getString(_kStoveHost) ?? '192.168.1.50';
-    final stovePaired = prefs.getBool(_kStovePaired) ?? false;
+    final snapshot = ref.watch(domovoiHostSnapshotProvider);
+
     final familyNames = prefs.getStringList(_kFamilyNames) ??
         const ['Elena Vance', 'Elena', 'Marcus Vance', 'Marcus', 'Toby'];
     final storeAliases = prefs.getStringList(_kStoreAliases) ??
         const ['Cornerstone Market #402', 'Valley Pediatrics Clinic'];
-    final installedIds = prefs.getStringList(_kInstalledModels);
-    final savedProviders =
-        (prefs.getStringList(_kSavedProviders) ?? const <String>[]).toSet();
 
+    // Honest disk-backed model status: a model is installed ONLY if verified
+    // weights exist on disk in filesDir/models/ (never faked via prefs).
     final models = zooEntries
         .map(
           (entry) => SharedLocalModel.fromZooEntry(
             entry,
-            installed: installedIds == null
-                ? entry.defaultInstalled
-                : installedIds.contains(entry.id),
+            installed: snapshot.installedModelIds.contains(entry.id),
           ),
         )
         .toList(growable: false);
 
     return DomovoiState(
-      cloudAssistEnabled: cloudAssistEnabled,
-      residentMb: 0,
-      idleUnloadSeconds: 60,
+      cloudAssistEnabled: snapshot.airlockEnabled,
+      residentMb: snapshot.residentMb,
+      idleUnloadSeconds: snapshot.idleUnloadSeconds,
       models: models,
-      savedProviders: savedProviders,
-      stoveHost: stoveHost,
-      stovePort: kStovePort,
-      stovePaired: stovePaired,
+      savedProviders: snapshot.savedProviders,
+      stoveHost: snapshot.stoveHost,
+      stovePort: snapshot.stovePort,
+      stovePaired: snapshot.stovePaired,
       familyNames: familyNames,
       storeAliases: storeAliases,
     );
   }
 
-  /// Toggles Cloud Assist ON or OFF (default OFF = On-Device Only).
-  Future<void> setCloudAssistEnabled(bool enabled) async {
-    final prefs = ref.read(sharedPreferencesProvider);
+  /// Refreshes authoritative state from `DomovoiHostBridge` (SQLite
+  /// `DomovoiStateProvider`) and real `filesDir/models/` disk inspection.
+  Future<void> refreshFromHost() async {
     final bridge = ref.read(domovoiHostBridgeProvider);
-    await prefs.setBool(_kCloudAssist, enabled);
-    await bridge.setAirlockEnabled(enabled);
+    final storage = ref.read(modelVaultStorageProvider);
+    final zooEntries = ref.read(modelZooEntriesProvider);
+
+    final installedIds = await storage.scanInstalledModelIds(zooEntries);
+    final snapshot = await bridge.loadSnapshot(installedModelIds: installedIds);
+
+    final models = zooEntries
+        .map(
+          (entry) => SharedLocalModel.fromZooEntry(
+            entry,
+            installed: installedIds.contains(entry.id),
+          ),
+        )
+        .toList(growable: false);
+
     state = state.copyWith(
-      cloudAssistEnabled: enabled,
-      statusBanner: enabled
+      cloudAssistEnabled: snapshot.airlockEnabled,
+      residentMb: snapshot.residentMb,
+      idleUnloadSeconds: snapshot.idleUnloadSeconds,
+      models: models,
+      savedProviders: snapshot.savedProviders,
+      stoveHost: snapshot.stoveHost,
+      stovePort: snapshot.stovePort,
+      stovePaired: snapshot.stovePaired,
+    );
+  }
+
+  /// Toggles Cloud Assist ON or OFF in the authoritative cross-process store.
+  Future<void> setCloudAssistEnabled(bool enabled) async {
+    final bridge = ref.read(domovoiHostBridgeProvider);
+    await bridge.setAirlockEnabled(enabled);
+    final confirmed = await bridge.getAirlockEnabled();
+    state = state.copyWith(
+      cloudAssistEnabled: confirmed,
+      statusBanner: confirmed
           ? 'Cloud Assist enabled. Review outbound text before sending.'
           : 'On-Device Only active. Nothing leaves this device.',
     );
   }
 
-  Future<void> toggleModelInstalled(String modelId) async {
-    final updated = state.models
-        .map((m) => m.id == modelId ? m.copyWith(installed: !m.installed) : m)
-        .toList(growable: false);
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setStringList(
-      _kInstalledModels,
-      updated.where((m) => m.installed).map((m) => m.id).toList(),
-    );
-    state = state.copyWith(models: updated);
+  /// Downloads and SHA-256-verifies weights into `filesDir/models/` (when not
+  /// installed) or removes the real weight files from disk (when installed).
+  Future<String?> toggleModelInstalled(String modelId) async {
+    final zooEntries = ref.read(modelZooEntriesProvider);
+    final storage = ref.read(modelVaultStorageProvider);
+    final bridge = ref.read(domovoiHostBridgeProvider);
+
+    final entryIndex = zooEntries.indexWhere((e) => e.id == modelId);
+    if (entryIndex == -1) return 'Unknown model ID: $modelId';
+    final entry = zooEntries[entryIndex];
+    final currentlyInstalled = await storage.isModelVerifiedOnDisk(entry);
+
+    if (currentlyInstalled) {
+      await storage.removeModel(entry);
+      await bridge.unloadIdleModels();
+      final installedIds = await storage.scanInstalledModelIds(zooEntries);
+      state = state.copyWith(
+        models: zooEntries
+            .map(
+              (e) => SharedLocalModel.fromZooEntry(
+                e,
+                installed: installedIds.contains(e.id),
+              ),
+            )
+            .toList(growable: false),
+        statusBanner: 'Removed ${entry.name} from on-device vault.',
+      );
+      return null;
+    }
+
+    try {
+      final outcome = await storage.installModel(entry);
+      final installedIds = await storage.scanInstalledModelIds(zooEntries);
+      final verified = installedIds.contains(entry.id);
+      state = state.copyWith(
+        models: zooEntries
+            .map(
+              (e) => SharedLocalModel.fromZooEntry(
+                e,
+                installed: installedIds.contains(e.id),
+              ),
+            )
+            .toList(growable: false),
+        statusBanner: outcome == TransferOutcome.cancelled
+            ? 'Download paused for ${entry.name}.'
+            : (verified
+                ? 'Installed and verified ${entry.name}.'
+                : '${entry.name} failed on-disk verification.'),
+      );
+      return verified ? null : '${entry.name} failed on-disk verification.';
+    } catch (e) {
+      final installedIds = await storage.scanInstalledModelIds(zooEntries);
+      final message = e is ModelVaultException
+          ? e.message
+          : 'Could not download ${entry.name}: $e';
+      state = state.copyWith(
+        models: zooEntries
+            .map(
+              (m) => SharedLocalModel.fromZooEntry(
+                m,
+                installed: installedIds.contains(m.id),
+              ),
+            )
+            .toList(growable: false),
+        statusBanner: message,
+      );
+      return message;
+    }
   }
 
+  /// Signals `DomovoiLocalService` over Android Binder to unload idle models
+  /// and refreshes the reported resident memory from the host store.
   Future<void> unloadIdleModels() async {
     final bridge = ref.read(domovoiHostBridgeProvider);
     await bridge.unloadIdleModels();
+    final metrics = await bridge.getVaultMetrics();
     state = state.copyWith(
-      residentMb: 0,
-      statusBanner: 'Unloaded idle models. 0 MB resident.',
+      residentMb: metrics.residentMb,
+      idleUnloadSeconds: metrics.idleUnloadSeconds,
+      statusBanner:
+          'Unloaded idle models. ${metrics.residentMb} MB resident.',
     );
   }
 
@@ -315,10 +461,8 @@ class DomovoiController extends Notifier<DomovoiState> {
     final trimmed = apiKey.trim();
     if (trimmed.isEmpty) return;
     final bridge = ref.read(domovoiHostBridgeProvider);
-    final prefs = ref.read(sharedPreferencesProvider);
     await bridge.saveProviderKey(providerId, trimmed);
-    final updated = {...state.savedProviders, providerId};
-    await prefs.setStringList(_kSavedProviders, updated.toList());
+    final updated = await bridge.getSavedProviders();
     state = state.copyWith(
       savedProviders: updated,
       statusBanner: 'Key sealed in Android Keystore.',
@@ -327,10 +471,8 @@ class DomovoiController extends Notifier<DomovoiState> {
 
   Future<void> removeProviderKey(String providerId) async {
     final bridge = ref.read(domovoiHostBridgeProvider);
-    final prefs = ref.read(sharedPreferencesProvider);
     await bridge.deleteProviderKey(providerId);
-    final updated = {...state.savedProviders}..remove(providerId);
-    await prefs.setStringList(_kSavedProviders, updated.toList());
+    final updated = await bridge.getSavedProviders();
     state = state.copyWith(
       savedProviders: updated,
       statusBanner: 'Key removed from Keystore.',
@@ -355,7 +497,9 @@ class DomovoiController extends Notifier<DomovoiState> {
     );
   }
 
-  /// Parses a Home Stove QR payload (`stove://host:4663`) or manual host + phrase.
+  /// Parses a Home Stove QR payload (`stove://host:4663`) or host + BIP39
+  /// household phrase, derives the HKDF Stove key, verifies live encrypted
+  /// handshake with the Stove, and seals the derived key in Android Keystore.
   Future<String?> pairStove({
     required String hostOrUri,
     required String phrase,
@@ -369,36 +513,76 @@ class DomovoiController extends Notifier<DomovoiState> {
       }
       host = uri.host;
       if (uri.hasPort) port = uri.port;
-    }
-    if (host.isEmpty) {
-      return 'Enter your Home Stove LAN IP or QR code.';
-    }
-    final cleanPhrase = phrase.trim();
-    if (cleanPhrase.isNotEmpty) {
-      try {
-        await DomovoiKeys.seedFromPhrase(cleanPhrase);
-      } catch (_) {
-        return 'Household phrase must be a valid 12-word or 24-word BIP39 phrase.';
+    } else if (host.contains(':')) {
+      final uri = Uri.tryParse('stove://$host');
+      if (uri == null || uri.host.isEmpty) {
+        return 'Enter a valid Stove host and port.';
       }
+      host = uri.host;
+      if (uri.hasPort) port = uri.port;
     }
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setString(_kStoveHost, host);
-    await prefs.setBool(_kStovePaired, true);
+    if (host.isEmpty || port < 1 || port > 65535) {
+      return 'Enter your Home Stove LAN address or QR code.';
+    }
+
+    final cleanPhrase = phrase.trim();
+    if (cleanPhrase.isEmpty) {
+      return 'Enter your 12-word or 24-word household phrase to derive the Stove key.';
+    }
+
+    late final Uint8List seed;
+    late final Uint8List derivedKey;
+    try {
+      seed = await DomovoiKeys.seedFromPhrase(cleanPhrase);
+      derivedKey = await DomovoiKeys.stoveKey(seed);
+    } catch (_) {
+      return 'Household phrase must be a valid 12-word or 24-word BIP39 phrase.';
+    }
+
+    final verifier = ref.read(stovePairingVerifierProvider);
+    try {
+      await verifier(host: host, port: port, seed: seed);
+    } on AskException catch (e) {
+      return e.message;
+    } catch (e) {
+      return 'Could not verify Home Stove at $host:$port: $e';
+    } finally {
+      seed.fillRange(0, seed.length, 0);
+    }
+
+    final bridge = ref.read(domovoiHostBridgeProvider);
+    try {
+      await bridge.saveStoveConfig(
+        host: host,
+        port: port,
+        derivedKeyBase64: base64Encode(derivedKey),
+      );
+    } finally {
+      derivedKey.fillRange(0, derivedKey.length, 0);
+    }
+
+    final saved = await bridge.getStoveConfig();
     state = state.copyWith(
-      stoveHost: host,
-      stovePort: port,
-      stovePaired: true,
-      statusBanner: 'Paired with Home Stove at $host:$port.',
+      stoveHost: saved.host.isNotEmpty ? saved.host : host,
+      stovePort: saved.port,
+      stovePaired: saved.paired,
+      statusBanner: saved.paired
+          ? 'Paired and verified Home Stove at $host:$port.'
+          : 'Could not save Home Stove pairing in Android Keystore.',
     );
-    return null;
+    return saved.paired
+        ? null
+        : 'Could not save Home Stove pairing in Android Keystore.';
   }
 
   Future<void> unpairStove() async {
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setBool(_kStovePaired, false);
+    final bridge = ref.read(domovoiHostBridgeProvider);
+    await bridge.clearStoveConfig();
     state = state.copyWith(
+      stoveHost: '',
+      stovePort: kStovePort,
       stovePaired: false,
-      statusBanner: 'Unpaired Home Stove.',
+      statusBanner: 'Unpaired Home Stove and cleared key.',
     );
   }
 

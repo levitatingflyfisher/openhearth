@@ -677,7 +677,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     color: theme.colorScheme.onSurface,
                   ),
                 ),
-                if (trailing != null) trailing,
+                ?trailing,
               ],
             ),
             if (child != null) ...[

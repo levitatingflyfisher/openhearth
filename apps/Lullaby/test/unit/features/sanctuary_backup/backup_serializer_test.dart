@@ -4,10 +4,55 @@ import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lullaby/features/sanctuary_backup/data/backup_serializer.dart';
+import 'package:lullaby/features/sync/data/household_sync.dart';
+import 'package:lullaby/features/sync/data/lullaby_records.dart';
+import 'package:lullaby/features/sync/data/record_projection.dart';
+import 'package:lullaby/features/sync/data/record_writer.dart';
+import 'package:lullaby/features/sync/data/sync_settings_store.dart';
 import 'package:lullaby/services/database/database.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
+import 'package:sanctuary_backup_ui/testing.dart';
 
 import '../../../test_setup.dart';
+
+class _RecordingSyncWriter extends DirectRecordWriter {
+  _RecordingSyncWriter(super.projection);
+
+  final puts = <(String, String, Map<String, Object?>)>[];
+  final deletes = <(String, String)>[];
+  final notes = <(String?, String, String, DateTime, String?)>[];
+
+  @override
+  Future<void> send(
+      RecordTable table, String id, Map<String, Object?> fields) {
+    puts.add((table.name, id, fields));
+    return super.send(table, id, fields);
+  }
+
+  @override
+  Future<void> delete(RecordTable table, String id) {
+    deletes.add((table.name, id));
+    return super.delete(table, id);
+  }
+
+  @override
+  Future<void> addHandoffNote({
+    String? id,
+    required String babyId,
+    required String text,
+    required DateTime at,
+    String? author,
+  }) {
+    notes.add((id, babyId, text, at, author));
+    return super.addHandoffNote(
+      id: id,
+      babyId: babyId,
+      text: text,
+      at: at,
+      author: author,
+    );
+  }
+}
 
 void main() {
   ensureSqlite3();
@@ -204,15 +249,111 @@ void main() {
       expect(feedings, isEmpty);
     });
 
-    // ADR-0007: a restore is one transaction over every table, which the sync
-    // log cannot take as one step, so it is refused while sync is on.
-    test('restoreAll is refused while sync is on and touches nothing', () async {
+    // LB-2: restoring a backup while sync is enabled writes deletes, puts, and
+    // handoff notes through RecordWriter instead of throwing.
+    test('restoreAll succeeds cleanly when sync is enabled via syncWriter',
+        () async {
       await seedData();
-      final dump = await serializer.dumpAll();
-      final syncing = LullabyBackupSerializer(db, syncOn: () async => true);
-      await expectLater(syncing.restoreAll(dump),
-          throwsA(isA<RestoreWhileSyncingException>()));
-      expect(await db.select(db.babies).get(), hasLength(1));
+      // Add an extra baby + closed feeding + handoff note in another DB dump.
+      final db2 = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db2.close);
+      await db2.into(db2.babies).insert(BabiesCompanion.insert(
+            id: 'b2',
+            name: 'Bob',
+            dateOfBirth: DateTime(2025, 2, 1),
+            photoPath: const Value('/photos/bob.png'),
+            isActive: const Value(true),
+            createdAt: now,
+            modifiedAt: now,
+          ));
+      await db2.into(db2.feedingLogs).insert(FeedingLogsCompanion.insert(
+            id: 'f2',
+            babyId: 'b2',
+            type: 'breast',
+            startTime: now,
+            endTime: Value(now.add(const Duration(minutes: 20))),
+            durationMinutes: const Value(99), // stale; stripped on closed interval
+            createdAt: now,
+            modifiedAt: now,
+          ));
+      await db2.into(db2.handoffNotes).insert(HandoffNotesCompanion.insert(
+            id: 'note-uuid-1',
+            babyId: 'b2',
+            body: 'Sleeps well after bath',
+            author: const Value('Jordan'),
+            writtenAt: now,
+          ));
+      final dump = await LullabyBackupSerializer(db2).dumpAll();
+
+      final writer = _RecordingSyncWriter(RecordProjection(db));
+      final syncing =
+          LullabyBackupSerializer(db, syncWriter: () async => writer);
+      await syncing.restoreAll(dump);
+
+      // Existing records absent from backup were deleted children-before-parents.
+      final deletedTables = writer.deletes.map((e) => e.$1).toList();
+      expect(deletedTables, contains('feeding_logs'));
+      expect(deletedTables.last, 'babies');
+
+      // Restored rows went through RecordWriter.put and stripped closed duration.
+      final feedingPut =
+          writer.puts.firstWhere((e) => e.$1 == 'feeding_logs' && e.$2 == 'f2');
+      expect(feedingPut.$3.containsKey('duration_minutes'), isFalse);
+
+      // Handoff note preserved its stable UUID and author.
+      expect(writer.notes, hasLength(1));
+      expect(writer.notes.single.$1, 'note-uuid-1');
+      expect(writer.notes.single.$5, 'Jordan');
+
+      // Local DB matches restored backup, including device-local baby columns.
+      final babies = await db.select(db.babies).get();
+      expect(babies.single.id, 'b2');
+      expect(babies.single.photoPath, '/photos/bob.png');
+      expect(babies.single.isActive, isTrue);
+      final notes = await db.select(db.handoffNotes).get();
+      expect(notes.single.id, 'note-uuid-1');
+    });
+
+    test('restoreAll succeeds cleanly when HouseholdSync is on in needsWords gap',
+        () async {
+      await seedData();
+      final db2 = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db2.close);
+      await db2.into(db2.babies).insert(BabiesCompanion.insert(
+            id: 'b2',
+            name: 'Clara',
+            dateOfBirth: DateTime(2025, 3, 1),
+            createdAt: now,
+            modifiedAt: now,
+          ));
+      final dump = await LullabyBackupSerializer(db2).dumpAll();
+
+      // Simulate sync enabled with a household log present, but words missing.
+      final storage = InMemorySecretStorage();
+      await SyncSettingsStore(storage)
+          .write(const SyncSettings(on: true, label: 'Mei'));
+      await db.customStatement(
+          'CREATE TABLE hearth_records (key BLOB PRIMARY KEY, value BLOB)');
+      await db.customStatement(
+          "INSERT INTO hearth_records VALUES (x'01', x'02')");
+      final sync = HouseholdSync(
+        db: db,
+        settingsStore: SyncSettingsStore(storage),
+        readWords: () async => null,
+        deriveSeed: (_) => throw StateError('not called'),
+        signer: () => throw StateError('not called'),
+        initBridge: () async {},
+        forgetWords: () async {},
+      );
+      addTearDown(sync.close);
+
+      final syncing = LullabyBackupSerializer(db, sync: sync);
+      await syncing.restoreAll(dump);
+
+      expect((await db.select(db.babies).get()).single.name, 'Clara');
+      // Removed rows were recorded in Drift's sync_gap_deletes table for replay.
+      final gaps = await sync.projection.gapDeletes();
+      expect(gaps.map((g) => g.$2), containsAll(['b1', 'f1', 's1']));
     });
 
     test('restoreAll rejects future schema version', () async {

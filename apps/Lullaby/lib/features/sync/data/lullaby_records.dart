@@ -235,3 +235,22 @@ Object? readLogValue(QueryRow row, RecordField field) {
     FieldKind.date => encodeValue(FieldKind.date, row.readNullable<DateTime>(field.name)),
   };
 }
+
+/// Drops redundant `duration_minutes` on closed intervals (`end_time != null`)
+/// so `(start_time, end_time)` remains the sole synced truth for duration.
+Map<String, Object?> stripDerivedDuration(
+  RecordTable table,
+  Map<String, Object?> fields, {
+  Object? storedEndTime,
+}) {
+  if (table != feedingSpec && table != sleepSpec) return fields;
+  if (!fields.containsKey('duration_minutes')) return fields;
+  final hasEndTime = fields.containsKey('end_time')
+      ? fields['end_time'] != null
+      : storedEndTime != null;
+  if (!hasEndTime) return fields;
+  return {
+    for (final e in fields.entries)
+      if (e.key != 'duration_minutes') e.key: e.value,
+  };
+}

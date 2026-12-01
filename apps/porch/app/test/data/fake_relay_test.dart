@@ -142,9 +142,15 @@ void main() {
     test('slot overwrite updates; native TTL expiry empties the channel',
         () async {
       await relay.presencePost(
-          channelId: 'c' * 43, slotId: 's' * 22, blob: blobOf([1]), ttlSec: 100);
+          channelId: 'c' * 43,
+          slotId: PresenceSlotId('s' * 22),
+          blob: blobOf([1]),
+          ttlSec: 100);
       await relay.presencePost(
-          channelId: 'c' * 43, slotId: 's' * 22, blob: blobOf([2]), ttlSec: 100);
+          channelId: 'c' * 43,
+          slotId: PresenceSlotId('s' * 22),
+          blob: blobOf([2]),
+          ttlSec: 100);
       var slots = await relay.presenceGet('c' * 43);
       expect(slots, hasLength(1));
       expect(slots.single.blob, [2]);
@@ -159,14 +165,14 @@ void main() {
       await expectLater(
           relay.presencePost(
               channelId: 'c' * 43,
-              slotId: 's' * 22,
+              slotId: PresenceSlotId('s' * 22),
               blob: Uint8List(1025),
               ttlSec: 60),
           throwsA(isA<RelayTooLarge>()));
       await expectLater(
           relay.presencePost(
               channelId: 'c' * 43,
-              slotId: 's' * 22,
+              slotId: PresenceSlotId('s' * 22),
               blob: blobOf([1]),
               ttlSec: 14701),
           throwsA(isA<RelayBadRequest>()));
@@ -221,7 +227,10 @@ void main() {
       relay.offline = true;
       await expectLater(
           relay.presencePost(
-              channelId: 'c' * 43, slotId: 's' * 22, blob: blobOf([1]), ttlSec: 9),
+              channelId: 'c' * 43,
+              slotId: PresenceSlotId('s' * 22),
+              blob: blobOf([1]),
+              ttlSec: 9),
           throwsA(isA<RelayUnreachable>()));
       await expectLater(
           relay.bulletinPost(channelId: 'c' * 43, blob: blobOf([1])),

@@ -4,7 +4,6 @@
 // (audit finding 8). Nothing new is stored: every pick is already a row in
 // ranking_matches, so the round is rebuilt by replaying them.
 
-import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/database.dart';
@@ -46,17 +45,40 @@ class UnfinishedRound {
 
   Set<String> get memberIds => {for (final k in sessions.keys) k.$1};
 
-  /// True when [currentMemberIds] are exactly the round's people. Only then
-  /// is it resumed; a round for other people starts fresh.
-  bool isFor(Iterable<String> currentMemberIds) =>
-      memberIds.length == currentMemberIds.toSet().length &&
-      memberIds.containsAll(currentMemberIds);
+  /// True when [currentMemberIds] are exactly the round's people AND every
+  /// member has a session for every household domain. Only then is it resumed;
+  /// a round for other people or an incomplete/corrupt round starts fresh.
+  bool isFor(Iterable<String> currentMemberIds) {
+    final currentSet = currentMemberIds.toSet();
+    if (memberIds.length != currentSet.length ||
+        !memberIds.containsAll(currentSet)) {
+      return false;
+    }
+    for (final memberId in currentSet) {
+      for (final d in Domain.values) {
+        if (!sessions.containsKey((memberId, d.name))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
 
   /// Where the round stands for [memberOrder] (ids, the round's order).
+  /// Validates every `(memberId, domain)` lookup defensively rather than
+  /// force-unwrapping.
   RoundPosition position(List<String> memberOrder) {
     for (var mi = 0; mi < memberOrder.length; mi++) {
       for (var di = 0; di < Domain.values.length; di++) {
-        final s = sessions[(memberOrder[mi], Domain.values[di].name)]!;
+        final s = sessions[(memberOrder[mi], Domain.values[di].name)];
+        if (s == null) {
+          return RoundPosition(
+            memberIndex: mi,
+            domainIndex: di,
+            decisions: 0,
+            atHandoff: false,
+          );
+        }
         if (s.isComplete) continue;
         final made = matches[s.id]?.length ?? 0;
         if (mi > 0 && di == 0 && made == 0) {
@@ -76,42 +98,29 @@ class UnfinishedRound {
   }
 }
 
-/// The newest household round, if it was left part-way. A round that is
+/// The newest household canon round, if it was left part-way. A round that is
 /// complete, or that nobody has made a pick in, is not offered.
 Future<UnfinishedRound?> findUnfinishedRound(MantleDatabase db) async {
-  final rounds = await (db.select(db.rounds)
-        ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
-      .get();
-  final household = {for (final d in Domain.values) d.name};
+  final rounds = await db.roundsDao.forCurriculum(kCurriculumHouseholdCanon);
   for (final round in rounds) {
     final sessions = await db.sessionsDao.forRound(round.id);
-    // The menswear tutor's rounds share the table; skip them.
-    if (sessions.isEmpty ||
-        !sessions.every((s) => household.contains(s.domain))) {
-      continue;
-    }
+    if (sessions.isEmpty) continue;
+    final sessionMap = {for (final s in sessions) (s.memberId, s.domain): s};
+    final memberIds = {for (final s in sessions) s.memberId};
+    final hasAllDomainSessions = memberIds.every(
+      (m) => Domain.values.every((d) => sessionMap.containsKey((m, d.name))),
+    );
+    if (!hasAllDomainSessions) continue;
     if (sessions.every((s) => s.isComplete)) return null;
     final matches = <String, List<RankingMatch>>{};
     var total = 0;
     for (final s in sessions) {
-      // decidedAt is stored to the second; rowid keeps picks made within
-      // one second in the order they were made, which the replay needs.
-      final rows = await (db.select(db.rankingMatches)
-            ..where((t) => t.sessionId.equals(s.id))
-            ..orderBy([
-              (t) => OrderingTerm.asc(t.decidedAt),
-              (_) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
-            ]))
-          .get();
+      final rows = await db.matchesDao.rawForSession(s.id);
       matches[s.id] = rows;
       total += rows.length;
     }
     if (total == 0) return null;
-    return UnfinishedRound._(
-      round.id,
-      {for (final s in sessions) (s.memberId, s.domain): s},
-      matches,
-    );
+    return UnfinishedRound._(round.id, sessionMap, matches);
   }
   return null;
 }

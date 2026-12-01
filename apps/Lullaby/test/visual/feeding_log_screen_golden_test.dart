@@ -21,13 +21,6 @@ class _FakeFeedingController extends FeedingController {
   Future<Result<void>> deleteLog(String id) async => const Success(null);
 }
 
-// Fake timers notifier so the create-mode build() (which watches
-// activeTimersProvider) doesn't trigger the real notifier's repository reads.
-class _FakeActiveTimers extends ActiveTimersNotifier {
-  @override
-  List<ActiveTimer> build() => const <ActiveTimer>[];
-}
-
 void main() {
   Widget buildCreateMode() {
     final router = GoRouter(
@@ -42,7 +35,7 @@ void main() {
     return ProviderScope(
       overrides: [
         feedingControllerProvider.overrideWith(() => _FakeFeedingController()),
-        activeTimersProvider.overrideWith(() => _FakeActiveTimers()),
+        activeTimersProvider.overrideWithValue(const <ActiveTimer>[]),
       ],
       // The inner MaterialApp.router provides the GoRouter the screen needs;
       // the helper's outer MaterialApp supplies the MediaQuery text scale.

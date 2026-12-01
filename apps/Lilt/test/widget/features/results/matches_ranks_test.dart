@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/router.dart';
+import 'package:lilt/domain/models/name.dart';
 import 'package:lilt/domain/models/ranking.dart';
-import 'package:lilt/services/database/database.dart';
 
 import '../../navigation/nav_harness.dart';
 
@@ -17,9 +17,10 @@ void main() {
 
   testWidgets('each match shows both ranks; columns are numbered',
       (tester) async {
-    final (a, b) = (await tester.runAsync(() => h.couple()))!;
+    final (a, _) = (await tester.runAsync(() => h.couple()))!;
+    final roundId = (await tester.runAsync(() => h.roundIdOf(a)))!;
     await h.pumpApp(tester);
-    h.container.read(routerProvider).go('/results/couple?a=$a&b=$b');
+    h.container.read(routerProvider).go('/results/couple/$roundId');
     await NavHarness.settle(tester);
 
     // Both partners ranked Alexander > Beatrice > Cyrus > Delphine.
@@ -38,37 +39,40 @@ void main() {
       ...NavHarness.poolIds,
       for (final n in extra) NavHarness.idOf(n),
     ];
-    final (a, b) = (await tester.runAsync(() async {
-      await h.db.namesDao.insertNames([
-        for (final n in extra)
-          NameEntriesCompanion.insert(
-              id: NavHarness.idOf(n), display: n, gender: 'n', variants: '[]'),
-      ]);
-      Future<String> ranked(String label, List<String> order) async {
-        final s = await h.sessions.createSession(
-            participantLabel: label,
-            poolIds: ids,
-            genderFilter: 'all',
-            poolSize: ids.length);
+    final roundId = (await tester.runAsync(() async {
+      for (final n in extra) {
+        await h.namesRepo.addCustomName(Name(
+          id: NavHarness.idOf(n),
+          display: n,
+          gender: NameGender.neutral,
+          isCustom: true,
+        ));
+      }
+      Future<void> rankOrder(String sessionId, List<String> order) async {
         for (var i = 0; i < order.length; i++) {
           for (var j = i + 1; j < order.length; j++) {
             await h.sessions.recordMatch(
-                sessionId: s.id,
+                sessionId: sessionId,
                 idA: order[i],
                 idB: order[j],
                 outcome: ComparisonOutcome.aWins);
           }
         }
-        await h.sessions.markComplete(s.id);
-        return s.id;
+        await h.sessions.markComplete(sessionId);
       }
 
-      final a = await ranked('Partner A', ids);
-      final b = await ranked('Partner B', ids.reversed.toList());
-      return (a, b);
+      final a = await h.sessions.createSession(
+          participantLabel: 'Partner A',
+          poolIds: ids,
+          genderFilter: 'all',
+          poolSize: ids.length);
+      await rankOrder(a.id, ids);
+      final b = await h.sessions.createPartnerSession(a.id);
+      await rankOrder(b.id, ids.reversed.toList());
+      return a.roundId;
     }))!;
     await h.pumpApp(tester);
-    h.container.read(routerProvider).go('/results/couple?a=$a&b=$b');
+    h.container.read(routerProvider).go('/results/couple/$roundId');
     await NavHarness.settle(tester);
 
     final matchColumn = find.byKey(const Key('matches-column'));

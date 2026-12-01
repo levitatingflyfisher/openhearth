@@ -8,7 +8,11 @@ import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import '../core/database/database_providers.dart';
 import '../core/providers/retry_policy.dart';
 import '../features/case/data/case_providers.dart';
+import '../features/forecasters/data/forecaster_providers.dart';
 import '../features/outside_view/data/outside_view_providers.dart';
+import '../features/party/data/group_providers.dart';
+import '../features/party/data/party_providers.dart';
+import '../features/party/sync/party_sync_providers.dart';
 import '../features/predictions/data/prediction_providers.dart';
 import '../features/record/data/record_providers.dart';
 import '../features/sanctuary_backup/data/backup_serializer.dart';
@@ -49,15 +53,9 @@ List<Override> reckonRootOverrides({bool web = kIsWeb}) => [
           appDisplayName: 'Reckon',
           restoreReplaceConsequence:
               'Restoring will delete every decision, weigh-in, outside view, '
-              'resolution, model prediction, and your profile currently '
-              'on this device, then replace them with the contents of '
-              'the backup file. It does not touch your groups, group votes or '
-              'the forecaster list; those are not part of this backup.',
-          // Restore replaces the case-scoped tables directly through
-          // AppDatabase; the Drift watch streams (open cases) self-refresh,
-          // but these FutureProviders cache a snapshot and don't — every
-          // one must be invalidated or the record/detail screens keep
-          // showing wiped rows (SANCTUARY-BRIEF §2.5).
+              'resolution, model prediction, group, group vote, forecaster, '
+              'and your profile currently on this device, then replace them '
+              'with the contents of the backup file.',
           onAfterRestore: (ref) {
             ref.invalidate(closedCaseRecordsProvider);
             ref.invalidate(clarityScoreProvider);
@@ -71,11 +69,24 @@ List<Override> reckonRootOverrides({bool web = kIsWeb}) => [
             ref.invalidate(pollsForCaseProvider);
             ref.invalidate(outsideViewForCaseProvider);
             ref.invalidate(duelForecastsForCaseProvider);
+            ref.invalidate(groupsProvider);
+            ref.invalidate(groupProvider);
+            ref.invalidate(groupMembersProvider);
+            ref.invalidate(groupPartiesProvider);
+            ref.invalidate(partyProvider);
+            ref.invalidate(partyResultProvider);
+            ref.invalidate(partyIsSyncedProvider);
+            ref.invalidate(forecastersProvider);
+            ref.invalidate(enabledForecastersProvider);
+            ref.invalidate(runnableForecastersProvider);
           },
         ),
       ),
       backupSerializerProvider.overrideWith(
-        (ref) => ReckonBackupSerializer(ref.watch(appDatabaseProvider)),
+        (ref) => ReckonBackupSerializer(
+          ref.watch(appDatabaseProvider),
+          keyStore: ref.watch(partyKeyStoreProvider),
+        ),
       ),
       // On web every fleet PWA shares one origin, so the recovery words go
       // under Reckon's own key names; native keeps the platform keychain.

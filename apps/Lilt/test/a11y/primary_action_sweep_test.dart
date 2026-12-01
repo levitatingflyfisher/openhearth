@@ -75,11 +75,11 @@ void main() {
   });
 
   testWidgets('Matches: the top match is reachable', (tester) async {
-    final (a, b) = (await tester.runAsync(() => h.couple()))!;
+    final (a, _) = (await tester.runAsync(() => h.couple()))!;
+    final roundId = (await tester.runAsync(() => h.roundIdOf(a)))!;
     await runPrimaryActionSweep(
       tester,
-      pumpScreen: () => pump(
-          tester, CoupleResultsScreen(sessionAId: a, sessionBId: b)),
+      pumpScreen: () => pump(tester, CoupleResultsScreen(roundId: roundId)),
       primaryAction: find.text('Alexander'),
     );
   });

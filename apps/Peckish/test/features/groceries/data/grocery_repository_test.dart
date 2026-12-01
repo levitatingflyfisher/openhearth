@@ -7,6 +7,7 @@ import 'package:peckish/features/plan/data/plan_repository.dart';
 import 'package:peckish/features/plan/domain/plan_entry.dart';
 import 'package:peckish/features/recipes/data/recipe_repository.dart';
 import 'package:peckish/features/recipes/domain/recipe.dart';
+import 'package:peckish/features/sync/data/sync_engine.dart';
 
 void main() {
   late AppDatabase db;
@@ -161,6 +162,120 @@ void main() {
         .getSingle();
     expect(row.isDeleted, isFalse);
     expect(row.hlc!.compareTo(tomb.hlc!), greaterThan(0));
+  });
+
+  group('PK-3: plan derivation separated from shopping-trip state', () {
+    test('dismissing a derived item stays dismissed across regenerations in '
+        'the same week, and reappears in a fresh week cycle', () async {
+      await repo.regenerateFromPlan(['2026-07-27']);
+      final onion =
+          (await repo.getAll()).firstWhere((i) => i.name.contains('onion'));
+      await repo.remove(onion.id);
+      expect((await repo.getAll()).any((i) => i.name.contains('onion')),
+          isFalse);
+
+      // Re-running regenerate for the same week must NOT resurrect it.
+      await repo.regenerateFromPlan(['2026-07-27', '2026-07-28']);
+      expect((await repo.getAll()).any((i) => i.name.contains('onion')),
+          isFalse,
+          reason: 'a dismissed item must stay dismissed for the current week');
+
+      // Undo restores it immediately.
+      await repo.restore([onion.id]);
+      expect((await repo.getAll()).any((i) => i.name.contains('onion')),
+          isTrue);
+
+      // Dismiss again, then plan Tacos for the NEXT week (2026-08-03):
+      // a fresh week cycle produces a fresh onion for the new trip.
+      await repo.remove(onion.id);
+      await plan.upsert(const PlanEntry(
+        id: 'p-next-week',
+        day: '2026-08-03',
+        slot: PlanSlot.dinner,
+        kind: PlanKind.recipe,
+        refId: 'r-tacos',
+      ));
+      await repo.regenerateFromPlan(['2026-08-03']);
+      expect((await repo.getAll()).any((i) => i.name.contains('onion')),
+          isTrue,
+          reason: 'next week starts a fresh shopping-trip cycle');
+    });
+
+    test('clearChecked on a derived item stays cleared across same-week '
+        'regeneration and restores checked on Undo', () async {
+      await repo.regenerateFromPlan(['2026-07-27']);
+      final onion =
+          (await repo.getAll()).firstWhere((i) => i.name.contains('onion'));
+      await repo.setChecked(onion.id, checked: true);
+      final cleared = await repo.clearChecked();
+      expect(cleared, [onion.id]);
+      expect((await repo.getAll()).any((i) => i.name.contains('onion')),
+          isFalse);
+
+      await repo.regenerateFromPlan(['2026-07-27']);
+      expect((await repo.getAll()).any((i) => i.name.contains('onion')),
+          isFalse);
+
+      await repo.restore(cleared);
+      final restored =
+          (await repo.getAll()).firstWhere((i) => i.name.contains('onion'));
+      expect(restored.checked, isTrue);
+    });
+
+    test('unchanged regeneration produces zero HLC churn', () async {
+      await repo.regenerateFromPlan(['2026-07-27']);
+      final before = {
+        for (final r in await db.select(db.groceryItems).get()) r.id: r.hlc,
+      };
+      await repo.regenerateFromPlan(['2026-07-27']);
+      final after = {
+        for (final r in await db.select(db.groceryItems).get()) r.id: r.hlc,
+      };
+      expect(after, before);
+    });
+
+    test(
+        'LAN sync: partner A checks off or dismisses a derived item while '
+        'partner B regenerates before syncing -> A shopping state wins on both',
+        () async {
+      final partnerB = AppDatabase(NativeDatabase.memory());
+      addTearDown(partnerB.close);
+      final repoB = GroceryRepository(partnerB);
+
+      // Sync recipes + plan to Partner B (B has not even generated groceries
+      // yet, which is the hardest case where B's first regen has a newer HLC
+      // than A's check-off and dismissal).
+      await SyncEngine(partnerB).apply(await SyncEngine(db).buildChangeset());
+
+      // Partner A generates the list, checks off onion, and dismisses beef.
+      await repo.regenerateFromPlan(['2026-07-27']);
+      final itemsA = await repo.getAll();
+      final onionA = itemsA.firstWhere((i) => i.name.contains('onion'));
+      final beefA = itemsA.firstWhere((i) => i.name.contains('beef'));
+      await repo.setChecked(onionA.id, checked: true);
+      await repo.remove(beefA.id);
+
+      // Later (strictly newer HLC), Partner B taps Regenerate for the same
+      // week (and even includes 2026-07-28, changing onion count to 2x!).
+      await repoB.regenerateFromPlan(['2026-07-27', '2026-07-28']);
+
+      // Bidirectional LAN sync between A and B.
+      await SyncEngine(partnerB).apply(await SyncEngine(db).buildChangeset());
+      await SyncEngine(db).apply(await SyncEngine(partnerB).buildChangeset());
+
+      final finalA = await repo.getAll();
+      final finalB = await repoB.getAll();
+
+      // Onion MUST stay checked on BOTH devices.
+      final finalOnionA = finalA.firstWhere((i) => i.name.contains('onion'));
+      final finalOnionB = finalB.firstWhere((i) => i.name.contains('onion'));
+      expect(finalOnionA.checked, isTrue);
+      expect(finalOnionB.checked, isTrue);
+
+      // Beef MUST stay dismissed on BOTH devices.
+      expect(finalA.any((i) => i.name.contains('beef')), isFalse);
+      expect(finalB.any((i) => i.name.contains('beef')), isFalse);
+    });
   });
 }
 

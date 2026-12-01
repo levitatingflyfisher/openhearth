@@ -21,20 +21,43 @@ class BackupRepository {
 
   /// Serializes all app data, encrypts it under [key], and returns the OHBK
   /// blob bytes ready to be saved to a file.
+  ///
+  /// Uses single-shot OHBK v2 ([GhostBackup]) for compact payloads and
+  /// automatically switches to streaming OHBK v3 ([ChunkedGhostBackup]) when
+  /// the serialized payload exceeds the 10 MiB single-shot limit.
   Future<Uint8List> export(Uint8List key) async {
     final plaintext = await _serializer.dumpAll();
+    const maxSingleShotPlaintext = 10 * 1024 * 1024 - 34;
+    if (plaintext.length > maxSingleShotPlaintext) {
+      return ChunkedGhostBackup.exportBytes(
+        plaintext,
+        key,
+        _cipher,
+        context: _aadContext,
+      );
+    }
     return GhostBackup.export(plaintext, key, _cipher, context: _aadContext);
   }
 
-  /// Decrypts an OHBK [blob] with [key] and returns the plaintext payload —
-  /// NEVER writes. This is the read half of [restore], split out so preview,
-  /// verify-by-read-back, and the pre-restore snapshot can all establish
-  /// "this blob opens" before anything destructive happens.
+  /// Decrypts an OHBK v1/v2 or chunked v3 [blob] with [key] and returns the
+  /// plaintext payload without writing any state. This is the read half of
+  /// [restore], split out so preview, verify-by-read-back, and the pre-restore
+  /// snapshot can all establish "this blob opens" before anything destructive
+  /// happens.
   ///
   /// Throws [BackupFormatException] for malformed blobs and [CryptoException]
   /// for a wrong key / tampered data / context mismatch.
-  Future<Uint8List> open(Uint8List blob, Uint8List key) =>
-      GhostBackup.import(blob, key, _cipher, context: _aadContext);
+  Future<Uint8List> open(Uint8List blob, Uint8List key) {
+    if (ChunkedGhostBackup.isChunkedOhbk(blob)) {
+      return ChunkedGhostBackup.importBytes(
+        blob,
+        key,
+        _cipher,
+        context: _aadContext,
+      );
+    }
+    return GhostBackup.import(blob, key, _cipher, context: _aadContext);
+  }
 
   /// Hands an already-decrypted [plaintext] (from [open]) to the serializer,
   /// replacing all local data. Throws [BackupSchemaException] for a future

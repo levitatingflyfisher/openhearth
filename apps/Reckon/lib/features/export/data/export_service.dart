@@ -2,14 +2,18 @@ import '../../../core/database/app_database.dart';
 import '../../case/domain/entities/case.dart';
 import '../../case/domain/entities/criterion.dart';
 import '../../case/domain/entities/poll.dart';
+import '../../forecasters/domain/entities/forecaster.dart';
 import '../../outside_view/domain/entities/citation.dart';
 import '../../outside_view/domain/entities/outside_view.dart';
 import '../../outside_view/domain/entities/user_profile.dart';
+import '../../party/data/local_party_repository.dart';
+import '../../party/domain/entities/group.dart';
+import '../../party/domain/entities/party.dart';
 import '../../predictions/domain/entities/model_prediction.dart';
 import '../domain/entities/export_bundle.dart';
 
 /// Gathers every user-owned row from the database into an [ExportBundle].
-/// Reference-class seed content is excluded — it is bundled with the app,
+/// Reference-class seed content is excluded because it is bundled with the app,
 /// not user data.
 class ExportService {
   ExportService(this._db);
@@ -24,6 +28,12 @@ class ExportService {
     final profileRow = await (_db.select(_db.userProfile)
           ..where((t) => t.id.equals(1)))
         .getSingleOrNull();
+    final groupRows = await _db.select(_db.groups).get();
+    final memberRows = await _db.select(_db.groupMembers).get();
+    final partyRows = await _db.select(_db.parties).get();
+    final ballotRows = await _db.select(_db.partyBallots).get();
+    final forecasterRows = await _db.select(_db.forecasters).get();
+    final communityRows = await _db.select(_db.communityForecasts).get();
 
     final pollsByCase = <String, List<Poll>>{};
     for (final row in polls) {
@@ -62,6 +72,53 @@ class ExportService {
                 predictions: predictionsByCase[row.id] ?? const [],
               ))
           .toList(),
+      groups: groupRows
+          .map((r) => Group(
+                id: r.id,
+                name: r.name,
+                createdAt: r.createdAt,
+                archived: r.archived,
+              ))
+          .toList(),
+      groupMembers: memberRows
+          .map((r) => GroupMember(
+                id: r.id,
+                groupId: r.groupId,
+                memberId: r.memberId,
+                displayName: r.displayName,
+                joinedAt: r.joinedAt,
+              ))
+          .toList(),
+      parties: partyRows.map(LocalPartyRepository.partyFromRow).toList(),
+      partyBallots: ballotRows
+          .map((r) => PartyBallotExport(
+                id: r.id,
+                partyId: r.partyId,
+                method: VotingMethod.values.firstWhere(
+                  (m) => m.name == r.method,
+                  orElse: () => VotingMethod.approval,
+                ),
+                approvals: r.approvals.cast<String>(),
+                ranking: r.ranking.cast<String>(),
+                submittedAt: r.submittedAt,
+                memberId: r.memberId,
+                revision: r.revision,
+              ))
+          .toList(),
+      forecasters: forecasterRows
+          .map((r) => Forecaster(
+                id: r.id,
+                displayName: r.displayName,
+                kind: ForecasterKind.values.firstWhere(
+                  (k) => k.name == r.kind,
+                  orElse: () => ForecasterKind.persona,
+                ),
+                config: r.configJson,
+                enabled: r.enabled,
+                createdAt: r.createdAt,
+              ))
+          .toList(),
+      communityForecastIds: communityRows.map((r) => r.id).toList(),
     );
   }
 

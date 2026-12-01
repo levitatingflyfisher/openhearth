@@ -33,12 +33,20 @@ class HomeWidgetController {
     final lastDiaper = found(
         await _ref.read(diaperRepositoryProvider).getLastDiaper(babyId));
 
-    final timers = _ref.read(activeTimersProvider);
-    final activeTimer = timers.isEmpty
-        ? null
-        : (timers.where((t) => t.type == TimerType.feeding).firstOrNull ??
-           timers.where((t) => t.type == TimerType.sleep).firstOrNull ??
-           timers.first);
+    final activeFeeding = found(
+        await _ref.read(feedingRepositoryProvider).getActiveBreastFeeding(babyId));
+    final activeSleep =
+        found(await _ref.read(sleepRepositoryProvider).getActiveSleep(babyId));
+
+    final now = DateTime.now();
+    final ActiveTimer? activeTimer;
+    if (activeFeeding != null) {
+      activeTimer = ActiveTimer.fromFeeding(activeFeeding, now: now);
+    } else if (activeSleep != null) {
+      activeTimer = ActiveTimer.fromSleep(activeSleep, now: now);
+    } else {
+      activeTimer = null;
+    }
 
     await HomeWidgetService.update(
       baby: baby,

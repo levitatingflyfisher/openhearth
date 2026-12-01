@@ -43,10 +43,10 @@ Widget _screen({
 }) =>
     ProviderScope(
       overrides: [
-        graduatedHabitsProvider.overrideWith((ref) async => graduated),
-        activeHabitsProvider.overrideWith((ref) async => active),
-        allPulsesProvider.overrideWith((ref) async => pulses),
-        allCheckinsProvider.overrideWith((ref) async => checkins),
+        graduatedHabitsProvider.overrideWith((ref) => Stream.value(graduated)),
+        activeHabitsProvider.overrideWith((ref) => Stream.value(active)),
+        allPulsesProvider.overrideWith((ref) => Stream.value(pulses)),
+        allCheckinsProvider.overrideWith((ref) => Stream.value(checkins)),
       ],
       child: MaterialApp(
         theme: AppTheme.light,

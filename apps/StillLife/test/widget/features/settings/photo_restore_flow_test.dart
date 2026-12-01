@@ -18,7 +18,6 @@ import 'package:still_life/services/backup/photo_backup_container.dart';
 import 'package:still_life/services/backup/still_life_backup_serializer.dart';
 import 'package:still_life/services/database/database.dart';
 import 'package:still_life/services/export/import_service.dart';
-import 'package:still_life/services/export/json_export_service.dart';
 
 import '../../../test_setup.dart';
 import 'package:still_life/core/providers/sync_providers.dart';
@@ -90,8 +89,8 @@ Future<void> _seed(AppDatabase db, {required String suffix}) async {
 
 BackupRepository _repoFor(AppDatabase db) => BackupRepository(
       StillLifeBackupSerializer(
-        exportService: JsonExportService(db),
-        importService: ImportService(db, photoRootResolver: () async => null),
+        db: db,
+        photoRootResolver: () async => null,
       ),
       EnvelopeCipher(),
       aadContext: 'stilllife-backup/v1',

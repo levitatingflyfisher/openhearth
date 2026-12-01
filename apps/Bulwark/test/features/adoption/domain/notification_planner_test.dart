@@ -202,4 +202,41 @@ void main() {
     final sorted = [...minutes]..sort();
     expect(minutes, sorted);
   });
+
+  test(
+      'schedules all active clock-anchored habits and skips non-active statuses',
+      () {
+    final library = libraryOf([
+      intervention(id: 'active-wake', anchor: Anchor.wake),
+      intervention(id: 'queued-wake', anchor: Anchor.wake),
+      intervention(id: 'paused-dinner', anchor: Anchor.dinner),
+      intervention(id: 'graduated-lunch', anchor: Anchor.lunch),
+    ]);
+    final created = DateTime(2026, 1, 1);
+    final plan = _planner.plan(
+      profile: _profile(),
+      active: [
+        HabitState(
+            interventionId: 'active-wake',
+            status: HabitStatus.active,
+            createdAt: created),
+        HabitState(
+            interventionId: 'queued-wake',
+            status: HabitStatus.queued,
+            createdAt: created),
+        HabitState(
+            interventionId: 'paused-dinner',
+            status: HabitStatus.paused,
+            createdAt: created),
+        HabitState(
+            interventionId: 'graduated-lunch',
+            status: HabitStatus.graduated,
+            createdAt: created),
+      ],
+      library: library,
+    );
+    expect(plan, hasLength(1));
+    expect(plan.single.id, 'batch-morning');
+    expect(plan.single.body, 'active-wake');
+  });
 }

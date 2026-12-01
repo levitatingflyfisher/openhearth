@@ -107,4 +107,30 @@ void main() {
     await NavHarness.settle(tester);
     expect(find.byType(SoloResultsScreen, skipOffstage: false), findsNothing);
   });
+
+  testWidgets('/results/couple/:roundId rejects an incomplete couple round',
+      (tester) async {
+    final (a, _) = await tester
+        .runAsync(() => h.couple(bRanked: false, bComplete: false))
+        .then((v) => v!);
+    final roundId = (await tester.runAsync(() => h.roundIdOf(a)))!;
+    await h.pumpApp(tester);
+
+    router().push('/results/couple/$roundId');
+    await NavHarness.settle(tester);
+    expect(find.text('Matches'), findsNothing);
+    expect(find.text('New Session'), findsOneWidget);
+  });
+
+  testWidgets('/results/couple/:roundId rejects a solo (unpaired) round',
+      (tester) async {
+    final solo = (await tester.runAsync(() => h.rankedSession()))!;
+    final soloRoundId = (await tester.runAsync(() => h.roundIdOf(solo)))!;
+    await h.pumpApp(tester);
+
+    router().push('/results/couple/$soloRoundId');
+    await NavHarness.settle(tester);
+    expect(find.text('Matches'), findsNothing);
+    expect(find.text('New Session'), findsOneWidget);
+  });
 }

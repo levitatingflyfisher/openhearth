@@ -1,20 +1,22 @@
 // lib/features/timer/presentation/timer_notifier.dart
-import 'package:fpdart/fpdart.dart';
-import 'package:sundial/shared/extensions/duration_ext.dart';
-import 'package:sundial/core/error/failures.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'package:drift/drift.dart' show Value;
+
 import 'package:flutter/foundation.dart';
+import 'package:fpdart/fpdart.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:intl/intl.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
-import 'package:uuid/uuid.dart';
+import 'package:sundial/core/error/failures.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/sessions/domain/session_invariants.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
+import 'package:sundial/features/timer/data/active_timer_store.dart';
 import 'package:sundial/features/timer/data/timer_notification_service.dart';
 import 'package:sundial/features/timer/domain/timer_state.dart';
+import 'package:sundial/shared/extensions/duration_ext.dart';
+import 'package:uuid/uuid.dart';
 
 part 'timer_notifier.g.dart';
 
@@ -25,24 +27,16 @@ part 'timer_notifier.g.dart';
 class TimerNotifier extends _$TimerNotifier {
   Timer? _ticker;
   int _tickCount = 0;
-
-  /// In-flight (or last completed) stopAndSave. Two independent stop paths
-  /// exist — the native MethodChannel push and the 1s SharedPreferences-flag
-  /// ticker — and both can fire for the same tap. The latch makes the second
-  /// caller join the first save instead of persisting a duplicate session
-  /// (or throwing StateError once the first has reached Idle). It is kept
-  /// after completion so a late losing path still resolves gracefully, and
-  /// reset by start() so a new cycle never sees a stale future.
-  Future<Either<StorageFailure, Session>>? _stopFuture;
-  static const _startKey = 'timer_start_ms';
-  static const _accKey = 'timer_paused_accumulated_secs';
-  static const _profileKey = 'timer_profile_id';
+  int _lastConsumedStopRevision = -1;
 
   /// An unsaved draft (TimerStopped), as Session JSON, so a restart offers
   /// it back instead of losing it. Written when a draft is built or an
   /// Undo restores one; removed when it is saved or discarded.
   static const _draftKey = 'timer_unsaved_draft';
   static final _dayFmt = DateFormat('yyyy-MM-dd');
+
+  ActiveTimerStore get _store =>
+      ActiveTimerStore(ref.read(sharedPreferencesProvider));
 
   int get _durationMs {
     final prefs = ref.read(userPrefsProvider).value;
@@ -52,120 +46,168 @@ class TimerNotifier extends _$TimerNotifier {
   @override
   TimerState build() {
     ref.onDispose(() => _ticker?.cancel());
-    return _reconstructFromPrefs();
+    return _reconstructFromStore();
   }
 
-  TimerState _reconstructFromPrefs() {
+  TimerState _reconstructFromStore() {
     final prefs = ref.read(sharedPreferencesProvider);
     final draft = _readDraft(prefs.getString(_draftKey));
     if (draft != null) return TimerStopped(session: draft);
-    final startMs = prefs.getInt(_startKey);
-    final accSecs = prefs.getInt(_accKey) ?? 0;
-    final profileId = prefs.getString(_profileKey) ?? 'default';
 
-    // Idle: neither a running start time nor a paused snapshot.
-    if (startMs == null && accSecs <= 0) return const TimerIdle();
-
-    // Paused: no running start, but a positive accumulated snapshot. This
-    // path handles service-side pause (lockscreen) when Dart was dead — the
-    // foreground service writes the correct accKey to SharedPreferences so
-    // the user doesn't lose the moment they tapped Pause.
-    if (startMs == null) {
-      final pausedState = TimerPaused(
-        accumulated: Duration(seconds: accSecs),
-        profileId: profileId,
-      );
-      // Start the ticker so the UI stays alive. Notification actions are
-      // delivered via MethodChannel push (primary) or SharedPrefs flag
-      // polling (fallback when engine was dead at tap time).
-      _startTicker();
-      unawaited(showTimerPaused(profileId, Duration(seconds: accSecs),
-          durationMs: _durationMs));
-      return pausedState;
+    final record = _store.read();
+    switch (record.status) {
+      case ActiveTimerStatus.idle:
+        return const TimerIdle();
+      case ActiveTimerStatus.paused:
+        if (record.accumulatedSecs <= 0) return const TimerIdle();
+        unawaited(showTimerPaused(
+          record.profileId,
+          Duration(seconds: record.accumulatedSecs),
+          durationMs: _durationMs,
+        ));
+        return TimerPaused(
+          accumulated: Duration(seconds: record.accumulatedSecs),
+          profileId: record.profileId,
+        );
+      case ActiveTimerStatus.running:
+        final startedAtMs = record.startedAtMs;
+        if (startedAtMs == null) return const TimerIdle();
+        final startTime = DateTime.fromMillisecondsSinceEpoch(startedAtMs);
+        final acc = Duration(seconds: record.accumulatedSecs);
+        _startTicker();
+        unawaited(showTimerRunning(
+          profileId: record.profileId,
+          startTime: startTime,
+          accumulated: acc,
+          durationMs: _durationMs,
+        ));
+        return TimerRunning(
+          startTime: startTime,
+          accumulated: acc,
+          profileId: record.profileId,
+        );
+      case ActiveTimerStatus.stopped:
+        // Lockscreen Stop ran while Flutter was dead. Convert using the exact
+        // persisted stoppedAtMs and accumulatedSecs rather than DateTime.now().
+        Future.microtask(() => _consumeStoppedRecord(record));
+        return const TimerIdle();
     }
-
-    // Running: start time present; accumulated may carry over from a prior
-    // pause-resume cycle.
-    final reconstructed = TimerRunning(
-      startTime: DateTime.fromMillisecondsSinceEpoch(startMs),
-      accumulated: Duration(seconds: accSecs),
-      profileId: profileId,
-    );
-    _startTicker();
-
-    final stopKey = _notifStopKey(profileId);
-    if (prefs.getBool(stopKey) == true) {
-      Future.microtask(() async {
-        await prefs.remove(stopKey);
-        await stopAndSave();
-      });
-    } else {
-      unawaited(showTimerRunning(
-        profileId: profileId,
-        startTime: DateTime.fromMillisecondsSinceEpoch(startMs),
-        accumulated: Duration(seconds: accSecs),
-        durationMs: _durationMs,
-      ));
-    }
-    return reconstructed;
   }
 
+  /// Reloads SharedPreferences once (e.g. on AppLifecycleListener.onResume)
+  /// and reconciles Dart state with the authoritative [ActiveTimerStore].
+  Future<void> reconcileFromStore() async {
+    final prefs = ref.read(sharedPreferencesProvider);
+    await prefs.reload();
+    final record = _store.read();
+    await _applyAuthoritativeRecord(record);
+  }
+
+  /// Handles a pushed canonical [ActiveTimerRecord] JSON event emitted by
+  /// Android's `TimerForegroundService` via `TimerChannelBridge`.
+  Future<void> onNativeStateEvent(String rawJson) async {
+    final record = ActiveTimerRecord.tryParse(rawJson);
+    if (record == null) return;
+    await _applyAuthoritativeRecord(record);
+  }
+
+  Future<void> _applyAuthoritativeRecord(ActiveTimerRecord record) async {
+    switch (record.status) {
+      case ActiveTimerStatus.running:
+        final startedAtMs = record.startedAtMs;
+        if (startedAtMs == null) return;
+        state = TimerRunning(
+          startTime: DateTime.fromMillisecondsSinceEpoch(startedAtMs),
+          accumulated: Duration(seconds: record.accumulatedSecs),
+          profileId: record.profileId,
+        );
+        _startTicker();
+      case ActiveTimerStatus.paused:
+        _ticker?.cancel();
+        state = TimerPaused(
+          accumulated: Duration(seconds: record.accumulatedSecs),
+          profileId: record.profileId,
+        );
+      case ActiveTimerStatus.stopped:
+        await _consumeStoppedRecord(record);
+      case ActiveTimerStatus.idle:
+        // Preserve any active unsaved draft waiting in TimerStopped.
+        if (state is TimerRunning || state is TimerPaused) {
+          _ticker?.cancel();
+          state = const TimerIdle();
+        }
+    }
+  }
+
+  Future<Either<StorageFailure, Session>?> _consumeStoppedRecord(
+    ActiveTimerRecord record,
+  ) async {
+    if (record.revision <= _lastConsumedStopRevision && record.revision > 0) {
+      return null;
+    }
+    _lastConsumedStopRevision = record.revision;
+    _ticker?.cancel();
+    state = const TimerIdle();
+
+    // Clear the authoritative active record before writing to SQLite so a
+    // subsequent resume/event never re-consumes the same stopped run.
+    await _store.clear(revision: record.revision + 1);
+
+    final stoppedAtMs =
+        record.stoppedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+    final durationSecs = clampSessionDurationSecs(record.accumulatedSecs);
+    final startAtMs =
+        record.startedAtMs ?? (stoppedAtMs - durationSecs * 1000);
+    final startDate = DateTime.fromMillisecondsSinceEpoch(startAtMs);
+
+    final session = _buildSession(
+      profileId: record.profileId,
+      startTimeMs: startAtMs,
+      endTimeMs: stoppedAtMs,
+      durationSecs: durationSecs,
+      dateDay: _dayFmt.format(startDate),
+      nowMs: stoppedAtMs,
+    );
+    return _persistCompletedSession(session, dismissNotification: false);
+  }
+
+  /// UI-only 1-second ticker while running (no SharedPreferences polling).
   void _startTicker() {
     _ticker?.cancel();
     _tickCount = 0;
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) async {
-      final prefs = ref.read(sharedPreferencesProvider);
-      await prefs.reload();
-
-      final profileId = switch (state) {
-        TimerRunning(:final profileId) => profileId,
-        TimerPaused(:final profileId) => profileId,
-        _ => 'default',
-      };
-
-      if (prefs.getBool(_notifStopKey(profileId)) == true) {
-        await prefs.remove(_notifStopKey(profileId));
-        await stopAndSave();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      final current = state;
+      if (current is! TimerRunning) {
+        _ticker?.cancel();
         return;
       }
-      if (prefs.getBool(_notifPauseKey(profileId)) == true) {
-        await prefs.remove(_notifPauseKey(profileId));
-        await pause();
-        return;
-      }
-      if (prefs.getBool(_notifResumeKey(profileId)) == true) {
-        await prefs.remove(_notifResumeKey(profileId));
-        await resume();
-        return;
-      }
-
-      // Re-emit state so Riverpod triggers UI rebuilds with fresh elapsed time.
-      if (state is TimerRunning) {
-        final r = state as TimerRunning;
-        state = TimerRunning(
-          startTime: r.startTime,
-          accumulated: r.accumulated,
-          profileId: r.profileId,
-        );
-      }
-
-      // Refresh home widget every 60s while the timer runs.
+      state = TimerRunning(
+        startTime: current.startTime,
+        accumulated: current.accumulated,
+        profileId: current.profileId,
+      );
       _tickCount++;
-      if (_tickCount % 60 == 0 && state is TimerRunning) {
-        _updateHomeWidget();
+      if (_tickCount % 60 == 0) {
+        unawaited(_updateHomeWidget());
       }
     });
   }
 
   Future<void> start() async {
     if (state is! TimerIdle) return;
-    _stopFuture = null; // new cycle — a stale stop future must not be replayed
     final profileId = ref.read(activeProfileIdProvider);
     final now = DateTime.now();
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.setInt(_startKey, now.millisecondsSinceEpoch);
-    await prefs.setString(_profileKey, profileId);
-    await prefs.remove(_accKey);
+    final nowMs = now.millisecondsSinceEpoch;
+    final currentRev = _store.read().revision;
+    await _store.write(ActiveTimerRecord(
+      status: ActiveTimerStatus.running,
+      profileId: profileId,
+      startedAtMs: nowMs,
+      pausedAtMs: null,
+      stoppedAtMs: null,
+      accumulatedSecs: 0,
+      revision: currentRev + 1,
+    ));
     state = TimerRunning(
       startTime: now,
       accumulated: Duration.zero,
@@ -177,55 +219,57 @@ class TimerNotifier extends _$TimerNotifier {
       startTime: now,
       durationMs: _durationMs,
     ));
-    _updateHomeWidget();
+    unawaited(_updateHomeWidget());
   }
 
-  Future<void> pause({bool fromNative = false}) async {
+  Future<void> pause() async {
     final current = state;
     if (current is! TimerRunning) return;
-    final elapsed = _computeElapsed(current);
-    final prefs = ref.read(sharedPreferencesProvider);
-    if (fromNative) {
-      // Native already wrote SharedPrefs via writeDartPausedState.
-      // Clear the pending flag so the ticker doesn't double-fire.
-      await prefs.remove(_notifPauseKey(current.profileId));
-    } else {
-      await prefs.remove(_startKey);
-      await prefs.setInt(_accKey, elapsed.inSeconds);
-    }
+    _ticker?.cancel();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final elapsed = _computeElapsed(current, nowMs: nowMs);
+    final currentRev = _store.read().revision;
+    await _store.write(ActiveTimerRecord(
+      status: ActiveTimerStatus.paused,
+      profileId: current.profileId,
+      startedAtMs: current.startTime.millisecondsSinceEpoch,
+      pausedAtMs: nowMs,
+      stoppedAtMs: null,
+      accumulatedSecs: elapsed.inSeconds,
+      revision: currentRev + 1,
+    ));
     state = TimerPaused(accumulated: elapsed, profileId: current.profileId);
-    if (!fromNative) {
-      unawaited(
-          showTimerPaused(current.profileId, elapsed, durationMs: _durationMs));
-    }
+    unawaited(
+        showTimerPaused(current.profileId, elapsed, durationMs: _durationMs));
   }
 
-  Future<void> resume({bool fromNative = false}) async {
+  Future<void> resume() async {
     final current = state;
     if (current is! TimerPaused) return;
     final now = DateTime.now();
-    final prefs = ref.read(sharedPreferencesProvider);
-    if (fromNative) {
-      await prefs.remove(_notifResumeKey(current.profileId));
-    } else {
-      await prefs.setInt(_startKey, now.millisecondsSinceEpoch);
-      await prefs.setString(_profileKey, current.profileId);
-      await prefs.setInt(_accKey, current.accumulated.inSeconds);
-    }
+    final nowMs = now.millisecondsSinceEpoch;
+    final currentRev = _store.read().revision;
+    await _store.write(ActiveTimerRecord(
+      status: ActiveTimerStatus.running,
+      profileId: current.profileId,
+      startedAtMs: nowMs,
+      pausedAtMs: null,
+      stoppedAtMs: null,
+      accumulatedSecs: current.accumulated.inSeconds,
+      revision: currentRev + 1,
+    ));
     state = TimerRunning(
       startTime: now,
       accumulated: current.accumulated,
       profileId: current.profileId,
     );
     _startTicker();
-    if (!fromNative) {
-      unawaited(showTimerRunning(
-        profileId: current.profileId,
-        startTime: now,
-        accumulated: current.accumulated,
-        durationMs: _durationMs,
-      ));
-    }
+    unawaited(showTimerRunning(
+      profileId: current.profileId,
+      startTime: now,
+      accumulated: current.accumulated,
+      durationMs: _durationMs,
+    ));
   }
 
   Future<Session> buildDraftSession() async {
@@ -235,18 +279,16 @@ class TimerNotifier extends _$TimerNotifier {
     }
 
     _ticker?.cancel();
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.remove(_startKey);
-    await prefs.remove(_accKey);
-    await prefs.remove(_profileKey);
+    await _store.clear();
 
     final now = DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
     final Duration elapsed;
     final DateTime startTime;
     final String profileId;
 
     if (current is TimerRunning) {
-      elapsed = _computeElapsed(current);
+      elapsed = _computeElapsed(current, nowMs: nowMs);
       startTime = current.startTime;
       profileId = current.profileId;
     } else {
@@ -256,19 +298,13 @@ class TimerNotifier extends _$TimerNotifier {
       profileId = paused.profileId;
     }
 
-    final session = Session(
-      id: const Uuid().v4(),
-      startTime: startTime.millisecondsSinceEpoch,
-      endTime: now.millisecondsSinceEpoch,
-      durationSecs: clampSessionDurationSecs(elapsed.inSeconds),
-      notes: null,
-      dateDay: _dayFmt.format(startTime),
+    final session = _buildSession(
       profileId: profileId,
-      locationLabel: null,
-      lat: null,
-      lng: null,
-      createdAt: now.millisecondsSinceEpoch,
-      updatedAt: now.millisecondsSinceEpoch,
+      startTimeMs: startTime.millisecondsSinceEpoch,
+      endTimeMs: nowMs,
+      durationSecs: clampSessionDurationSecs(elapsed.inSeconds),
+      dateDay: _dayFmt.format(startTime),
+      nowMs: nowMs,
     );
 
     await _persistDraft(session);
@@ -278,15 +314,7 @@ class TimerNotifier extends _$TimerNotifier {
 
   Future<Either<StorageFailure, Unit>> confirmSession(Session session) async {
     final repo = ref.read(sessionsRepositoryProvider);
-    // 'everyone' sessions store profileId=null — counts once in stats, appears
-    // in every profile's filtered view via the IS NULL clause in watchAllFiltered.
-    final toSave = session.profileId == kEveryoneProfileId
-        ? session.copyWith(profileId: const Value(null))
-        : session;
-    final result = await repo.saveSession(toSave);
-    // Don't treat a failed write as success: keep the session recoverable
-    // (state stays TimerStopped) so the caller can surface the error and the
-    // user can retry, instead of silently losing a tracked session.
+    final result = await repo.saveSession(session);
     if (result.isLeft()) return result;
 
     final newBadges =
@@ -294,20 +322,14 @@ class TimerNotifier extends _$TimerNotifier {
     if (newBadges.isNotEmpty) {
       ref.read(newlyEarnedBadgesProvider.notifier).show(newBadges);
     }
-    final profileId = session.profileId ?? 'default';
+    final notifProfileId = session.profileId ?? kEveryoneProfileId;
     await _persistDraft(null);
     state = const TimerIdle();
-    _updateHomeWidget();
-    unawaited(dismissTimerNotification(profileId));
+    unawaited(_updateHomeWidget());
+    unawaited(dismissTimerNotification(notifProfileId));
     return result;
   }
 
-  /// Auto-stop path: build the elapsed session AND persist it immediately.
-  /// buildDraftSession() clears the durable timer keys, so the draft would
-  /// otherwise live only in memory — a forgotten multi-hour timer would be lost
-  /// if the app were killed before the user got to Review & Save. Auto-stop
-  /// means the user isn't there to review, so we save it (they can still edit or
-  /// delete it from history).
   Future<void> autoStopAndSave() async {
     final current = state;
     if (current is! TimerRunning && current is! TimerPaused) return;
@@ -315,49 +337,27 @@ class TimerNotifier extends _$TimerNotifier {
     await confirmSession(draft);
   }
 
-  /// Ends the timer and saves the session. A failed save (owner's ruling,
-  /// board-0167) keeps the session as an unsaved draft, the same TimerStopped
-  /// state a failed auto-stop leaves, so the household can Save it again,
-  /// edit it or discard it. The failure is returned so the screen says
-  /// "Couldn’t save the session" and never "Session saved".
-  Future<Either<StorageFailure, Session>> stopAndSave({bool fromNative = false}) {
-    // Latch check FIRST, before the type guard — ordering is load-bearing.
-    // Checking the guard first would convert the duplicate-save bug into an
-    // uncaught StateError on whichever stop path loses the race.
-    final inFlight = _stopFuture;
-    if (inFlight != null) return inFlight;
-
+  /// Ends the active timer and saves the session. On storage failure, keeps
+  /// the session as an unsaved draft (`TimerStopped`) so the user can retry,
+  /// edit, or discard it.
+  Future<Either<StorageFailure, Session>> stopAndSave() async {
     final current = state;
     if (current is! TimerRunning && current is! TimerPaused) {
       throw StateError('Cannot stop in state: $current');
     }
 
-    // Synchronously (no await yet): cancel the ticker, leave the stoppable
-    // states, and publish the latch — so any re-entrant stop path joins this
-    // save instead of passing the guard again.
     _ticker?.cancel();
     state = const TimerIdle();
-    final future = _stopAndSaveImpl(current, fromNative: fromNative);
-    _stopFuture = future;
-    return future;
-  }
-
-  Future<Either<StorageFailure, Session>> _stopAndSaveImpl(
-    TimerState current, {
-    required bool fromNative,
-  }) async {
-    final prefs = ref.read(sharedPreferencesProvider);
-    await prefs.remove(_startKey);
-    await prefs.remove(_accKey);
-    await prefs.remove(_profileKey);
+    await _store.clear();
 
     final now = DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
     final Duration elapsed;
     final DateTime startTime;
     final String profileId;
 
     if (current is TimerRunning) {
-      elapsed = _computeElapsed(current);
+      elapsed = _computeElapsed(current, nowMs: nowMs);
       startTime = current.startTime;
       profileId = current.profileId;
     } else {
@@ -367,44 +367,37 @@ class TimerNotifier extends _$TimerNotifier {
       profileId = paused.profileId;
     }
 
-    if (fromNative) {
-      await prefs.remove(_notifStopKey(profileId));
-    }
-
-    final baseId = const Uuid().v4();
-    final repo = ref.read(sessionsRepositoryProvider);
-
-    final effectiveProfileId =
-        profileId == kEveryoneProfileId ? null : profileId;
-
-    final firstSession = Session(
-      id: baseId,
-      startTime: startTime.millisecondsSinceEpoch,
-      endTime: now.millisecondsSinceEpoch,
+    final session = _buildSession(
+      profileId: profileId,
+      startTimeMs: startTime.millisecondsSinceEpoch,
+      endTimeMs: nowMs,
       durationSecs: clampSessionDurationSecs(elapsed.inSeconds),
-      notes: null,
       dateDay: _dayFmt.format(startTime),
-      profileId: effectiveProfileId,
-      locationLabel: null,
-      lat: null,
-      lng: null,
-      createdAt: now.millisecondsSinceEpoch,
-      updatedAt: now.millisecondsSinceEpoch,
+      nowMs: nowMs,
     );
-    final saved = await repo.saveSession(firstSession);
+    return _persistCompletedSession(
+      session,
+      dismissNotification: true,
+      notifProfileId: profileId,
+    );
+  }
+
+  Future<Either<StorageFailure, Session>> _persistCompletedSession(
+    Session session, {
+    required bool dismissNotification,
+    String? notifProfileId,
+  }) async {
+    final repo = ref.read(sessionsRepositoryProvider);
+    final saved = await repo.saveSession(session);
+    final targetProfile = notifProfileId ?? session.profileId ?? 'default';
+
     if (saved.isLeft()) {
-      // Keep it, do not lose it. The draft carries the timer's own profile
-      // id (Everyone included), as buildDraftSession does, so confirmSession
-      // maps it the same way when the household saves it again. If a new
-      // timer started while this save was in flight, that timer is left
-      // alone; the draft is still written, so it comes back after a restart.
-      final draft = firstSession.copyWith(profileId: Value(profileId));
-      await _persistDraft(draft);
-      if (state is TimerIdle) state = TimerStopped(session: draft);
-      if (!fromNative) {
-        unawaited(dismissTimerNotification(profileId));
+      await _persistDraft(session);
+      if (state is TimerIdle) state = TimerStopped(session: session);
+      if (dismissNotification) {
+        unawaited(dismissTimerNotification(targetProfile));
       }
-      return saved.map((_) => firstSession);
+      return saved.map((_) => session);
     }
 
     final newBadges =
@@ -412,33 +405,48 @@ class TimerNotifier extends _$TimerNotifier {
     if (newBadges.isNotEmpty) {
       ref.read(newlyEarnedBadgesProvider.notifier).show(newBadges);
     }
-    // state is already TimerIdle — set synchronously in stopAndSave before
-    // the first await, so it must NOT be re-set here (a start() issued while
-    // the save was in flight would be clobbered back to Idle).
-    _updateHomeWidget();
-    if (!fromNative) {
-      unawaited(dismissTimerNotification(profileId));
+    unawaited(_updateHomeWidget());
+    if (dismissNotification) {
+      unawaited(dismissTimerNotification(targetProfile));
     }
-    return Right(firstSession);
+    return Right(session);
   }
 
-  /// Refresh the home widget after [dateDay]'s sessions changed. The widget
-  /// has a single fixed slot — today's total — so the parameter signals
-  /// *that* data changed; it deliberately does NOT select which day is
-  /// rendered (history edits and manual entries pass historical days).
+  Session _buildSession({
+    required String profileId,
+    required int startTimeMs,
+    required int endTimeMs,
+    required int durationSecs,
+    required String dateDay,
+    required int nowMs,
+  }) {
+    final isHousehold = profileId == kEveryoneProfileId;
+    return Session(
+      id: const Uuid().v4(),
+      startTime: startTimeMs,
+      endTime: endTimeMs,
+      durationSecs: durationSecs,
+      notes: null,
+      dateDay: dateDay,
+      profileId: isHousehold ? null : profileId,
+      scope: isHousehold ? SessionScope.household : SessionScope.profile,
+      locationLabel: null,
+      lat: null,
+      lng: null,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    );
+  }
+
   Future<void> refreshWidget(String dateDay) => _updateHomeWidget();
 
   Future<void> _updateHomeWidget() async {
     try {
-      // The 'today_hours' slot must only ever represent TODAY. Compute the
-      // key here instead of trusting callers: history/edit/manual-entry and
-      // cross-midnight stops legitimately operate on other days.
       final today = _dayFmt.format(DateTime.now());
       var secs = await ref
           .read(sessionsRepositoryProvider)
           .watchSecondsForDay(today)
           .first;
-      // Include active timer elapsed if the timer is running or paused today.
       if (state is TimerRunning) {
         secs += elapsed.inSeconds;
       } else if (state case TimerPaused(:final accumulated)) {
@@ -459,49 +467,31 @@ class TimerNotifier extends _$TimerNotifier {
     final profileId = switch (state) {
       TimerRunning(:final profileId) => profileId,
       TimerPaused(:final profileId) => profileId,
-      TimerStopped(:final session) => session.profileId ?? 'default',
+      TimerStopped(:final session) => session.profileId ?? kEveryoneProfileId,
       _ => 'default',
     };
+    _ticker?.cancel();
+    unawaited(_store.clear());
     unawaited(_persistDraft(null));
     state = const TimerIdle();
     unawaited(dismissTimerNotification(profileId));
   }
 
-  /// Ends the timer and saves nothing, for a restore. The restore replaces
-  /// every profile and session, so a running or paused timer, or an unsaved
-  /// draft, belongs to a record that is gone: kept, it would later save a
-  /// session for a profile the restore may have removed. Clears every stored
-  /// key the timer rebuilds from, so a restart cannot bring it back, and the
-  /// notification, so its STOP cannot either.
-  ///
-  /// A stop already saving when this runs is left to finish as today: what
-  /// a STOP does around its save is an open question with the owner.
+  /// Ends the timer and saves nothing, for a destructive backup restore.
   Future<void> forget() async {
     _ticker?.cancel();
     final profileId = switch (state) {
       TimerRunning(:final profileId) => profileId,
       TimerPaused(:final profileId) => profileId,
-      TimerStopped(:final session) => session.profileId ?? 'default',
+      TimerStopped(:final session) => session.profileId ?? kEveryoneProfileId,
       TimerIdle() => null,
     };
     state = const TimerIdle();
-    final prefs = ref.read(sharedPreferencesProvider);
-    await Future.wait([
-      prefs.remove(_startKey),
-      prefs.remove(_accKey),
-      prefs.remove(_profileKey),
-      prefs.remove(_draftKey),
-      if (profileId != null) ...[
-        prefs.remove(_notifStopKey(profileId)),
-        prefs.remove(_notifPauseKey(profileId)),
-        prefs.remove(_notifResumeKey(profileId)),
-      ],
-    ]);
+    await _store.clear();
+    await _persistDraft(null);
     if (profileId != null) await dismissTimerNotification(profileId);
   }
 
-  /// Undo for [discard] of an unsaved draft: puts the draft back, but only
-  /// if nothing has started since.
   void restoreDiscarded(Session session) {
     if (state is! TimerIdle) return;
     unawaited(_persistDraft(session));
@@ -511,7 +501,18 @@ class TimerNotifier extends _$TimerNotifier {
   Session? _readDraft(String? json) {
     if (json == null) return null;
     try {
-      return Session.fromJson(jsonDecode(json) as Map<String, dynamic>);
+      final map = Map<String, dynamic>.from(jsonDecode(json) as Map);
+      // Upgrade pre-v4 drafts that lacked an explicit `scope` field.
+      if (!map.containsKey('scope')) {
+        final rawProfile = map['profileId'] as String?;
+        if (rawProfile == null || rawProfile == kEveryoneProfileId) {
+          map['profileId'] = null;
+          map['scope'] = SessionScope.household;
+        } else {
+          map['scope'] = SessionScope.profile;
+        }
+      }
+      return Session.fromJson(map);
     } catch (e) {
       debugPrint('[Timer] unreadable saved draft dropped: $e');
       return null;
@@ -535,20 +536,10 @@ class TimerNotifier extends _$TimerNotifier {
         _ => Duration.zero,
       };
 
-  Duration _computeElapsed(TimerRunning r) => Duration(
-        seconds: DateTime.now().difference(r.startTime).inSeconds +
-            r.accumulated.inSeconds,
-      );
-
-  // Notification flag key helpers — default profile uses legacy bare keys
-  // so existing installs aren't affected on upgrade.
-  static String _notifStopKey(String profileId) => profileId == 'default'
-      ? notifPendingStop
-      : '${notifPendingStop}_$profileId';
-  static String _notifPauseKey(String profileId) => profileId == 'default'
-      ? notifPendingPause
-      : '${notifPendingPause}_$profileId';
-  static String _notifResumeKey(String profileId) => profileId == 'default'
-      ? notifPendingResume
-      : '${notifPendingResume}_$profileId';
+  Duration _computeElapsed(TimerRunning r, {int? nowMs}) {
+    final endMs = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final segSecs = (endMs - r.startTime.millisecondsSinceEpoch) ~/ 1000;
+    final total = (segSecs > 0 ? segSecs : 0) + r.accumulated.inSeconds;
+    return Duration(seconds: total);
+  }
 }

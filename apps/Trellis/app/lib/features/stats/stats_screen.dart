@@ -213,11 +213,11 @@ class _StatsScreenState extends State<StatsScreen> {
                       ),
                       _metricRow(
                         theme,
-                        key: const Key('stats-streak'),
-                        label: 'Current study streak',
-                        value: snap.readingStreakDays == 1
+                        key: const Key('stats-active-days'),
+                        label: 'Active reading days',
+                        value: snap.activeReadingDays == 1
                             ? '1 day'
-                            : '${snap.readingStreakDays} days',
+                            : '${snap.activeReadingDays} days',
                       ),
                       const Divider(height: 1),
                       _metricRow(

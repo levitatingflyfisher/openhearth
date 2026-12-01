@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -70,21 +71,32 @@ class LanSyncClient {
     required Future<String> Function() secret,
     SyncCodec? codec,
     http.Client? httpClient,
+    Random? random,
   })  : _engine = engine,
         _secret = secret,
         _codec = codec ?? SyncCodec(),
-        _http = httpClient ?? http.Client();
+        _http = httpClient ?? http.Client(),
+        _random = random ?? Random.secure();
 
   final SyncEngine _engine;
   final Future<String> Function() _secret;
   final SyncCodec _codec;
   final http.Client _http;
+  final Random _random;
 
   static const _timeout = Duration(seconds: 10);
 
   String _base(String host, int port) => 'http://$host:$port';
 
   Future<Uint8List> _key() async => SyncCodec.deriveKey(await _secret());
+
+  Uint8List _generateExportChallenge() {
+    final bytes = Uint8List(SyncCodec.challengeLength);
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = _random.nextInt(256);
+    }
+    return bytes;
+  }
 
   Future<SyncStatus> getStatus(String host, int port) async {
     final res = await _http
@@ -94,14 +106,37 @@ class LanSyncClient {
         jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>);
   }
 
-  Future<SyncChangeset> fetchExport(String host, int port) async {
+  Future<SyncChangeset> fetchExport(
+    String host,
+    int port, {
+    Uint8List? challenge,
+  }) async {
+    final clientChallenge = challenge ?? _generateExportChallenge();
+    if (clientChallenge.length != SyncCodec.challengeLength) {
+      throw ArgumentError.value(
+        clientChallenge.length,
+        'challenge',
+        'Export challenge must be exactly ${SyncCodec.challengeLength} bytes',
+      );
+    }
     final res = await _http
-        .get(Uri.parse('${_base(host, port)}/sync/export'))
+        .get(
+          Uri.parse('${_base(host, port)}/sync/export'),
+          headers: {
+            kChallengeHeader: base64.encode(clientChallenge),
+          },
+        )
         .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw SyncProtocolException(
+        'Sync pull was refused by the other device (status ${res.statusCode}).',
+      );
+    }
     final plaintext = await _codec.open(
       Uint8List.fromList(res.bodyBytes),
       await _key(),
       endpointTag: SyncCodec.endpointExport,
+      challenge: clientChallenge,
     );
     return SyncChangeset.fromJsonString(utf8.decode(plaintext));
   }

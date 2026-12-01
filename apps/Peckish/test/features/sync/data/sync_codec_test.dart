@@ -11,6 +11,8 @@ void main() {
   final plaintext = Uint8List.fromList(
     utf8.encode('{"senderNodeId":"a","senderHlc":"1","data":{}}'),
   );
+  final exportChallenge = Uint8List.fromList(List.generate(16, (i) => i + 10));
+  final importChallenge = Uint8List.fromList(List.generate(16, (i) => i));
 
   setUp(() async {
     codec = SyncCodec();
@@ -34,35 +36,37 @@ void main() {
   });
 
   group('seal / open round-trip', () {
-    test('opens what it sealed on the export endpoint', () async {
+    test('opens what it sealed on the export endpoint with a challenge',
+        () async {
       final frame = await codec.seal(
         plaintext,
         key,
         endpointTag: SyncCodec.endpointExport,
+        challenge: exportChallenge,
       );
-      // Frame is nonce(12) ‖ ciphertext ‖ mac(16).
+      // Frame is nonce(12) || ciphertext || mac(16).
       expect(frame.length, plaintext.length + SyncCodec.frameOverhead);
       final opened = await codec.open(
         frame,
         key,
         endpointTag: SyncCodec.endpointExport,
+        challenge: exportChallenge,
       );
       expect(opened, plaintext);
     });
 
     test('round-trips the import endpoint with a challenge', () async {
-      final challenge = Uint8List.fromList(List.generate(16, (i) => i));
       final frame = await codec.seal(
         plaintext,
         key,
         endpointTag: SyncCodec.endpointImport,
-        challenge: challenge,
+        challenge: importChallenge,
       );
       final opened = await codec.open(
         frame,
         key,
         endpointTag: SyncCodec.endpointImport,
-        challenge: challenge,
+        challenge: importChallenge,
       );
       expect(opened, plaintext);
     });
@@ -74,11 +78,17 @@ void main() {
         plaintext,
         key,
         endpointTag: SyncCodec.endpointExport,
+        challenge: exportChallenge,
       );
       // Flip a byte inside the ciphertext region.
       frame[SyncCodec.frameOverhead] ^= 0xFF;
       expect(
-        () => codec.open(frame, key, endpointTag: SyncCodec.endpointExport),
+        () => codec.open(
+          frame,
+          key,
+          endpointTag: SyncCodec.endpointExport,
+          challenge: exportChallenge,
+        ),
         throwsA(isA<CryptoException>()),
       );
     });
@@ -88,11 +98,16 @@ void main() {
         plaintext,
         key,
         endpointTag: SyncCodec.endpointExport,
+        challenge: exportChallenge,
       );
       final wrongKey = await SyncCodec.deriveKey('some-other-code-16chars!!');
       expect(
-        () =>
-            codec.open(frame, wrongKey, endpointTag: SyncCodec.endpointExport),
+        () => codec.open(
+          frame,
+          wrongKey,
+          endpointTag: SyncCodec.endpointExport,
+          challenge: exportChallenge,
+        ),
         throwsA(isA<CryptoException>()),
       );
     });
@@ -102,14 +117,40 @@ void main() {
         plaintext,
         key,
         endpointTag: SyncCodec.endpointExport,
+        challenge: exportChallenge,
       );
       expect(
-        () => codec.open(frame, key, endpointTag: SyncCodec.endpointImport),
+        () => codec.open(
+          frame,
+          key,
+          endpointTag: SyncCodec.endpointImport,
+          challenge: exportChallenge,
+        ),
         throwsA(isA<CryptoException>()),
       );
     });
 
-    test('a mismatched replay challenge throws CryptoException', () async {
+    test('a mismatched export challenge throws CryptoException', () async {
+      final challengeA = Uint8List.fromList(List.filled(16, 1));
+      final challengeB = Uint8List.fromList(List.filled(16, 2));
+      final frame = await codec.seal(
+        plaintext,
+        key,
+        endpointTag: SyncCodec.endpointExport,
+        challenge: challengeA,
+      );
+      expect(
+        () => codec.open(
+          frame,
+          key,
+          endpointTag: SyncCodec.endpointExport,
+          challenge: challengeB,
+        ),
+        throwsA(isA<CryptoException>()),
+      );
+    });
+
+    test('a mismatched import challenge throws CryptoException', () async {
       final challengeA = Uint8List.fromList(List.filled(16, 1));
       final challengeB = Uint8List.fromList(List.filled(16, 2));
       final frame = await codec.seal(
@@ -129,10 +170,25 @@ void main() {
       );
     });
 
+    test('a wrong-length challenge throws ArgumentError', () {
+      expect(
+        () => SyncCodec.additionalData(
+          SyncCodec.endpointExport,
+          challenge: Uint8List(8),
+        ),
+        throwsArgumentError,
+      );
+    });
+
     test('a too-short frame throws BackupFormatException', () async {
       final tooShort = Uint8List.fromList(List.filled(10, 0));
       expect(
-        () => codec.open(tooShort, key, endpointTag: SyncCodec.endpointExport),
+        () => codec.open(
+          tooShort,
+          key,
+          endpointTag: SyncCodec.endpointExport,
+          challenge: exportChallenge,
+        ),
         throwsA(isA<BackupFormatException>()),
       );
     });
@@ -141,13 +197,12 @@ void main() {
       final plaintextBody = Uint8List.fromList(
         utf8.encode('{"senderNodeId":"evil","data":{"items":[]}}'),
       );
-      // Longer than the 28-byte overhead, so it reaches the AEAD, which
-      // fails the tag check rather than returning attacker-controlled bytes.
       expect(
         () => codec.open(
           plaintextBody,
           key,
           endpointTag: SyncCodec.endpointImport,
+          challenge: importChallenge,
         ),
         throwsA(isA<CryptoException>()),
       );

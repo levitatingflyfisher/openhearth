@@ -8,5 +8,6 @@ export 'src/engine.dart';
 export 'src/events.dart';
 export 'src/fact.dart';
 export 'src/knowledge_graph.dart';
+export 'src/round_cursor.dart';
 export 'src/tuning.dart';
 export 'src/views.dart';

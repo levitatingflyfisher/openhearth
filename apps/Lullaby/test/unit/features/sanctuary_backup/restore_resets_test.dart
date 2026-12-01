@@ -188,11 +188,13 @@ void main() {
 
   test('after a restore the widget shows the restored record\'s running sleep',
       () async {
+    final timersSub = container.listen(activeTimersProvider, (_, _) {});
+    addTearDown(timersSub.close);
     await drawWidget();
     expect(_widget['lullaby.active_timer_type'], isNull);
     await restore(openSleep: true);
     expect(_widget['lullaby.active_timer_type'], 'sleep');
-    // The app's own timer row too, not only the widget.
+    // The app's own reactive timer stream too, not only the widget.
     expect([for (final t in container.read(activeTimersProvider)) t.logId],
         ['s-open']);
   });

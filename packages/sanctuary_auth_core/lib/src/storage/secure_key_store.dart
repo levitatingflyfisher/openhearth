@@ -92,30 +92,57 @@ abstract interface class SecureKeyStore {
 ///
 /// DateTime values are stored as ISO 8601 strings. The seed-acknowledged
 /// flag is stored as the literal string `'true'`.
+///
+/// When [appId] is provided, all keys are namespaced as `oh_<appId>_<key>` so
+/// apps sharing a single web origin (`localStorage`) stay isolated without
+/// requiring opt-in overrides.
 class FlutterSecureKeyStore implements SecureKeyStore {
   final FlutterSecureStorage _storage;
+
+  /// Optional per-app namespace for shared-origin isolation (e.g. web PWAs).
+  final String? appId;
+
+  static final RegExp _appIdPattern = RegExp(r'^[a-z0-9_-]+$');
 
   /// Creates a [FlutterSecureKeyStore].
   ///
   /// An optional [storage] instance may be provided for testing;
   /// defaults to `const FlutterSecureStorage()`.
-  FlutterSecureKeyStore([FlutterSecureStorage? storage])
-      : _storage = storage ?? const FlutterSecureStorage();
+  /// When [appId] is non-null, keys are prefixed with `oh_<appId>_`.
+  FlutterSecureKeyStore([FlutterSecureStorage? storage, this.appId])
+      : _storage = storage ?? const FlutterSecureStorage() {
+    if (appId != null && !_appIdPattern.hasMatch(appId!)) {
+      throw ArgumentError.value(
+        appId,
+        'appId',
+        'must match ^[a-z0-9_-]+\$',
+      );
+    }
+  }
+
+  String _scopedKey(String baseKey) {
+    final id = appId;
+    if (id == null) return baseKey;
+    final suffix = baseKey.startsWith('oh_') ? baseKey.substring(3) : baseKey;
+    return 'oh_${id}_$suffix';
+  }
 
   @override
   Future<void> writeMnemonic(String phrase) =>
-      _storage.write(key: _kMnemonic, value: phrase);
+      _storage.write(key: _scopedKey(_kMnemonic), value: phrase);
 
   @override
-  Future<String?> readMnemonic() => _storage.read(key: _kMnemonic);
+  Future<String?> readMnemonic() => _storage.read(key: _scopedKey(_kMnemonic));
 
   @override
-  Future<void> writeLastBackupAt(DateTime ts) =>
-      _storage.write(key: _kLastBackup, value: ts.toIso8601String());
+  Future<void> writeLastBackupAt(DateTime ts) => _storage.write(
+        key: _scopedKey(_kLastBackup),
+        value: ts.toIso8601String(),
+      );
 
   @override
   Future<DateTime?> readLastBackupAt() async {
-    final raw = await _storage.read(key: _kLastBackup);
+    final raw = await _storage.read(key: _scopedKey(_kLastBackup));
     if (raw == null) return null;
     try {
       return DateTime.parse(raw);
@@ -129,33 +156,33 @@ class FlutterSecureKeyStore implements SecureKeyStore {
 
   @override
   Future<void> writeSeedAcknowledged() =>
-      _storage.write(key: _kSeedAck, value: 'true');
+      _storage.write(key: _scopedKey(_kSeedAck), value: 'true');
 
   @override
   Future<bool> readSeedAcknowledged() async {
-    final raw = await _storage.read(key: _kSeedAck);
+    final raw = await _storage.read(key: _scopedKey(_kSeedAck));
     return raw == 'true';
   }
 
   @override
   Future<void> writeDeviceId(String id) =>
-      _storage.write(key: _kDeviceId, value: id);
+      _storage.write(key: _scopedKey(_kDeviceId), value: id);
 
   @override
-  Future<String?> readDeviceId() => _storage.read(key: _kDeviceId);
+  Future<String?> readDeviceId() => _storage.read(key: _scopedKey(_kDeviceId));
 
   @override
   Future<void> clearAuth() => Future.wait([
-        _storage.delete(key: _kMnemonic),
-        _storage.delete(key: _kLastBackup),
-        _storage.delete(key: _kSeedAck),
+        _storage.delete(key: _scopedKey(_kMnemonic)),
+        _storage.delete(key: _scopedKey(_kLastBackup)),
+        _storage.delete(key: _scopedKey(_kSeedAck)),
       ]);
 
   @override
   Future<void> clearAll() => Future.wait([
-        _storage.delete(key: _kMnemonic),
-        _storage.delete(key: _kLastBackup),
-        _storage.delete(key: _kSeedAck),
-        _storage.delete(key: _kDeviceId),
+        _storage.delete(key: _scopedKey(_kMnemonic)),
+        _storage.delete(key: _scopedKey(_kLastBackup)),
+        _storage.delete(key: _scopedKey(_kSeedAck)),
+        _storage.delete(key: _scopedKey(_kDeviceId)),
       ]);
 }

@@ -1,7 +1,9 @@
 /// The ranking, as the app's screens see it. These are domain models built
-/// by `SessionRepository` from the replayed engine; nothing outside the
-/// repository touches `elo_engine` (VISION invariant 5).
+/// by `SessionRepository` from the engine; nothing outside the repository
+/// touches `elo_engine` (VISION invariant 5).
 library;
+
+import 'name_session.dart';
 
 /// What the person chose in one comparison. The names are the strings the
 /// match history stores.
@@ -50,6 +52,64 @@ class SessionRanking {
     final i = ranked.indexWhere((r) => r.id == nameId);
     return i < 0 ? null : i + 1;
   }
+}
+
+/// Domain-level handle to a live, incremental ranking session.
+/// Keeps the underlying EloEngine active in memory across picks without
+/// exposing `elo_engine` types outside `SessionRepository`.
+abstract interface class LiveRankingEngine {
+  /// The next pair to present, or null when converged or exhausted.
+  NamePair? get next;
+
+  /// True once the engine considers the ranking stable.
+  bool get isConverged;
+
+  /// Count of non-skip comparisons recorded in this session so far.
+  int get nonSkipMatchCount;
+
+  /// Applies an already-persisted comparison incrementally.
+  void applyMatch(String idA, String idB, ComparisonOutcome outcome);
+}
+
+/// One overlapping name between two partners' top rankings, scored with the
+/// harmonic mean of each partner's normalized rank score.
+class CoupleMatch {
+  final String nameId;
+
+  /// 0-based rank in Partner A's full ranking.
+  final int rankA;
+
+  /// 0-based rank in Partner B's full ranking.
+  final int rankB;
+
+  /// Harmonic mean of `(nA - rankA) / nA` and `(nB - rankB) / nB`.
+  final double harmonicMean;
+
+  const CoupleMatch({
+    required this.nameId,
+    required this.rankA,
+    required this.rankB,
+    required this.harmonicMean,
+  });
+}
+
+/// Merged ranking for a couple's shared [RankingRounds] aggregate.
+class CoupleRanking {
+  final String roundId;
+  final NameSession sessionA;
+  final NameSession sessionB;
+  final List<RankedName> rankingsA;
+  final List<RankedName> rankingsB;
+  final List<CoupleMatch> matches;
+
+  const CoupleRanking({
+    required this.roundId,
+    required this.sessionA,
+    required this.sessionB,
+    required this.rankingsA,
+    required this.rankingsB,
+    required this.matches,
+  });
 }
 
 /// A name the ranking methods placed far apart.

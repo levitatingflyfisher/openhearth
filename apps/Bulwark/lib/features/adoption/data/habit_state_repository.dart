@@ -39,6 +39,20 @@ class HabitStateRepository {
   Stream<List<HabitState>> watchAll() =>
       _db.select(_db.habitStates).watch().map((r) => r.map(_fromRow).toList());
 
+  Stream<List<HabitState>> watchByStatus(HabitStatus status) =>
+      (_db.select(_db.habitStates)
+            ..where((t) => t.status.equals(status.index)))
+          .watch()
+          .map((r) => r.map(_fromRow).toList());
+
+  Stream<List<HabitState>> watchActiveStates() =>
+      watchByStatus(HabitStatus.active);
+
+  Future<void> setForgotNudgeAckAt(String interventionId, DateTime at) =>
+      (_db.update(_db.habitStates)
+            ..where((t) => t.interventionId.equals(interventionId)))
+          .write(HabitStatesCompanion(forgotNudgeAckAt: Value(at)));
+
   Future<void> delete(String interventionId) =>
       (_db.delete(_db.habitStates)
             ..where((t) => t.interventionId.equals(interventionId)))
@@ -51,7 +65,7 @@ class HabitStateRepository {
         activatedAt: Value(s.activatedAt),
         graduatedAt: Value(s.graduatedAt),
         triggerAnchorOverride: Value(s.triggerAnchorOverride),
-        reminderEnabled: Value(s.reminderEnabled),
+        forgotNudgeAckAt: Value(s.forgotNudgeAckAt),
         createdAt: s.createdAt,
       );
 
@@ -62,7 +76,7 @@ class HabitStateRepository {
         activatedAt: r.activatedAt,
         graduatedAt: r.graduatedAt,
         triggerAnchorOverride: r.triggerAnchorOverride,
-        reminderEnabled: r.reminderEnabled,
+        forgotNudgeAckAt: r.forgotNudgeAckAt,
         createdAt: r.createdAt,
       );
 }

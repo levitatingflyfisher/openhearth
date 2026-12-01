@@ -123,5 +123,45 @@ void main() {
       expect(results.map((r) => r.name), contains('With Receipt'));
       expect(results.map((r) => r.name), isNot(contains('No Receipt')));
     });
+
+    test('hasReceipt=true returns multi-item receipts linked via Items.receiptId', () async {
+      await database.into(database.receipts).insert(
+        db_pkg.ReceiptsCompanion.insert(
+          id: 'rcpt-multi',
+          photoPath: '',
+          storeName: const Value('Hardware Store'),
+          createdAt: DateTime.now(),
+        ),
+      );
+      await database.itemDao.insertItem(
+        db_pkg.ItemsCompanion.insert(
+          id: 'item-multi-1',
+          name: 'Drill',
+          categoryId: 'cat-1',
+          roomId: 'room-1',
+          receiptId: const Value('rcpt-multi'),
+          createdAt: DateTime.now(),
+          modifiedAt: DateTime.now(),
+        ),
+      );
+      await database.itemDao.insertItem(
+        db_pkg.ItemsCompanion.insert(
+          id: 'item-multi-2',
+          name: 'Saw',
+          categoryId: 'cat-1',
+          roomId: 'room-1',
+          receiptId: const Value('rcpt-multi'),
+          createdAt: DateTime.now(),
+          modifiedAt: DateTime.now(),
+        ),
+      );
+      await insertItem('Unlinked');
+
+      final results = await database.itemDao
+          .watchAllItems(hasReceipt: true)
+          .first;
+      expect(results.map((r) => r.name), containsAll(['Drill', 'Saw']));
+      expect(results.map((r) => r.name), isNot(contains('Unlinked')));
+    });
   });
 }

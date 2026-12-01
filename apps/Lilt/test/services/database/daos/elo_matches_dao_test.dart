@@ -8,14 +8,21 @@ void main() {
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
-    // Sessions table must exist for FK constraint
-    await db.sessionDao.insertSession(SessionsCompanion.insert(
-      id: 's1',
-      poolIds: jsonEncode(['a', 'b']),
-      genderFilter: 'm',
-      poolSize: 2,
-      createdAt: DateTime(2026),
-    ));
+    // RankingRounds + Sessions row must exist for FK constraint
+    await db.sessionDao.insertRoundWithSession(
+      round: RankingRoundsCompanion.insert(
+        id: 'r1',
+        poolIds: jsonEncode(['a', 'b']),
+        genderFilter: 'm',
+        poolSize: 2,
+        createdAt: DateTime(2026),
+      ),
+      session: SessionsCompanion.insert(
+        id: 's1',
+        roundId: 'r1',
+        createdAt: DateTime(2026),
+      ),
+    );
   });
 
   tearDown(() => db.close());

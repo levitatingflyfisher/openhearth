@@ -3,15 +3,17 @@ import 'package:elo_engine/elo_engine.dart';
 /// Number of non-skip decisions required to complete one domain ranking round.
 const int kDecisionsPerDomain = 12;
 
-/// Manages a fixed-length pairing session for a single aesthetic domain.
+/// Manages a fixed-length pairing session for a single aesthetic domain or
+/// tutor curriculum.
 ///
 /// Wraps an [EloEngine] and uses a simple counter (not convergence) to
 /// determine completion. This means:
-/// - [nextPair] keeps proposing pairs even after [isDomainComplete] is true.
+/// - [nextPair] keeps proposing pairs even after [isComplete] is true.
 /// - Skips (via [MatchOutcome.skip]) do NOT advance [decisionCount].
-/// - Completion is reached as soon as [decisionCount] >= [kDecisionsPerDomain].
+/// - Completion is reached as soon as [decisionCount] >= [targetDecisions].
 class RoundService {
   final List<String> _itemIds;
+  final int targetDecisions;
   EloEngine _engine;
   int _decisionCount = 0;
 
@@ -19,9 +21,13 @@ class RoundService {
   /// rebuild the engine without the last pick.
   final List<(String, String, MatchOutcome)> _log = [];
 
-  /// Constructs a fresh [RoundService] for the given [itemIds].
-  RoundService(List<String> itemIds)
-      : _itemIds = List.unmodifiable(itemIds),
+  /// Constructs a fresh [RoundService] for the given [itemIds] and
+  /// [targetDecisions] (defaults to [kDecisionsPerDomain]).
+  RoundService(
+    List<String> itemIds, {
+    this.targetDecisions = kDecisionsPerDomain,
+  })  : assert(targetDecisions > 0, 'targetDecisions must be positive'),
+        _itemIds = List.unmodifiable(itemIds),
         _engine = _freshEngine(itemIds);
 
   static EloEngine _freshEngine(List<String> itemIds) => EloEngine(
@@ -34,9 +40,9 @@ class RoundService {
 
   /// Suggest the next pair to compare.
   ///
-  /// Returns null only if N < 2. For N ≥ 2, keeps proposing past the
-  /// fixed-count terminator — the caller decides whether to keep presenting
-  /// pairs based on [isDomainComplete].
+  /// Returns null only if N < 2. For N >= 2, keeps proposing past the
+  /// fixed-count terminator; the caller decides whether to keep presenting
+  /// pairs based on [isComplete].
   MatchProposal? nextPair() => _engine.nextMatch();
 
   /// Record a decision for the pair ([idA], [idB]) with [outcome].
@@ -71,8 +77,11 @@ class RoundService {
   /// Number of non-skip decisions recorded so far.
   int get decisionCount => _decisionCount;
 
-  /// True once [decisionCount] reaches [kDecisionsPerDomain].
-  bool get isDomainComplete => _decisionCount >= kDecisionsPerDomain;
+  /// True once [decisionCount] reaches [targetDecisions].
+  bool get isComplete => _decisionCount >= targetDecisions;
+
+  /// Alias for [isComplete] kept for household domain callers.
+  bool get isDomainComplete => isComplete;
 
   /// Snapshot the current engine state for persistence or merging.
   EloSession snapshot(String participantId) =>

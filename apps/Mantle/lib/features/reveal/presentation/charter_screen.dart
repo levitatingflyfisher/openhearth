@@ -244,7 +244,7 @@ class _CharterScreenState extends ConsumerState<CharterScreen> {
       child: Image.asset(
         deck.assetPath,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => ImagePlaceholderTile(imageId: id),
+        errorBuilder: (_, _, _) => ImagePlaceholderTile(imageId: id),
       ),
     );
   }

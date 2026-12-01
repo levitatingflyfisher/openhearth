@@ -5,6 +5,7 @@ import 'package:hatch/core/engine/engine_service.dart';
 import 'package:hatch/core/storage/app_database.dart';
 import 'package:hatch/features/nursery/domain/nursery_controller.dart';
 import 'package:hatch/shared/audio/sound_cue.dart';
+import 'package:hatch/shared/painters/cell_fill_sweep.dart';
 import 'package:hatch/shared/painters/shortfall_overflow.dart';
 import 'package:mastery_core/mastery_core.dart';
 
@@ -388,4 +389,114 @@ void main() {
       expect(booted.controller.displayFactors(spec), (8, 3));
     });
   });
+
+  test(
+    '5th consecutive miss on a derived fact inserts a prerequisite probe next',
+    () async {
+      final stepper = SteppingClock(DateTime(2026, 8, 10, 9));
+      await withClock(Clock(stepper.now), () async {
+        final booted = await boot(db);
+        final service = booted.service;
+        final controller = booted.controller;
+        const derivedFact = Fact(4, 7);
+        const componentFact = Fact(2, 7);
+
+        // Start 4x7 and bank 4 consecutive misses so the next miss triggers
+        // RecordResult.prerequisiteProbe for 2x7.
+        await service.completeVignette(Family.x2);
+        await service.record(
+          AnswerEvent(
+            fact: derivedFact,
+            direction: AskDirection.forward,
+            kind: EventKind.review,
+            rung: Rung.labeled,
+            correct: true,
+            latencyMs: 2500,
+            production: true,
+            at: clock.now(),
+          ),
+        );
+        for (var i = 0; i < 4; i++) {
+          await service.record(
+            AnswerEvent(
+              fact: derivedFact,
+              direction: AskDirection.forward,
+              kind: EventKind.review,
+              rung: Rung.labeled,
+              correct: false,
+              latencyMs: 3200,
+              production: true,
+              at: clock.now(),
+            ),
+          );
+        }
+
+        // Start round: 4x7 leads as a requeue debt.
+        controller.startRound();
+        expect(controller.current!.fact, derivedFact);
+        if (controller.phase == NurseryPhase.building) {
+          controller.constructionComplete();
+        }
+        controller.answerKeyPressed();
+        await controller.submitAnswer(
+          derivedFact.product + 1,
+          production: !controller.isChoice(controller.current!),
+        );
+        expect(controller.phase, NurseryPhase.feedbackMiss);
+        controller.feedbackDone();
+
+        // Prerequisite probe for 2x7 must be seated immediately next.
+        expect(controller.current, isNotNull);
+        expect(controller.current!.fact, componentFact);
+        expect(controller.current!.kind, EventKind.probe);
+      });
+    },
+  );
+
+  test(
+    'nursery sweepTier follows the engine personalized MotorBaseline',
+    () async {
+      var now = DateTime(2026, 8, 10, 9);
+      await withClock(Clock(() => now), () async {
+        final booted = await boot(db);
+        final service = booted.service;
+        final controller = booted.controller;
+
+        await service.completeVignette(Family.x2);
+        // Train MotorBaseline to a 1300ms motor floor -> 3000ms fast threshold.
+        for (var i = 0; i < 12; i++) {
+          now = now.add(const Duration(seconds: 5));
+          await service.record(
+            AnswerEvent(
+              fact: Fact(2, 2 + (i % 8)),
+              direction: AskDirection.forward,
+              kind: EventKind.review,
+              rung: Rung.bare,
+              correct: true,
+              latencyMs: 1300,
+              production: true,
+              at: now,
+            ),
+          );
+        }
+        expect(service.engine.fastThresholdMs, 3000);
+
+        // Advance one day so facts are due and start a round.
+        now = now.add(const Duration(days: 2));
+        controller.startRound();
+        if (controller.phase == NurseryPhase.building) {
+          controller.constructionComplete();
+        }
+        final spec = controller.current!;
+        // Answer after 2400ms: would have been medium under hardcoded 1600ms,
+        // but is fast for this learner's 3000ms personalized threshold.
+        now = now.add(const Duration(milliseconds: 2400));
+        controller.answerKeyPressed();
+        await controller.submitAnswer(spec.fact.product, production: true);
+
+        expect(controller.phase, NurseryPhase.feedbackCorrect);
+        expect(controller.sweepTier, SweepTier.fast);
+      });
+    },
+  );
 }

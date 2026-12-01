@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
-/// An opaque encrypted object stored or transferred through a [CourierTransport].
+/// An opaque encrypted object stored or transferred through a
+/// [MailboxRelayTransport].
 ///
 /// Transport plugins only see ciphertext [bytes], content hashes, and opaque
 /// sort keys. Plaintext household records never cross the transport boundary.
@@ -26,7 +27,7 @@ class CourierObject {
   final Map<String, String> metadata;
 }
 
-/// Summary returned by [CourierTransport.put].
+/// Summary returned by [MailboxRelayTransport.put].
 class CourierPutResult {
   const CourierPutResult({
     required this.key,
@@ -44,7 +45,7 @@ class CourierPutResult {
 }
 
 /// Negentropy-friendly lexicographic range listing returned by
-/// [CourierTransport.listRange].
+/// [MailboxRelayTransport.listRange].
 class CourierRangeListing {
   const CourierRangeListing({
     required this.lower,
@@ -63,7 +64,7 @@ class CourierRangeListing {
   int get count => keys.length;
 }
 
-/// Event emitted by [CourierTransport.watch] when encrypted objects arrive.
+/// Event emitted by [MailboxRelayTransport.watch] when encrypted objects arrive.
 enum CourierWatchEventKind { put, syncHint }
 
 class CourierWatchEvent {
@@ -82,17 +83,13 @@ class CourierWatchEvent {
   final String? sha256Hex;
 }
 
-/// Minimal universal 4-method transport plugin interface for OpenHearth Courier.
+/// Stateful, range-reconcilable encrypted KV mailbox contract for Courier
+/// blind relays ([BlindMailboxCourierTransport]) and offline folder bridges
+/// ([FolderBridgeTransport]).
 ///
-/// Every transport plugin (Blind Mailbox, LocalSend v2 LAN, Blossom BUD-01/02
-/// Relay, or Folder Bridge for S3/WebDAV/USB/Syncthing/Stove rclone mounts)
-/// implements only four verbs over opaque ciphertext objects:
-///
-/// 1. [put]       Store an encrypted object in [namespace].
-/// 2. [get]       Fetch an encrypted object by [key] from [namespace].
-/// 3. [listRange] Enumerate sorted keys and compute a Negentropy XOR fingerprint
-///                over `[lower, upper]`.
-/// 4. [watch]     Observe incoming encrypted object notifications in [namespace].
+/// Content-addressed blob stores (Blossom) and one-shot peer transfers
+/// (LocalSend v2) intentionally do NOT implement this interface; see
+/// [ContentBlobStore] and [PeerTransferTransport].
 abstract class CourierTransport {
   String get id;
   String get displayName;
@@ -113,6 +110,79 @@ abstract class CourierTransport {
   });
 
   Stream<CourierWatchEvent> watch(String namespace);
+
+  Future<void> close() async {}
+}
+
+/// Canonical alias emphasizing the stateful mailbox capability contract.
+typedef MailboxRelayTransport = CourierTransport;
+
+/// Result of uploading an immutable content-addressed blob to a
+/// [ContentBlobStore].
+class ContentBlobPutResult {
+  const ContentBlobPutResult({
+    required this.sha256Hex,
+    required this.bytesWritten,
+    required this.dedupHit,
+    required this.url,
+    required this.storeId,
+  });
+
+  final String sha256Hex;
+  final int bytesWritten;
+  final bool dedupHit;
+  final String url;
+  final String storeId;
+}
+
+/// Capability contract for immutable content-addressed blob storage such as
+/// standard BUD-01/BUD-02 Blossom HTTP servers.
+abstract class ContentBlobStore {
+  String get id;
+  String get displayName;
+
+  /// Uploads raw encrypted [bytes], returning its verified SHA-256 descriptor.
+  Future<ContentBlobPutResult> putBlob(
+    Uint8List bytes, {
+    String contentType = 'application/octet-stream',
+  });
+
+  /// Downloads and SHA-256-verifies a blob by its lowercase hex [sha256Hex].
+  Future<Uint8List?> getBlob(String sha256Hex);
+
+  Future<void> close() async {}
+}
+
+/// Result of pushing a single bundle to a peer over [PeerTransferTransport].
+class PeerTransferResult {
+  const PeerTransferResult({
+    required this.fileId,
+    required this.fileName,
+    required this.sha256Hex,
+    required this.bytesSent,
+    required this.transportId,
+  });
+
+  final String fileId;
+  final String fileName;
+  final String sha256Hex;
+  final int bytesSent;
+  final String transportId;
+}
+
+/// Capability contract for one-shot interactive peer file push protocols such
+/// as LocalSend v2.1 over local Wi-Fi.
+abstract class PeerTransferTransport {
+  String get id;
+  String get displayName;
+
+  /// Pushes one self-contained encrypted bundle to the remote peer.
+  Future<PeerTransferResult> pushBundle({
+    required String fileId,
+    required String fileName,
+    required Uint8List bytes,
+    String fileType = 'application/octet-stream',
+  });
 
   Future<void> close() async {}
 }

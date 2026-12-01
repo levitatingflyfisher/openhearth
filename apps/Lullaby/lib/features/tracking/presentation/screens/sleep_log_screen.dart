@@ -83,9 +83,7 @@ class _SleepLogScreenState extends ConsumerState<SleepLogScreen> {
       location: () => _location,
       startTime: _startTime,
       endTime: _endTime != null ? () => _endTime : () => null,
-      durationMinutes: _endTime != null
-          ? () => _endTime!.difference(_startTime).inMinutes
-          : () => null,
+      durationMinutes: _endTime != null ? () => null : null,
       notes: _notesController.text.isNotEmpty ? () => _notesController.text : () => null,
     );
     await ref.read(sleepControllerProvider.notifier).updateLog(updated);

@@ -1,7 +1,5 @@
 name: domovoi
-description: "Discernment \u2014 family cognition for family matters. A model-agnostic\
-  \ control plane for household AI: one Brain seam for apps, verified model acquisition,\
-  \ and the encrypted \"stove\" protocol to a home server."
+description: "Discernment: family cognition for family matters. A model-agnostic control plane for household AI: one Brain interface for apps, verified model acquisition, and the encrypted \"stove\" protocol to a home server."
 version: 0.1.0
 repository: https://github.com/levitatingflyfisher/DomovoiDiscernment
 environment:

@@ -1,7 +1,8 @@
 import 'tuning.dart';
+import 'views.dart';
 
 /// Rolling estimate of the child's motor (keypress) time, learned from her
-/// own fastest reliable production answers — no calibration mini-game
+/// own fastest reliable production answers, with no calibration mini-game
 /// (law 3). The fast threshold is recall budget + this baseline.
 class MotorBaseline {
   MotorBaseline(this._tuning);
@@ -20,8 +21,8 @@ class MotorBaseline {
     }
   }
 
-  /// Median of the 5 fastest samples: "fastest reliable" — a single fluke
-  /// tap cannot set the baseline, slow deliberation cannot inflate it.
+  /// Median of the 5 fastest samples: "fastest reliable" so a single fluke
+  /// tap cannot set the baseline and slow deliberation cannot inflate it.
   int baselineMs() {
     if (samples.length < _tuning.motorMinSamples) {
       return _tuning.defaultMotorMs;
@@ -37,7 +38,29 @@ class MotorBaseline {
     _tuning.fastThresholdMaxMs,
   );
 
-  Map<String, Object?> toMap() => {'samples': samples};
+  /// Classifies [latencyMs] against this learner's personalized fast threshold:
+  /// - [SpeedTier.fast]: at or below [fastThresholdMs]
+  /// - [SpeedTier.medium]: deliberate recall up to 1.6x [fastThresholdMs]
+  /// - [SpeedTier.slow]: extended deliberation
+  SpeedTier classifyLatency(
+    int? latencyMs, {
+    SpeedTier untimedFallback = SpeedTier.slow,
+  }) {
+    if (latencyMs == null) {
+      return untimedFallback;
+    }
+    final fastCut = fastThresholdMs();
+    if (latencyMs <= fastCut) {
+      return SpeedTier.fast;
+    }
+    final mediumCut = (fastCut * 1.6).round();
+    if (latencyMs <= mediumCut) {
+      return SpeedTier.medium;
+    }
+    return SpeedTier.slow;
+  }
+
+  Map<String, Object?> toMap() => {'samples': List<int>.of(samples)};
 
   void restore(Map<String, Object?> map) {
     samples

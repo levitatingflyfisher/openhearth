@@ -20,11 +20,12 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final (a, b) = await tester.runAsync(() async {
+    final (a, _) = await tester.runAsync(() async {
       final pair = await h.couple();
       await h.rankedSession(complete: false);
       return pair;
     }).then((v) => v!);
+    final roundId = (await tester.runAsync(() => h.roundIdOf(a)))!;
     final inProgress = (await tester.runAsync(h.sessions.getAllSessions))!
         .firstWhere((s) => !s.isComplete)
         .id;
@@ -38,7 +39,7 @@ void main() {
       '/pool-config',
       '/matchup/$inProgress',
       '/results/solo/$a',
-      '/results/couple?a=$a&b=$b',
+      '/results/couple/$roundId',
       '/name/${NavHarness.idOf('Cyrus')}?a=$a',
       '/shortlist',
       '/settings',

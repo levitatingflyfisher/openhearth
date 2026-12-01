@@ -123,7 +123,8 @@ void main() {
     });
 
     test('WITHOUT alignments, pause stores raw tMs in player_positions '
-        '— and never invents a Position row', () async {
+        'and mirrors audioMs into unified Positions for eviction immunity',
+        () async {
       final work = await seedEpisode();
       await controller.playWork(work);
       player.emitPosition(const Duration(seconds: 90));
@@ -133,8 +134,12 @@ void main() {
       final raw = await db.feedsDao
           .playerPosition(profileId: profileId, workId: work.id);
       expect(raw!.tMs, 90000);
-      expect(await db.spineDao.position(profileId: profileId, workId: work.id),
-          isNull);
+      final unified =
+          await db.spineDao.position(profileId: profileId, workId: work.id);
+      expect(unified, isNotNull);
+      expect(unified!.audioMs, 90000);
+      expect(unified.audioFileIdx, 0);
+      expect(unified.lastModality, 'listen');
     });
 
     test('WITH alignments, pause projects time→segmentIdx and writes the '

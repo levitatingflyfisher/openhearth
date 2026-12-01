@@ -39,6 +39,17 @@ class CheckinRepository {
   Future<List<Checkin>> getAll() async =>
       (await _db.select(_db.checkins).get()).map(_fromRow).toList();
 
+  Stream<List<Checkin>> watchSince(DateTime date) => (_db.select(_db.checkins)
+        ..where((t) => t.date.isBiggerOrEqualValue(date))
+        ..orderBy([(t) => OrderingTerm(expression: t.date)]))
+      .watch()
+      .map((rows) => rows.map(_fromRow).toList());
+
+  Stream<List<Checkin>> watchAll() => _db
+      .select(_db.checkins)
+      .watch()
+      .map((rows) => rows.map(_fromRow).toList());
+
   CheckinsCompanion _toCompanion(Checkin c) => CheckinsCompanion.insert(
         interventionId: c.interventionId,
         // Store the date-only key so a caller that passes a timestamped date

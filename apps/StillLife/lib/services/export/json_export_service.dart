@@ -213,6 +213,7 @@ class JsonExportService {
     'nodeId': p.nodeId,
     'hlc': p.hlc,
     'isDeleted': p.isDeleted,
+    'deletedWithItemAt': p.deletedWithItemAt?.toIso8601String(),
   };
 
   Map<String, dynamic> _receiptToMap(Receipt r) => {
@@ -315,5 +316,6 @@ class JsonExportService {
     'nodeId': a.nodeId,
     'hlc': a.hlc,
     'isDeleted': a.isDeleted,
+    'deletedWithItemAt': a.deletedWithItemAt?.toIso8601String(),
   };
 }

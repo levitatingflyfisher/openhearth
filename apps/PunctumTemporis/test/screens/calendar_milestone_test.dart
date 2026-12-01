@@ -52,7 +52,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.buildTheme(Brightness.light, Colors.green),
-      home: CalendarScreen(storageService: storage, onThemeChanged: (_, __) {}),
+      home: CalendarScreen(storageService: storage, onThemeChanged: (_, _) {}),
     ));
     await tester.pumpAndSettle();
   }

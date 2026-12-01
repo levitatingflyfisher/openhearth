@@ -22,8 +22,9 @@ import 'package:sundial/core/providers/retry_policy.dart';
 
 part 'core_providers.g.dart';
 
-/// Sentinel profile ID meaning "all profiles simultaneously".
-/// When the timer stops with this ID, one session per profile is saved.
+/// UI selection sentinel meaning the shared household ("Everyone") scope.
+/// Sessions logged under this selection are saved with `profileId = null`
+/// and `scope = SessionScope.household`.
 const kEveryoneProfileId = 'everyone';
 
 // Seeded from main() before ProviderScope

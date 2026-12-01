@@ -30,7 +30,7 @@ Widget _detail(String id, ContentLibrary library, {double textScale = 1.0}) =>
       overrides: [
         contentLibraryProvider.overrideWith((ref) => library),
         habitStatesByIdProvider
-            .overrideWith((ref) async => <String, HabitState>{}),
+            .overrideWith((ref) => Stream.value(<String, HabitState>{})),
       ],
       child: MaterialApp(
         theme: AppTheme.light,
@@ -120,7 +120,7 @@ void main() {
       overrides: [
         contentLibraryProvider.overrideWith((ref) => library),
         habitStatesByIdProvider
-            .overrideWith((ref) async => <String, HabitState>{}),
+            .overrideWith((ref) => Stream.value(<String, HabitState>{})),
         habitStateRepositoryProvider
             .overrideWithValue(_ThrowingHabitRepo(db)),
       ],

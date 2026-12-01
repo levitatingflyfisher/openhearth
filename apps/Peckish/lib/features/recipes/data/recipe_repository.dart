@@ -6,11 +6,9 @@ import 'package:peckish/features/food/domain/macro_set.dart';
 import 'package:peckish/features/recipes/domain/recipe.dart';
 import 'package:peckish/features/sync/data/sync_clock.dart';
 
-/// The recipe box — full CRUD; ingredient lists replace wholesale on update
-/// (editing a recipe is a re-declaration, not a diff). Household-shared:
-/// recipe rows are HLC-stamped and deletes tombstone the parent (ingredients
-/// travel with their recipe, so a tombstoned recipe's lines are dropped —
-/// only the tombstone itself needs to survive).
+/// The recipe box: full CRUD with per-ingredient CRDT stamps and tombstones so
+/// concurrent recipe metadata edits and ingredient edits merge cleanly across
+/// household devices instead of clobbering one another.
 class RecipeRepository {
   RecipeRepository(this._db);
 
@@ -19,21 +17,66 @@ class RecipeRepository {
   SyncClock get _clock => SyncClock.of(_db);
 
   Future<void> create(Recipe recipe) async {
-    final row = await _stamped(_recipeRow(recipe));
+    final s = await _clock.stamp();
+    final row = _recipeRow(recipe).copyWith(
+      hlc: Value(s.hlc),
+      nodeId: Value(s.nodeId),
+      isDeleted: const Value(false),
+    );
     await _db.transaction(() async {
       await _db.into(_db.recipes).insert(row);
-      await _insertIngredients(recipe.id, recipe.ingredients);
+      await _upsertIngredients(
+        recipe.id,
+        recipe.ingredients,
+        stamp: s,
+        existingById: const {},
+      );
     });
   }
 
   Future<void> update(Recipe recipe) async {
-    final row = await _stamped(_recipeRow(recipe));
+    final s = await _clock.stamp();
     await _db.transaction(() async {
-      await _db.update(_db.recipes).replace(row);
-      await (_db.delete(_db.recipeIngredients)
+      final existingParent = await (_db.select(_db.recipes)
+            ..where((r) => r.id.equals(recipe.id)))
+          .getSingleOrNull();
+      final parentChanged = existingParent == null ||
+          existingParent.isDeleted ||
+          existingParent.hlc == null ||
+          !_sameParentFields(existingParent, recipe);
+      if (parentChanged) {
+        final row = _recipeRow(recipe).copyWith(
+          hlc: Value(s.hlc),
+          nodeId: Value(s.nodeId),
+          isDeleted: const Value(false),
+        );
+        await _db.into(_db.recipes).insertOnConflictUpdate(row);
+      }
+
+      final existingChildren = await (_db.select(_db.recipeIngredients)
             ..where((i) => i.recipeId.equals(recipe.id)))
-          .go();
-      await _insertIngredients(recipe.id, recipe.ingredients);
+          .get();
+      final existingById = {for (final c in existingChildren) c.id: c};
+      final incomingIds = {for (final item in recipe.ingredients) item.id};
+
+      await _upsertIngredients(
+        recipe.id,
+        recipe.ingredients,
+        stamp: s,
+        existingById: existingById,
+      );
+
+      for (final child in existingChildren) {
+        if (!child.isDeleted && !incomingIds.contains(child.id)) {
+          await (_db.update(_db.recipeIngredients)
+                ..where((i) => i.id.equals(child.id)))
+              .write(RecipeIngredientsCompanion(
+            isDeleted: const Value(true),
+            hlc: Value(s.hlc),
+            nodeId: Value(s.nodeId),
+          ));
+        }
+      }
     });
   }
 
@@ -50,9 +93,13 @@ class RecipeRepository {
   Future<void> delete(String id) async {
     final s = await _clock.stamp();
     await _db.transaction(() async {
-      await (_db.delete(_db.recipeIngredients)
-            ..where((i) => i.recipeId.equals(id)))
-          .go();
+      await (_db.update(_db.recipeIngredients)
+            ..where((i) => i.recipeId.equals(id) & i.isDeleted.equals(false)))
+          .write(RecipeIngredientsCompanion(
+        isDeleted: const Value(true),
+        hlc: Value(s.hlc),
+        nodeId: Value(s.nodeId),
+      ));
       await (_db.update(_db.recipes)..where((r) => r.id.equals(id)))
           .write(RecipesCompanion(
         isDeleted: const Value(true),
@@ -62,24 +109,38 @@ class RecipeRepository {
     });
   }
 
-  /// Undo for [delete]: re-seats the recipe captured before the delete,
-  /// ingredients and all (delete dropped the ingredient rows), with a fresh
+  /// Undo for [delete]: restores the recipe and its ingredients with a fresh
   /// stamp so the restore wins the household merge over the tombstone.
   Future<void> restore(Recipe recipe) async {
-    final row = await _stamped(
-        _recipeRow(recipe).copyWith(isDeleted: const Value(false)));
+    final s = await _clock.stamp();
+    final row = _recipeRow(recipe).copyWith(
+      hlc: Value(s.hlc),
+      nodeId: Value(s.nodeId),
+      isDeleted: const Value(false),
+    );
     await _db.transaction(() async {
       await _db.into(_db.recipes).insertOnConflictUpdate(row);
-      await (_db.delete(_db.recipeIngredients)
+      final incomingIds = {for (final item in recipe.ingredients) item.id};
+      for (final (index, item) in recipe.ingredients.indexed) {
+        await _db.into(_db.recipeIngredients).insertOnConflictUpdate(
+              _ingredientCompanion(recipe.id, index, item, s),
+            );
+      }
+      final existingChildren = await (_db.select(_db.recipeIngredients)
             ..where((i) => i.recipeId.equals(recipe.id)))
-          .go();
-      await _insertIngredients(recipe.id, recipe.ingredients);
+          .get();
+      for (final child in existingChildren) {
+        if (!child.isDeleted && !incomingIds.contains(child.id)) {
+          await (_db.update(_db.recipeIngredients)
+                ..where((i) => i.id.equals(child.id)))
+              .write(RecipeIngredientsCompanion(
+            isDeleted: const Value(true),
+            hlc: Value(s.hlc),
+            nodeId: Value(s.nodeId),
+          ));
+        }
+      }
     });
-  }
-
-  Future<RecipesCompanion> _stamped(RecipesCompanion row) async {
-    final s = await _clock.stamp();
-    return row.copyWith(hlc: Value(s.hlc), nodeId: Value(s.nodeId));
   }
 
   Future<Recipe?> byId(String id) async {
@@ -88,7 +149,7 @@ class RecipeRepository {
         .getSingleOrNull();
     if (row == null) return null;
     final items = await (_db.select(_db.recipeIngredients)
-          ..where((i) => i.recipeId.equals(id))
+          ..where((i) => i.recipeId.equals(id) & i.isDeleted.equals(false))
           ..orderBy([(i) => OrderingTerm.asc(i.position)]))
         .get();
     return _toDomain(row, items);
@@ -101,6 +162,7 @@ class RecipeRepository {
     if (!includeArchived) q.where((r) => r.archived.equals(false));
     final rows = await q.get();
     final items = await (_db.select(_db.recipeIngredients)
+          ..where((i) => i.isDeleted.equals(false))
           ..orderBy([(i) => OrderingTerm.asc(i.position)]))
         .get();
     final byRecipe = <String, List<RecipeIngredientRow>>{};
@@ -112,30 +174,89 @@ class RecipeRepository {
     ];
   }
 
-  Stream<List<Recipe>> watchAll() =>
-      (_db.select(_db.recipes)).watch().asyncMap((_) => getAll());
+  Stream<List<Recipe>> watchAll() => _db
+      .customSelect(
+        'SELECT 1',
+        readsFrom: {_db.recipes, _db.recipeIngredients},
+      )
+      .watch()
+      .asyncMap((_) => getAll());
 
-  Future<void> _insertIngredients(
-      String recipeId, List<RecipeIngredient> items) async {
+  Future<void> _upsertIngredients(
+    String recipeId,
+    List<RecipeIngredient> items, {
+    required ({String hlc, String nodeId}) stamp,
+    required Map<String, RecipeIngredientRow> existingById,
+  }) async {
     for (final (index, item) in items.indexed) {
-      await _db.into(_db.recipeIngredients).insert(RecipeIngredientsCompanion(
-            id: Value(item.id),
-            recipeId: Value(recipeId),
-            position: Value(index),
-            line: Value(item.text),
-            foodKind: Value(item.food == null
-                ? null
-                : FoodKindDb.values[item.food!.kind.index]),
-            usdaFdcId: Value(item.food?.usdaFdcId),
-            customFoodId: Value(item.food?.customFoodId),
-            grams: Value(item.grams),
-            kcal: Value(item.macros?.kcal),
-            proteinG: Value(item.macros?.proteinG),
-            carbG: Value(item.macros?.carbG),
-            fatG: Value(item.macros?.fatG),
-          ));
+      final existing = existingById[item.id];
+      if (existing != null &&
+          !existing.isDeleted &&
+          existing.hlc != null &&
+          _sameIngredientFields(existing, index, item)) {
+        continue;
+      }
+      await _db.into(_db.recipeIngredients).insertOnConflictUpdate(
+            _ingredientCompanion(recipeId, index, item, stamp),
+          );
     }
   }
+
+  static RecipeIngredientsCompanion _ingredientCompanion(
+    String recipeId,
+    int position,
+    RecipeIngredient item,
+    ({String hlc, String nodeId}) stamp,
+  ) =>
+      RecipeIngredientsCompanion(
+        id: Value(item.id),
+        recipeId: Value(recipeId),
+        position: Value(position),
+        line: Value(item.text),
+        foodKind: Value(item.food == null
+            ? null
+            : FoodKindDb.values[item.food!.kind.index]),
+        usdaFdcId: Value(item.food?.usdaFdcId),
+        customFoodId: Value(item.food?.customFoodId),
+        grams: Value(item.grams),
+        kcal: Value(item.macros?.kcal),
+        proteinG: Value(item.macros?.proteinG),
+        carbG: Value(item.macros?.carbG),
+        fatG: Value(item.macros?.fatG),
+        hlc: Value(stamp.hlc),
+        nodeId: Value(stamp.nodeId),
+        isDeleted: const Value(false),
+      );
+
+  static bool _sameParentFields(RecipeRow existing, Recipe recipe) =>
+      existing.title == recipe.title &&
+      existing.servings == recipe.servings &&
+      existing.sourceUrl == recipe.sourceUrl &&
+      existing.instructions == recipe.instructions &&
+      existing.declaredKcal == recipe.declaredPerServing?.kcal &&
+      existing.declaredProteinG == recipe.declaredPerServing?.proteinG &&
+      existing.declaredCarbG == recipe.declaredPerServing?.carbG &&
+      existing.declaredFatG == recipe.declaredPerServing?.fatG &&
+      existing.archived == recipe.archived;
+
+  static bool _sameIngredientFields(
+    RecipeIngredientRow existing,
+    int position,
+    RecipeIngredient item,
+  ) =>
+      existing.position == position &&
+      existing.line == item.text &&
+      existing.foodKind ==
+          (item.food == null
+              ? null
+              : FoodKindDb.values[item.food!.kind.index]) &&
+      existing.usdaFdcId == item.food?.usdaFdcId &&
+      existing.customFoodId == item.food?.customFoodId &&
+      existing.grams == item.grams &&
+      existing.kcal == item.macros?.kcal &&
+      existing.proteinG == item.macros?.proteinG &&
+      existing.carbG == item.macros?.carbG &&
+      existing.fatG == item.macros?.fatG;
 
   static RecipesCompanion _recipeRow(Recipe r) => RecipesCompanion(
         id: Value(r.id),

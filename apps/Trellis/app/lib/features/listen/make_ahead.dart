@@ -137,15 +137,23 @@ class AheadBook {
   }
 }
 
-/// Reads the record. One of the wrong shape is set aside and the record
-/// starts empty: a bad value must never stop the app from opening.
+/// Reads the record from `jobs` (falling back to legacy `device_settings` if
+/// present). One of the wrong shape is set aside and the record starts empty.
 Future<AheadBook> readAheadBook(AppDatabase db) async {
-  final raw = await db.deviceSettingsDao.read(makeAheadKey);
+  var raw = await db.jobsDao.readQueueState(makeAheadKey);
+  if (raw == null) {
+    final legacy = await db.deviceSettingsDao.read(makeAheadKey);
+    if (legacy != null) {
+      raw = legacy;
+      await db.jobsDao.writeQueueState(makeAheadKey, legacy);
+      await db.deviceSettingsDao.clear(makeAheadKey);
+    }
+  }
   if (raw == null) return AheadBook();
   final book = AheadBook.decode(raw);
   if (book != null) return book;
-  await db.deviceSettingsDao.write('$makeAheadKey-unreadable', raw);
-  await db.deviceSettingsDao.clear(makeAheadKey);
+  await db.jobsDao.writeQueueState('$makeAheadKey-unreadable', raw);
+  await db.jobsDao.clearQueueState(makeAheadKey);
   return AheadBook();
 }
 

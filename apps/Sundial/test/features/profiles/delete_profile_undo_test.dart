@@ -5,6 +5,7 @@ import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/profiles/data/local_profiles_repository.dart';
 import 'package:sundial/features/profiles/data/profiles_dao.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 
 /// Removing a person is a deliberate tap, so under the fleet delete ruling
 /// it happens at once and offers Undo. Undo must put back exactly what the
@@ -67,5 +68,43 @@ void main() {
 
   test('deleting a profile that does not exist returns null', () async {
     expect(await repo.deleteProfile('nobody'), isNull);
+  });
+
+  test(
+      'deleting a profile marks its sessions unassigned so surviving members '
+      'totals are not inflated while household totals stay intact', () async {
+    final sessionsDao = SessionsDao(db);
+    await repo.createProfile(name: 'Mom', colorValue: 0xFF0000FF);
+    final allProfiles = await ProfilesDao(db).getAll();
+    final dad = allProfiles.firstWhere((p) => p.name == 'Dad');
+    final mom = allProfiles.firstWhere((p) => p.name == 'Mom');
+
+    await addSession('dad-solo', dad.id); // 1h Dad solo
+    await addSession('mom-solo', mom.id); // 1h Mom solo
+    await addSession('family', null); // 1h Everyone household
+
+    final deleted = await repo.deleteProfile(dad.id);
+    expect(deleted, isNotNull);
+
+    final dadSession = (await sessionsDao.watchAll().first)
+        .firstWhere((s) => s.id == 'dad-solo');
+    expect(dadSession.profileId, isNull);
+    expect(dadSession.scope, SessionScope.unassigned);
+
+    // Mom's personal view includes Mom (1h) + Everyone (1h) = 2h,
+    // NOT Dad's unassigned solo session.
+    expect(await sessionsDao.watchAllTimeSecondsFiltered(mom.id).first, 7200);
+    final momList = await sessionsDao.watchAllFiltered(mom.id).first;
+    expect(momList.map((s) => s.id), unorderedEquals(['mom-solo', 'family']));
+
+    // Household-wide total still preserves all 3h.
+    expect(await sessionsDao.watchAllTimeSecondsFiltered(null).first, 10800);
+
+    // Undo restores Dad's session back to profile scope.
+    await repo.restoreProfile(deleted!);
+    final restoredDadSession = (await sessionsDao.watchAll().first)
+        .firstWhere((s) => s.id == 'dad-solo');
+    expect(restoredDadSession.profileId, dad.id);
+    expect(restoredDadSession.scope, SessionScope.profile);
   });
 }

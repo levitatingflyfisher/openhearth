@@ -14,7 +14,7 @@ export async function fetchCheckoutSession(
   fetchImpl: typeof fetch = fetch,
 ): Promise<CheckoutSession> {
   const res = await fetchImpl(
-    `https://api.stripe.com/v1/checkout/sessions/${sessionId}`,
+    `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
     { headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}` } },
   );
   if (!res.ok) throw new Error(`stripe ${res.status}`);

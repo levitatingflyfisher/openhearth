@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:drift/drift.dart' show Value;
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 
 /// Parsed payload from a Sundial JSON backup.
 class ImportPayload {
@@ -90,15 +91,28 @@ class JsonImporter {
     // Clamp to the capture-path invariant [0, 86400] (a day) so an out-of-range
     // imported value can't poison stats.
     final clampedDur = dur < 0 ? 0 : (dur > 86400 ? 86400 : dur);
+    final profileId = version >= 2 && raw['profile_id'] is String
+        ? raw['profile_id'] as String
+        : null;
+    final rawScope = raw['scope'];
+    final String scope;
+    if (profileId != null) {
+      scope = SessionScope.profile;
+    } else if (rawScope is String &&
+        (rawScope == SessionScope.household ||
+            rawScope == SessionScope.unassigned)) {
+      scope = rawScope;
+    } else {
+      scope = SessionScope.household;
+    }
     return Session(
       id: id,
       startTime: start,
       endTime: end,
       durationSecs: clampedDur,
       dateDay: dateDay,
-      profileId: version >= 2 && raw['profile_id'] is String
-          ? raw['profile_id'] as String
-          : null,
+      profileId: profileId,
+      scope: scope,
       notes: raw['notes'] is String ? raw['notes'] as String : null,
       locationLabel: null,
       lat: null,

@@ -1,13 +1,32 @@
 import 'dart:convert';
 
+import 'package:crdt/crdt.dart';
 import 'package:drift/drift.dart';
 import 'package:peckish/core/storage/app_database.dart';
 import 'package:peckish/features/sync/data/sync_clock.dart';
 
+/// Result of a bounded tombstone compaction pass on [SyncEngine].
+class TombstoneCompactionResult {
+  const TombstoneCompactionResult({
+    required this.cutoff,
+    required this.prunedByTable,
+  });
+
+  /// Tombstones with HLC timestamps strictly earlier than this UTC instant
+  /// were eligible for pruning.
+  final DateTime cutoff;
+
+  /// Number of physically deleted tombstone rows per SQLite table name.
+  final Map<String, int> prunedByTable;
+
+  int get totalPruned =>
+      prunedByTable.values.fold(0, (sum, count) => sum + count);
+}
+
 /// The payload exchanged between two Peckish households during a sync.
 ///
-/// `data` carries the five household-SHARED sections (custom foods, saved
-/// meals + items, recipes + ingredients, plan entries, grocery items) as raw
+/// `data` carries the household-shared sections (custom foods, saved meals +
+/// items, recipes + ingredients, plan entries, grocery items) as raw
 /// storage-shaped rows with their sync metadata. The diary and targets are
 /// NEVER here: the kitchen is shared, the plate is yours.
 class SyncChangeset {
@@ -75,6 +94,17 @@ class SyncEngine {
 
   static const int _sqlInChunkSize = 500;
 
+  /// Default retention window before tombstones become eligible for physical
+  /// deletion via [compactTombstones]. Thirty days covers typical offline
+  /// household sync intervals while keeping sync snapshots bounded over years
+  /// of use. Devices offline longer than the retention window should restore
+  /// from an encrypted backup or re-pair cleanly.
+  static const Duration defaultTombstoneRetention = Duration(days: 30);
+
+  /// Default per-run cap on deleted rows during [compactTombstones] so a large
+  /// historical backlog never stalls SQLite or the UI.
+  static const int defaultCompactionBatchLimit = 500;
+
   // ── Build ────────────────────────────────────────────────────────────────
 
   Future<SyncChangeset> buildChangeset() async {
@@ -115,6 +145,7 @@ class SyncEngine {
               'fatG': r.fatG,
               'createdAt': r.createdAt.toIso8601String(),
               'archived': r.archived,
+              'barcode': r.barcode,
               ..._meta(r.hlc, r.nodeId, r.isDeleted),
             },
         ],
@@ -144,6 +175,7 @@ class SyncEngine {
                     'proteinG': i.proteinG,
                     'carbG': i.carbG,
                     'fatG': i.fatG,
+                    ..._meta(i.hlc, i.nodeId, i.isDeleted),
                   },
               ],
             },
@@ -178,6 +210,7 @@ class SyncEngine {
                     'proteinG': i.proteinG,
                     'carbG': i.carbG,
                     'fatG': i.fatG,
+                    ..._meta(i.hlc, i.nodeId, i.isDeleted),
                   },
               ],
             },
@@ -201,6 +234,9 @@ class SyncEngine {
               'name': r.name,
               'aisle': r.aisle.index,
               'checked': r.checked,
+              'dismissed': r.dismissed,
+              'tripHlc': r.tripHlc,
+              'tripNodeId': r.tripNodeId,
               'manual': r.manual,
               'sourceRecipeId': r.sourceRecipeId,
               'createdAt': r.createdAt.toIso8601String(),
@@ -247,11 +283,136 @@ class SyncEngine {
     await _db.transaction(() async {
       await run(_db.customFoods);
       await run(_db.savedMeals);
+      await run(_db.savedMealItems);
       await run(_db.recipes);
+      await run(_db.recipeIngredients);
       await run(_db.planEntries);
       await run(_db.groceryItems);
     });
     return stamped;
+  }
+
+  /// Physically prunes expired tombstones (`is_deleted = 1`) whose HLC
+  /// timestamp is strictly older than `(now ?? DateTime.now()) - retention`,
+  /// up to [maxRows] total rows across all synced tables.
+  ///
+  /// Live rows, unstamped rows, malformed HLCs, and tombstones within the
+  /// retention window are never pruned. Child tables are compacted before
+  /// parent tables, and a tombstoned parent is skipped if any child row still
+  /// references it so SQLite foreign-key constraints are always respected.
+  Future<TombstoneCompactionResult> compactTombstones({
+    DateTime? now,
+    Duration retention = defaultTombstoneRetention,
+    int maxRows = defaultCompactionBatchLimit,
+  }) async {
+    if (retention.isNegative) {
+      throw ArgumentError.value(
+          retention, 'retention', 'Retention duration must be non-negative');
+    }
+    if (maxRows < 0) {
+      throw ArgumentError.value(
+          maxRows, 'maxRows', 'Batch limit must be non-negative');
+    }
+    final cutoff = (now ?? DateTime.now()).toUtc().subtract(retention);
+    final prunedByTable = <String, int>{};
+    var remaining = maxRows;
+
+    Future<void> pruneTable(
+      TableInfo table, {
+      TableInfo? referencingChildTable,
+      String? childForeignKeyColumn,
+    }) async {
+      if (remaining <= 0) {
+        prunedByTable[table.actualTableName] = 0;
+        return;
+      }
+      final candidates = await _db
+          .customSelect(
+            'SELECT id, hlc FROM ${table.actualTableName} '
+            'WHERE is_deleted = 1 AND hlc IS NOT NULL',
+          )
+          .get();
+      if (candidates.isEmpty) {
+        prunedByTable[table.actualTableName] = 0;
+        return;
+      }
+
+      Set<String> protectedParentIds = const {};
+      if (referencingChildTable != null && childForeignKeyColumn != null) {
+        final refs = await _db
+            .customSelect(
+              'SELECT DISTINCT $childForeignKeyColumn AS pid '
+              'FROM ${referencingChildTable.actualTableName}',
+            )
+            .get();
+        protectedParentIds = {
+          for (final r in refs) ?r.readNullable<String>('pid'),
+        };
+      }
+
+      final toDelete = <String>[];
+      for (final row in candidates) {
+        if (toDelete.length >= remaining) break;
+        final id = row.read<String>('id');
+        if (protectedParentIds.contains(id)) continue;
+        final rawHlc = row.readNullable<String>('hlc');
+        if (rawHlc == null || rawHlc.isEmpty) continue;
+        final Hlc parsed;
+        try {
+          parsed = Hlc.parse(rawHlc);
+        } catch (_) {
+          continue;
+        }
+        if (parsed.dateTime.isBefore(cutoff)) {
+          toDelete.add(id);
+        }
+      }
+
+      if (toDelete.isEmpty) {
+        prunedByTable[table.actualTableName] = 0;
+        return;
+      }
+
+      await _db.batch((b) {
+        for (var i = 0; i < toDelete.length; i += _sqlInChunkSize) {
+          final end = (i + _sqlInChunkSize < toDelete.length)
+              ? i + _sqlInChunkSize
+              : toDelete.length;
+          final chunk = toDelete.sublist(i, end);
+          final placeholders = List.filled(chunk.length, '?').join(', ');
+          b.customStatement(
+            'DELETE FROM ${table.actualTableName} WHERE id IN ($placeholders)',
+            chunk,
+          );
+        }
+      });
+      _db.markTablesUpdated({table});
+      prunedByTable[table.actualTableName] = toDelete.length;
+      remaining -= toDelete.length;
+    }
+
+    await _db.transaction(() async {
+      await pruneTable(_db.savedMealItems);
+      await pruneTable(
+        _db.savedMeals,
+        referencingChildTable: _db.savedMealItems,
+        childForeignKeyColumn: 'meal_id',
+      );
+      await pruneTable(_db.recipeIngredients);
+      await pruneTable(
+        _db.recipes,
+        referencingChildTable: _db.recipeIngredients,
+        childForeignKeyColumn: 'recipe_id',
+      );
+      await pruneTable(_db.customFoods);
+      await pruneTable(_db.planEntries);
+      await pruneTable(_db.groceryItems);
+    });
+
+    return TombstoneCompactionResult(
+      cutoff: cutoff,
+      prunedByTable: prunedByTable,
+    );
   }
 
   // ── Apply ────────────────────────────────────────────────────────────────
@@ -340,8 +501,14 @@ class SyncEngine {
     return toUpsert.length;
   }
 
-  /// Batched section applier for parent + wholesale-replaced child tables
-  /// (savedMeals + savedMealItems, recipes + recipeIngredients).
+  /// Batched section applier for parent + child CRDT tables
+  /// (`savedMeals` + `savedMealItems`, `recipes` + `recipeIngredients`).
+  ///
+  /// Parents and children merge independently by per-row HLC so a concurrent
+  /// parent edit (rename, instructions) and child edit (add/edit/remove an
+  /// ingredient or item) on two devices both survive. Falls back to wholesale
+  /// child replacement only when receiving a legacy peer payload whose child
+  /// rows carry no per-child sync metadata.
   Future<int> _applySectionWithChildren<T extends Table, R, C extends Table, CR>(
     Object? section,
     TableInfo<T, R> table,
@@ -352,57 +519,112 @@ class SyncEngine {
     required Insertable<CR> Function(
       String parentId,
       String childId,
-      Map<String, dynamic> item,
-    ) toChildCompanion,
+      Map<String, dynamic> item, {
+      String? fallbackHlc,
+      String? fallbackNodeId,
+    }) toChildCompanion,
   }) async {
     final remoteRows = _rows(section).toList();
     if (remoteRows.isEmpty) return 0;
 
-    final localHlcs = await _prefetchHlcs(table);
-    final toUpsert = <Insertable<R>>[];
-    final winningParentIds = <String>[];
-    final childrenByParent = <String, List<Insertable<CR>>>{};
+    final localParentHlcs = await _prefetchHlcs(table);
+    final localChildHlcs = await _prefetchHlcs(childTable);
+    final parentsToUpsert = <Insertable<R>>[];
+    final childrenToUpsert = <Insertable<CR>>[];
+    final legacyWholesaleParentIds = <String>[];
     var applied = 0;
 
     for (final row in remoteRows) {
       final id = row['id'] as String?;
       if (id == null) continue;
-      final remoteHlc = row['hlc'] as String?;
-      final localExists = localHlcs.containsKey(id);
-      if (!_wins(remoteHlc, localExists ? localHlcs[id] : null, localExists)) {
+      final remoteParentHlc = row['hlc'] as String?;
+      final remoteParentNodeId = row['nodeId'] as String?;
+      final localParentExists = localParentHlcs.containsKey(id);
+      final parentWins = _wins(
+        remoteParentHlc,
+        localParentExists ? localParentHlcs[id] : null,
+        localParentExists,
+      );
+      if (parentWins) {
+        localParentHlcs[id] = remoteParentHlc;
+        parentsToUpsert.add(toCompanion(id, row));
+        applied++;
+      }
+
+      if (!localParentExists && !parentWins) {
         continue;
       }
-      localHlcs[id] = remoteHlc;
-      toUpsert.add(toCompanion(id, row));
-      winningParentIds.add(id);
-      childrenByParent[id] = [
-        for (final item in _rows(row[childrenKey]))
-          toChildCompanion(
-            id,
-            item['id'] as String? ?? '${id}_${applied}_i',
-            item,
-          ),
-      ];
-      applied++;
+
+      final remoteChildren = _rows(row[childrenKey]).toList();
+      final hasChildSyncMeta = remoteChildren.any(
+        (c) => c.containsKey('hlc') || c.containsKey('isDeleted'),
+      );
+
+      if (hasChildSyncMeta) {
+        for (final item in remoteChildren) {
+          final childId = item['id'] as String?;
+          if (childId == null) continue;
+          final remoteChildHlc = item['hlc'] as String?;
+          final localChildExists = localChildHlcs.containsKey(childId);
+          if (!_wins(
+            remoteChildHlc,
+            localChildExists ? localChildHlcs[childId] : null,
+            localChildExists,
+          )) {
+            continue;
+          }
+          localChildHlcs[childId] = remoteChildHlc;
+          childrenToUpsert.add(
+            toChildCompanion(
+              id,
+              childId,
+              item,
+              fallbackHlc: remoteParentHlc,
+              fallbackNodeId: remoteParentNodeId,
+            ),
+          );
+          applied++;
+        }
+      } else if (parentWins && remoteChildren.isNotEmpty) {
+        // Legacy peer without per-child HLC columns: replace children under
+        // the winning parent.
+        legacyWholesaleParentIds.add(id);
+        for (var idx = 0; idx < remoteChildren.length; idx++) {
+          final item = remoteChildren[idx];
+          final childId = item['id'] as String? ?? '${id}_${idx}_i';
+          localChildHlcs[childId] = remoteParentHlc;
+          childrenToUpsert.add(
+            toChildCompanion(
+              id,
+              childId,
+              item,
+              fallbackHlc: remoteParentHlc,
+              fallbackNodeId: remoteParentNodeId,
+            ),
+          );
+        }
+      }
     }
 
-    if (toUpsert.isEmpty) return 0;
-
-    final childrenToInsert = <Insertable<CR>>[
-      for (final list in childrenByParent.values) ...list,
-    ];
+    if (parentsToUpsert.isEmpty &&
+        childrenToUpsert.isEmpty &&
+        legacyWholesaleParentIds.isEmpty) {
+      return 0;
+    }
 
     await _db.batch((b) {
-      b.insertAllOnConflictUpdate(table, toUpsert);
-      for (var i = 0; i < winningParentIds.length; i += _sqlInChunkSize) {
-        final end = (i + _sqlInChunkSize < winningParentIds.length)
+      if (parentsToUpsert.isNotEmpty) {
+        b.insertAllOnConflictUpdate(table, parentsToUpsert);
+      }
+      for (var i = 0; i < legacyWholesaleParentIds.length; i += _sqlInChunkSize) {
+        final end = (i + _sqlInChunkSize < legacyWholesaleParentIds.length)
             ? i + _sqlInChunkSize
-            : winningParentIds.length;
-        final chunk = winningParentIds.sublist(i, end);
+            : legacyWholesaleParentIds.length;
+        final chunk = legacyWholesaleParentIds.sublist(i, end);
         b.deleteWhere(childTable, (_) => parentColumn.isIn(chunk));
       }
-      if (childrenToInsert.isNotEmpty) {
-        b.insertAll(childTable, childrenToInsert);
+      if (childrenToUpsert.isNotEmpty) {
+        b.insertAllOnConflictUpdate(childTable, childrenToUpsert);
       }
     });
     return applied;
@@ -421,6 +643,7 @@ class SyncEngine {
           fatG: Value(_d(row['fatG'])),
           createdAt: Value(_date(row['createdAt'])),
           archived: Value(row['archived'] as bool? ?? false),
+          barcode: Value(row['barcode'] as String?),
           hlc: Value(row['hlc'] as String?),
           nodeId: Value(row['nodeId'] as String?),
           isDeleted: Value(row['isDeleted'] as bool? ?? false),
@@ -445,7 +668,14 @@ class SyncEngine {
         childrenKey: 'items',
         childTable: _db.savedMealItems,
         parentColumn: _db.savedMealItems.mealId,
-        toChildCompanion: (parentId, childId, item) => SavedMealItemsCompanion(
+        toChildCompanion: (
+          parentId,
+          childId,
+          item, {
+          String? fallbackHlc,
+          String? fallbackNodeId,
+        }) =>
+            SavedMealItemsCompanion(
           id: Value(childId),
           mealId: Value(parentId),
           position: Value(item['position'] as int? ?? 0),
@@ -461,6 +691,13 @@ class SyncEngine {
           proteinG: Value(_d(item['proteinG'])),
           carbG: Value(_d(item['carbG'])),
           fatG: Value(_d(item['fatG'])),
+          hlc: Value(item.containsKey('hlc')
+              ? item['hlc'] as String?
+              : fallbackHlc),
+          nodeId: Value(item.containsKey('nodeId')
+              ? item['nodeId'] as String?
+              : fallbackNodeId),
+          isDeleted: Value(item['isDeleted'] as bool? ?? false),
         ),
       );
 
@@ -486,7 +723,13 @@ class SyncEngine {
         childrenKey: 'ingredients',
         childTable: _db.recipeIngredients,
         parentColumn: _db.recipeIngredients.recipeId,
-        toChildCompanion: (parentId, childId, item) =>
+        toChildCompanion: (
+          parentId,
+          childId,
+          item, {
+          String? fallbackHlc,
+          String? fallbackNodeId,
+        }) =>
             RecipeIngredientsCompanion(
           id: Value(childId),
           recipeId: Value(parentId),
@@ -503,6 +746,13 @@ class SyncEngine {
           proteinG: Value(_d(item['proteinG'])),
           carbG: Value(_d(item['carbG'])),
           fatG: Value(_d(item['fatG'])),
+          hlc: Value(item.containsKey('hlc')
+              ? item['hlc'] as String?
+              : fallbackHlc),
+          nodeId: Value(item.containsKey('nodeId')
+              ? item['nodeId'] as String?
+              : fallbackNodeId),
+          isDeleted: Value(item['isDeleted'] as bool? ?? false),
         ),
       );
 
@@ -524,22 +774,133 @@ class SyncEngine {
         ),
       );
 
-  Future<int> _applyGroceryItems(Object? section) => _applySection(
-        section,
-        _db.groceryItems,
-        (id, row) => GroceryItemsCompanion(
-          id: Value(id),
-          name: Value(row['name'] as String? ?? ''),
-          aisle: Value(_enumIndex(
-              GroceryAisleDb.values, row['aisle'], GroceryAisleDb.other)),
-          checked: Value(row['checked'] as bool? ?? false),
-          manual: Value(row['manual'] as bool? ?? false),
-          sourceRecipeId: Value(row['sourceRecipeId'] as String?),
-          createdAt: Value(_date(row['createdAt'])),
-          hlc: Value(row['hlc'] as String?),
-          nodeId: Value(row['nodeId'] as String?),
-          isDeleted: Value(row['isDeleted'] as bool? ?? false),
-        ),
+  /// Applies grocery rows with independent LWW domains:
+  /// - plan/item fields (`name`, `aisle`, `manual`, `sourceRecipeId`,
+  ///   `createdAt`, `isDeleted`, `hlc`, `nodeId`) merge by `hlc`;
+  /// - shopping-trip fields (`checked`, `dismissed`, `tripHlc`, `tripNodeId`)
+  ///   merge independently by `tripHlc`, so a peer regenerating the plan never
+  ///   un-checks or resurrects an item checked off or dismissed at the store.
+  Future<int> _applyGroceryItems(Object? section) async {
+    final remoteRows = _rows(section).toList();
+    if (remoteRows.isEmpty) return 0;
+
+    final existingRows = await _db.select(_db.groceryItems).get();
+    final localById = <String, GroceryItemRow>{
+      for (final r in existingRows) r.id: r,
+    };
+    final toUpsert = <GroceryItemsCompanion>[];
+
+    for (final row in remoteRows) {
+      final id = row['id'] as String?;
+      if (id == null) continue;
+
+      final remoteName = row['name'] as String? ?? '';
+      final remoteAisle = _enumIndex(
+          GroceryAisleDb.values, row['aisle'], GroceryAisleDb.other);
+      final remoteManual = row['manual'] as bool? ?? false;
+      final remoteSourceRecipeId = row['sourceRecipeId'] as String?;
+      final remoteCreatedAt = _date(row['createdAt']);
+      final remoteHlc = row['hlc'] as String?;
+      final remoteNodeId = row['nodeId'] as String?;
+      final remoteIsDeleted = row['isDeleted'] as bool? ?? false;
+
+      final hasTripFields =
+          row.containsKey('tripHlc') || row.containsKey('dismissed');
+      final remoteChecked = row['checked'] as bool? ?? false;
+      final remoteDismissed = row['dismissed'] as bool? ?? false;
+      final remoteTripHlc = row['tripHlc'] as String?;
+      final remoteTripNodeId = row['tripNodeId'] as String?;
+
+      final local = localById[id];
+      if (local == null) {
+        final merged = GroceryItemRow(
+          id: id,
+          name: remoteName,
+          aisle: remoteAisle,
+          checked: remoteChecked,
+          dismissed: remoteDismissed,
+          tripHlc: remoteTripHlc,
+          tripNodeId: remoteTripNodeId,
+          manual: remoteManual,
+          sourceRecipeId: remoteSourceRecipeId,
+          createdAt: remoteCreatedAt,
+          hlc: remoteHlc,
+          nodeId: remoteNodeId,
+          isDeleted: remoteIsDeleted,
+        );
+        localById[id] = merged;
+        toUpsert.add(_groceryCompanion(merged));
+        continue;
+      }
+
+      final planWins = _wins(remoteHlc, local.hlc, true);
+      final bool tripWins;
+      if (hasTripFields) {
+        if (remoteTripHlc != null && remoteTripHlc.isNotEmpty) {
+          final localHasTrip =
+              local.tripHlc != null && local.tripHlc!.isNotEmpty;
+          tripWins = _wins(remoteTripHlc, local.tripHlc, localHasTrip);
+        } else {
+          tripWins = false;
+        }
+      } else {
+        // Legacy v5 peer without tripHlc/dismissed fields.
+        final localHasTrip = local.tripHlc != null && local.tripHlc!.isNotEmpty;
+        tripWins =
+            localHasTrip ? _wins(remoteHlc, local.tripHlc, true) : planWins;
+      }
+
+      if (!planWins && !tripWins) continue;
+
+      final merged = GroceryItemRow(
+        id: id,
+        name: planWins ? remoteName : local.name,
+        aisle: planWins ? remoteAisle : local.aisle,
+        checked: tripWins ? remoteChecked : local.checked,
+        dismissed: tripWins
+            ? (hasTripFields ? remoteDismissed : local.dismissed)
+            : local.dismissed,
+        tripHlc: tripWins
+            ? (hasTripFields ? remoteTripHlc : remoteHlc)
+            : local.tripHlc,
+        tripNodeId: tripWins
+            ? (hasTripFields ? remoteTripNodeId : remoteNodeId)
+            : local.tripNodeId,
+        manual: planWins ? remoteManual : local.manual,
+        sourceRecipeId:
+            planWins ? remoteSourceRecipeId : local.sourceRecipeId,
+        createdAt: planWins ? remoteCreatedAt : local.createdAt,
+        hlc: planWins ? remoteHlc : local.hlc,
+        nodeId: planWins ? remoteNodeId : local.nodeId,
+        isDeleted: planWins ? remoteIsDeleted : local.isDeleted,
+      );
+      localById[id] = merged;
+      toUpsert.add(_groceryCompanion(merged));
+    }
+
+    if (toUpsert.isNotEmpty) {
+      await _db.batch((b) {
+        b.insertAllOnConflictUpdate(_db.groceryItems, toUpsert);
+      });
+    }
+    return toUpsert.length;
+  }
+
+  static GroceryItemsCompanion _groceryCompanion(GroceryItemRow r) =>
+      GroceryItemsCompanion(
+        id: Value(r.id),
+        name: Value(r.name),
+        aisle: Value(r.aisle),
+        checked: Value(r.checked),
+        dismissed: Value(r.dismissed),
+        tripHlc: Value(r.tripHlc),
+        tripNodeId: Value(r.tripNodeId),
+        manual: Value(r.manual),
+        sourceRecipeId: Value(r.sourceRecipeId),
+        createdAt: Value(r.createdAt),
+        hlc: Value(r.hlc),
+        nodeId: Value(r.nodeId),
+        isDeleted: Value(r.isDeleted),
       );
 
   // ── Tolerant decoding ────────────────────────────────────────────────────

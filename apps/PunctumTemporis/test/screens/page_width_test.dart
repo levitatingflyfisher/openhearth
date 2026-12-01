@@ -35,9 +35,9 @@ void main() {
 
   final screens = <String, Widget Function()>{
     'Calendar': () =>
-        CalendarScreen(storageService: storage, onThemeChanged: (_, __) {}),
+        CalendarScreen(storageService: storage, onThemeChanged: (_, _) {}),
     'Settings': () =>
-        SettingsScreen(storageService: storage, onThemeChanged: (_, __) {}),
+        SettingsScreen(storageService: storage, onThemeChanged: (_, _) {}),
     'Compile': () => CompilationScreen(storageService: storage),
     'Year in Review': () => YearReviewScreen(storageService: storage),
     'Backup & Restore': () => BackupRestoreScreen(storageService: storage),

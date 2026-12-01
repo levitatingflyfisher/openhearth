@@ -13,7 +13,8 @@ import 'dart:typed_data';
 
 import 'package:sodium/sodium.dart';
 
-import '../domain/domain.dart' show b64urlNoPad, concatBytes;
+import '../domain/domain.dart'
+    show BulletinWriterId, PresenceSlotId, b64urlNoPad, concatBytes;
 import 'relay_api.dart';
 
 // Caps mirrored from relay/internal/api/router.go — tunable there, pinned
@@ -233,7 +234,7 @@ class FakeRelay implements RelayApi {
   @override
   Future<void> presencePost(
       {required String channelId,
-      required String slotId,
+      required PresenceSlotId slotId,
       required Uint8List blob,
       required int ttlSec}) async {
     _enter('presencePost');
@@ -242,8 +243,8 @@ class FakeRelay implements RelayApi {
     }
     if (blob.length > _maxPresenceBlob) throw const RelayTooLarge();
     if (ttlSec < 1 || ttlSec > _maxPresenceTtl) throw const RelayBadRequest();
-    _slotsSeen.putIfAbsent(channelId, () => {}).add(slotId);
-    _presence.putIfAbsent(channelId, () => {})[slotId] =
+    _slotsSeen.putIfAbsent(channelId, () => {}).add(slotId.value);
+    _presence.putIfAbsent(channelId, () => {})[slotId.value] =
         _Slot(Uint8List.fromList(blob), nowSec + ttlSec);
   }
 
@@ -256,8 +257,10 @@ class FakeRelay implements RelayApi {
     final out = [
       for (final e in slots.entries)
         PresenceSlot(
-            slotId: e.key, blob: e.value.blob, expiresAt: e.value.expiresAt),
-    ]..sort((a, b) => a.slotId.compareTo(b.slotId));
+            slotId: PresenceSlotId(e.key),
+            blob: e.value.blob,
+            expiresAt: e.value.expiresAt),
+    ]..sort((a, b) => a.slotId.value.compareTo(b.slotId.value));
     return out;
   }
 
@@ -267,13 +270,15 @@ class FakeRelay implements RelayApi {
       required Uint8List blob,
       bool pinned = false,
       int ttlSec = 0,
-      String? slotId}) async {
+      BulletinWriterId? writerId}) async {
     _enter('bulletinPost');
     if (unreachableChannels.contains(channelId)) {
       throw const RelayUnreachable('fake relay: channel unreachable');
     }
-    bulletinWriters.putIfAbsent(channelId, () => []).add(slotId);
-    if (slotId != null) _slotsSeen.putIfAbsent(channelId, () => {}).add(slotId);
+    bulletinWriters.putIfAbsent(channelId, () => []).add(writerId?.value);
+    if (writerId != null) {
+      _slotsSeen.putIfAbsent(channelId, () => {}).add(writerId.value);
+    }
     if (blob.length > _maxBulletinBlob) throw const RelayTooLarge();
     if (pinned && (ttlSec < 1 || ttlSec > _maxPinnedTtl)) {
       throw const RelayBadRequest();

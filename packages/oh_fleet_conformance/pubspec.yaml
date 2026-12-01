@@ -1,14 +1,12 @@
 name: oh_fleet_conformance
-description: "OpenHearth fleet conformance suite \u2014 a dev-dependency test package\
-  \ that turns the fleet's standards (style grammar, backup envelope, size budgets,\
-  \ permission allowlists, harness canon) into failing-able tests instead of documents\
-  \ that drift."
-version: 0.18.0
+description: "OpenHearth fleet conformance suite: a dev-dependency test package that turns fleet standards (style grammar, backup envelope, size budgets, permission allowlists, harness canon) into failing-able AST and source checks."
+version: 0.19.0
 publish_to: none
 environment:
   sdk: ^3.10.7
   flutter: '>=3.32.0'
 dependencies:
+  analyzer: '>=7.0.0 <8.0.0'
   flutter:
     sdk: flutter
   flutter_test:

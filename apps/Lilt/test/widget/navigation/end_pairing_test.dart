@@ -44,7 +44,7 @@ void main() {
     expect(bSession!.isComplete, isFalse);
     expect(bMatchesAfter, bMatchesBefore);
     expect((await tester.runAsync(() => h.sessions.getSession(a)))!
-        .partnerSessionId, isNull);
+        .resultsLocked, isFalse);
   });
 
   testWidgets('cancelling End pairing keeps the lock', (tester) async {

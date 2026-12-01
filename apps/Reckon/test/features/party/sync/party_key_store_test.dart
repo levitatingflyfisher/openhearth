@@ -51,5 +51,27 @@ void main() {
       expect((await store.get('p1'))!.keyString, 'kAAA');
       expect(await store.getGroup('p1'), isNull);
     });
+
+    test('replaceAll swaps only managed prefixes and preserves unrelated keys',
+        () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'unrelated.secret': 'keep-me',
+      });
+      final storage = const FlutterSecureStorage();
+      final store = SecurePartyKeyStore(storage);
+      await store.put('old-p', info);
+      await store.putGroup('old-g', other);
+
+      await store.replaceAll(
+        parties: {'new-p': info},
+        groups: {'new-g': other},
+      );
+
+      expect(await store.get('old-p'), isNull);
+      expect(await store.getGroup('old-g'), isNull);
+      expect((await store.get('new-p'))!.keyString, 'kAAA');
+      expect((await store.getGroup('new-g'))!.keyString, 'kBBB');
+      expect(await storage.read(key: 'unrelated.secret'), 'keep-me');
+    });
   });
 }

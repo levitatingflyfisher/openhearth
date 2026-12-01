@@ -272,26 +272,93 @@ void main() {
       });
     });
 
-    test('a pre-fix per-count row is adopted rather than discarded', () async {
+    test('a pre-fix per-count row is adopted through v1 -> v2 migration', () async {
       var now = DateTime(2026, 8, 6, 9);
-      await withClock(Clock(() => now), () async {
-        await seedBareFacts(now);
-        // What a shipped 0.1.1 build left behind for this child.
-        await db
-            .into(db.settings)
-            .insert(
-              SettingsCompanion.insert(
-                key: 'rush.best.$profileId.5',
-                value: '[2000,4000,6000,8000,10000]',
-              ),
+      final migratedDb = AppDatabase(
+        NativeDatabase.memory(
+          setup: (rawDb) {
+            rawDb.execute('''
+              CREATE TABLE profiles (
+                id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                glyph_seed INTEGER NOT NULL,
+                palette_index INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+              );
+            ''');
+            rawDb.execute('''
+              CREATE TABLE answer_events (
+                id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles (id),
+                fact_a INTEGER NOT NULL,
+                fact_b INTEGER NOT NULL,
+                direction INTEGER NOT NULL,
+                kind INTEGER NOT NULL,
+                rung INTEGER NOT NULL,
+                correct INTEGER NOT NULL,
+                latency_ms INTEGER NULL,
+                production INTEGER NOT NULL,
+                at INTEGER NOT NULL
+              );
+            ''');
+            rawDb.execute('''
+              CREATE TABLE engine_snapshots (
+                profile_id INTEGER NOT NULL REFERENCES profiles (id),
+                json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (profile_id)
+              );
+            ''');
+            rawDb.execute('''
+              CREATE TABLE settings (
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                PRIMARY KEY (key)
+              );
+            ''');
+            rawDb.execute('PRAGMA user_version = 1;');
+            rawDb.execute(
+              "INSERT INTO profiles (id, name, glyph_seed, palette_index, created_at) "
+              "VALUES (1, 'Ada', 7, 0, 1786000000);",
             );
-        final controller = makeController();
+            rawDb.execute(
+              "INSERT INTO settings (key, value) "
+              "VALUES ('rush.best.1.5', '[2000,4000,6000,8000,10000]');",
+            );
+          },
+        ),
+      );
+      addTearDown(migratedDb.close);
+
+      await withClock(Clock(() => now), () async {
+        final migratedService = EngineService(migratedDb, 1);
+        await migratedService.load();
+        addTearDown(migratedService.dispose);
+        for (final fact in _seedFacts) {
+          await migratedService.record(
+            AnswerEvent(
+              fact: fact,
+              direction: AskDirection.forward,
+              kind: EventKind.probe,
+              rung: Rung.bare,
+              correct: true,
+              latencyMs: 900,
+              production: true,
+              at: now,
+            ),
+          );
+        }
+        final controller = RushController(
+          engine: migratedService,
+          bestStore: RushBestStore(migratedDb),
+        );
         await controller.begin();
         expect(
           controller.ghost,
           isNotNull,
-          reason: 'times she already set are hers, not thrown away',
+          reason: 'times she already set are migrated, not thrown away',
         );
+        expect(await migratedDb.select(migratedDb.settings).get(), isEmpty);
       });
     });
   });
@@ -355,6 +422,102 @@ void main() {
       expect(controller.phase, RushPhase.empty);
       expect(controller.current, isNull);
       expect(cues, isEmpty, reason: 'no round started, no start cue');
+    },
+  );
+
+  test(
+    'leftover requeues swept in at the end preserve AskDirection.reversed',
+    () async {
+      var now = DateTime(2026, 8, 6, 9);
+      await withClock(Clock(() => now), () async {
+        await seedBareFacts(now);
+        final controller = makeController();
+        await controller.begin();
+
+        // Finish all 8 initial events cleanly, except right before the last
+        // advance we record an external reversed miss on Fact(2, 9) so it
+        // enters as a leftover requeue debt.
+        for (var i = 0; i < 7; i++) {
+          now = now.add(const Duration(seconds: 2));
+          await controller.submit(controller.current!.fact.product);
+          await controller.advance();
+        }
+        now = now.add(const Duration(seconds: 1));
+        await service.record(
+          AnswerEvent(
+            fact: const Fact(2, 9),
+            direction: AskDirection.reversed,
+            kind: EventKind.bee,
+            rung: Rung.bare,
+            correct: false,
+            latencyMs: 2800,
+            production: true,
+            at: now,
+          ),
+        );
+        // Answer the 8th initial event cleanly.
+        now = now.add(const Duration(seconds: 2));
+        await controller.submit(controller.current!.fact.product);
+        await controller.advance();
+
+        // The leftover requeue is swept in with AskDirection.reversed intact.
+        expect(controller.phase, RushPhase.prompt);
+        expect(controller.current!.fact, const Fact(2, 9));
+        expect(controller.current!.direction, AskDirection.reversed);
+        expect((controller.promptA, controller.promptB), (9, 2));
+      });
+    },
+  );
+
+  test(
+    'rush sweepTier uses the personalized MotorBaseline instead of hardcoded cutoffs',
+    () async {
+      var now = DateTime(2026, 8, 6, 9);
+      await withClock(Clock(() => now), () async {
+        // Seed bare facts at 1300ms and add more 1300ms symbolic samples so
+        // MotorBaseline settles at 1300ms -> 3000ms fast threshold.
+        for (final fact in _seedFacts) {
+          await service.record(
+            AnswerEvent(
+              fact: fact,
+              direction: AskDirection.forward,
+              kind: EventKind.probe,
+              rung: Rung.bare,
+              correct: true,
+              latencyMs: 1300,
+              production: true,
+              at: now,
+            ),
+          );
+        }
+        for (var i = 0; i < 6; i++) {
+          now = now.add(const Duration(seconds: 3));
+          await service.record(
+            AnswerEvent(
+              fact: _seedFacts[i % _seedFacts.length],
+              direction: AskDirection.forward,
+              kind: EventKind.bee,
+              rung: Rung.bare,
+              correct: true,
+              latencyMs: 1300,
+              production: true,
+              at: now,
+            ),
+          );
+        }
+        expect(service.engine.fastThresholdMs, 3000);
+
+        final controller = makeController();
+        await controller.begin();
+        // 2200ms would have been medium under the old hardcoded 1500ms cutoff,
+        // but is fast relative to this learner's 3000ms personalized threshold.
+        now = now.add(const Duration(milliseconds: 2200));
+        controller.onFirstKey();
+        await controller.submit(controller.current!.fact.product);
+
+        expect(controller.phase, RushPhase.sweep);
+        expect(controller.sweepTier, SweepTier.fast);
+      });
     },
   );
 }

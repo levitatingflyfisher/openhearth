@@ -14,10 +14,14 @@ import 'package:sundial/core/router/app_router.dart';
 import 'package:sundial/features/move/move_page.dart';
 import 'package:sundial/features/sanctuary_backup/backup_config.dart';
 import 'package:sundial/features/sanctuary_backup/data/backup_serializer.dart';
+import 'package:sundial/features/timer/data/active_timer_store.dart';
 import 'package:sundial/features/timer/data/auto_stop_service.dart';
 import 'package:sundial/features/timer/data/timer_notification_service.dart'
-    show initTimerNotifications, mediaSessionChannel;
-import 'package:sundial/features/timer/domain/timer_state.dart';
+    show
+        consumePendingLaunchSource,
+        initTimerNotifications,
+        mediaSessionChannel,
+        timerEventsChannel;
 import 'package:sundial/features/timer/presentation/timer_notifier.dart';
 import 'package:sundial/shared/theme/app_theme.dart';
 
@@ -69,12 +73,14 @@ class SundialApp extends ConsumerStatefulWidget {
 
 class _SundialAppState extends ConsumerState<SundialApp> {
   late final AppLifecycleListener _lifecycleListener;
+  StreamSubscription<dynamic>? _timerEventsSub;
 
   @override
   void initState() {
     super.initState();
     _lifecycleListener = AppLifecycleListener(
       onResume: () async {
+        await ref.read(timerProvider.notifier).reconcileFromStore();
         await _checkAutoStop();
         await _refreshWidget();
       },
@@ -84,47 +90,48 @@ class _SundialAppState extends ConsumerState<SundialApp> {
     ref.read(widgetLaunchLifecycleObserverProvider);
     // Silent freshness snapshot (BACKUP_RETENTION_SPEC §3): if the newest
     // vault snapshot is >7 days old and a key exists, take one. Post-frame
-    // + fire-and-forget — never blocks boot, never surfaces errors.
+    // + fire-and-forget: never blocks boot, never surfaces errors.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(backupControllerProvider.notifier).runStartupMaintenance();
     });
-    // Listen for host → Dart "launchSource" calls from MainActivity.kt. When
-    // the user taps the home-screen widget, flip into the transient Flow
-    // override so AppShell renders FlowScreen regardless of the durable
-    // AppMode preference.
+    // Listen for host-to-Dart warm "launchSource" calls from MainActivity.kt,
+    // then pull any buffered cold-start launch source so configureFlutterEngine
+    // never races handler registration.
     mediaSessionChannel.setMethodCallHandler((call) async {
       if (call.method == 'launchSource') {
         final source = (call.arguments as Map?)?['source'] as String?;
         if (source == 'widget') {
           ref.read(widgetLaunchOverrideProvider.notifier).set(true);
         }
-      } else if (call.method == 'timerAction') {
-        final args = call.arguments as Map?;
-        final action = args?['action'] as String?;
-        final notifier = ref.read(timerProvider.notifier);
-        final timerState = ref.read(timerProvider);
-        switch (action) {
-          case 'pause':
-            if (timerState is TimerRunning) {
-              await notifier.pause(fromNative: true);
-            }
-          case 'resume':
-            if (timerState is TimerPaused) {
-              await notifier.resume(fromNative: true);
-            }
-          case 'stop':
-            if (timerState is TimerRunning || timerState is TimerPaused) {
-              await notifier.stopAndSave(fromNative: true);
-            }
-        }
       }
       return null;
     });
+    unawaited(_consumeColdStartLaunchSource());
+
+    // Subscribe to canonical native timer state transitions emitted by
+    // TimerForegroundService via TimerChannelBridge.
+    _timerEventsSub = timerEventsChannel.receiveBroadcastStream().listen(
+      (event) {
+        if (event is String) {
+          unawaited(ref.read(timerProvider.notifier).onNativeStateEvent(event));
+        }
+      },
+      onError: (_) {},
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshWidget());
+  }
+
+  Future<void> _consumeColdStartLaunchSource() async {
+    final source = await consumePendingLaunchSource();
+    if (!mounted) return;
+    if (source == 'widget') {
+      ref.read(widgetLaunchOverrideProvider.notifier).set(true);
+    }
   }
 
   @override
   void dispose() {
+    _timerEventsSub?.cancel();
     _lifecycleListener.dispose();
     super.dispose();
   }
@@ -143,10 +150,11 @@ class _SundialAppState extends ConsumerState<SundialApp> {
     if (!prefs.autoStopEnabled) return;
 
     final sharedPrefs = ref.read(sharedPreferencesProvider);
-    final startMs = sharedPrefs.getInt('timer_start_ms');
+    final record = ActiveTimerStore(sharedPrefs).read();
+    if (record.status != ActiveTimerStatus.running) return;
 
     if (AutoStopService.shouldTrigger(
-      timerStartMs: startMs,
+      timerStartMs: record.effectiveOriginMs,
       thresholdHours: prefs.autoStopThresholdHours,
     )) {
       await ref.read(timerProvider.notifier).autoStopAndSave();

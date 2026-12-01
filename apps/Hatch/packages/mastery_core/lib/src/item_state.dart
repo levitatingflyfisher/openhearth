@@ -72,7 +72,7 @@ class ItemState {
     'streak': streak,
     'consecutiveMisses': consecutiveMisses,
     'lapses': lapses,
-    'automaticDays': automaticDays,
+    'automaticDays': List<int>.of(automaticDays),
     'automatic': automatic,
     'everAutomatic': everAutomatic,
     'everDerived': everDerived,

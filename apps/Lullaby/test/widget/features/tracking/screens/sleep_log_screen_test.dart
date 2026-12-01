@@ -7,6 +7,7 @@ import 'package:lullaby/features/babies/domain/entities/baby.dart';
 import 'package:lullaby/features/settings/presentation/controllers/active_baby_controller.dart';
 import 'package:lullaby/features/tracking/domain/entities/sleep_log.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/sleep_controller.dart';
+import 'package:lullaby/features/tracking/presentation/controllers/timer_controller.dart';
 import 'package:lullaby/features/tracking/presentation/screens/sleep_log_screen.dart';
 
 class _FakeSleepController extends SleepController {
@@ -49,6 +50,7 @@ void main() {
     return ProviderScope(
       overrides: [
         activeBabyProvider.overrideWith((ref) => Stream.value(fakeBaby)),
+        activeTimersProvider.overrideWithValue(const []),
         sleepControllerProvider.overrideWith(() => _FakeSleepController()),
       ],
       child: MaterialApp.router(routerConfig: router),
@@ -78,6 +80,7 @@ void main() {
     return ProviderScope(
       overrides: [
         activeBabyProvider.overrideWith((ref) => Stream.value(fakeBaby)),
+        activeTimersProvider.overrideWithValue(const []),
         sleepControllerProvider.overrideWith(() => _FakeSleepController()),
       ],
       child: MaterialApp.router(routerConfig: router),

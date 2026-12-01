@@ -166,7 +166,7 @@ void main() {
 
   test('a stored list of the wrong shape keeps what it can and never '
       'blocks the queue', () async {
-    await db.deviceSettingsDao.write(
+    await db.jobsDao.writeQueueState(
         'share_pending',
         '[{"id": 1, "profileId": null, "payload": {"text": "kept"}}, '
             '{"id": "x"}, 7]');
@@ -174,12 +174,12 @@ void main() {
     await q.start();
     expect((await q.nextFor(ada))!.payload.text, 'kept');
 
-    await db.deviceSettingsDao.write('share_pending', '{"not": "a list"}');
+    await db.jobsDao.writeQueueState('share_pending', '{"not": "a list"}');
     source.waiting.add(const SharedPayload(text: 'still arrives'));
     source.arrival!();
     await q.idle;
     expect((await q.nextFor(ada))!.payload.text, 'still arrives');
-    expect(await db.deviceSettingsDao.read('share_pending_unreadable'),
+    expect(await db.jobsDao.readQueueState('share_pending_unreadable'),
         '{"not": "a list"}');
   });
 

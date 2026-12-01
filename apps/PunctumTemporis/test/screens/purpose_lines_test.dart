@@ -48,7 +48,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.buildTheme(Brightness.light, Colors.green),
-      home: SettingsScreen(storageService: storage, onThemeChanged: (_, __) {}),
+      home: SettingsScreen(storageService: storage, onThemeChanged: (_, _) {}),
     ));
     await tester.pumpAndSettle();
     expect(find.text(SettingsScreen.locationPurpose), findsOneWidget);

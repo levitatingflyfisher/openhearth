@@ -1,37 +1,53 @@
 package com.openhearth.domovoi
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
+import android.content.ServiceConnection
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import com.openhearth.domovoi.ipc.IDomovoi
+import com.openhearth.domovoi.state.DomovoiStateStore
+import com.openhearth.domovoi.state.KeystoreVault
+import com.openhearth.domovoi.vault.ModelVaultInspector
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : FlutterActivity() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HOST_CHANNEL)
             .setMethodCallHandler { call, result -> handleHostCall(call, result) }
     }
 
+    override fun onDestroy() {
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
     private fun handleHostCall(call: MethodCall, result: MethodChannel.Result) {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         when (call.method) {
             "setAirlockEnabled" -> {
                 val enabled = call.argument<Boolean>("enabled") ?: false
-                prefs.edit().putBoolean(KEY_AIRLOCK_ENABLED, enabled).commit()
-                result.success(enabled)
+                ioExecutor.execute {
+                    DomovoiStateStore.setAirlockEnabled(applicationContext, enabled)
+                    postSuccess(result, enabled)
+                }
             }
             "getAirlockEnabled" -> {
-                result.success(prefs.getBoolean(KEY_AIRLOCK_ENABLED, false))
+                ioExecutor.execute {
+                    postSuccess(result, DomovoiStateStore.isAirlockEnabled(applicationContext))
+                }
             }
             "saveProviderKey" -> {
                 val provider = call.argument<String>("provider") ?: ""
@@ -40,22 +56,135 @@ class MainActivity : FlutterActivity() {
                     result.error("INVALID_ARGS", "Provider and key are required.", null)
                     return
                 }
-                try {
-                    val encrypted = encryptWithKeystore(apiKey)
-                    prefs.edit().putString("enc_key_$provider", encrypted).apply()
-                    result.success(true)
-                } catch (e: Exception) {
-                    result.error("KEYSTORE_ERROR", e.message ?: "Keystore encryption failed.", null)
+                ioExecutor.execute {
+                    try {
+                        val encrypted = encryptWithKeystore(apiKey)
+                        // Verify round-trip Keystore decryption before committing.
+                        val verified = decryptWithKeystore(encrypted)
+                        if (verified != apiKey) {
+                            postError(result, "KEYSTORE_ERROR", "Keystore round-trip verification failed.")
+                            return@execute
+                        }
+                        DomovoiStateStore.putEncryptedProviderKey(applicationContext, provider, encrypted)
+                        postSuccess(result, true)
+                    } catch (e: Exception) {
+                        postError(result, "KEYSTORE_ERROR", e.message ?: "Keystore encryption failed.")
+                    }
                 }
             }
             "hasProviderKey" -> {
                 val provider = call.argument<String>("provider") ?: ""
-                result.success(!prefs.getString("enc_key_$provider", null).isNullOrEmpty())
+                ioExecutor.execute {
+                    val encrypted = DomovoiStateStore.getEncryptedProviderKey(applicationContext, provider)
+                    val usable = if (encrypted.isNullOrBlank()) {
+                        false
+                    } else {
+                        try {
+                            decryptWithKeystore(encrypted).isNotBlank()
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                    postSuccess(result, usable)
+                }
+            }
+            "getSavedProviders" -> {
+                ioExecutor.execute {
+                    val providers = DomovoiStateStore.listSavedProviders(applicationContext).filter { id ->
+                        val enc = DomovoiStateStore.getEncryptedProviderKey(applicationContext, id)
+                        if (enc.isNullOrBlank()) {
+                            false
+                        } else {
+                            try {
+                                decryptWithKeystore(enc).isNotBlank()
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                    }
+                    postSuccess(result, providers)
+                }
             }
             "deleteProviderKey" -> {
                 val provider = call.argument<String>("provider") ?: ""
-                prefs.edit().remove("enc_key_$provider").apply()
-                result.success(true)
+                ioExecutor.execute {
+                    DomovoiStateStore.deleteProviderKey(applicationContext, provider)
+                    postSuccess(result, true)
+                }
+            }
+            "saveStoveConfig" -> {
+                val host = call.argument<String>("host")?.trim() ?: ""
+                val port = call.argument<Int>("port") ?: 4663
+                val derivedKeyBase64 = call.argument<String>("derivedKeyBase64")?.trim() ?: ""
+                if (host.isBlank() || port !in 1..65535 || derivedKeyBase64.isBlank()) {
+                    result.error("INVALID_ARGS", "Stove host, port, and derived key are required.", null)
+                    return
+                }
+                ioExecutor.execute {
+                    try {
+                        val encrypted = encryptWithKeystore(derivedKeyBase64)
+                        val verified = decryptWithKeystore(encrypted)
+                        if (verified != derivedKeyBase64) {
+                            postError(result, "KEYSTORE_ERROR", "Stove key verification failed.")
+                            return@execute
+                        }
+                        DomovoiStateStore.saveStoveConfig(applicationContext, host, port, encrypted)
+                        postSuccess(result, true)
+                    } catch (e: Exception) {
+                        postError(result, "KEYSTORE_ERROR", e.message ?: "Stove key encryption failed.")
+                    }
+                }
+            }
+            "getStoveConfig" -> {
+                ioExecutor.execute {
+                    val cfg = DomovoiStateStore.getStoveConfig(applicationContext)
+                    val keyUsable = cfg.encryptedKey?.let { enc ->
+                        try {
+                            decryptWithKeystore(enc).isNotBlank()
+                        } catch (_: Exception) {
+                            false
+                        }
+                    } ?: false
+                    postSuccess(
+                        result,
+                        mapOf(
+                            "host" to cfg.host,
+                            "port" to cfg.port,
+                            "paired" to (cfg.isConfigured && keyUsable),
+                        ),
+                    )
+                }
+            }
+            "clearStoveConfig" -> {
+                ioExecutor.execute {
+                    DomovoiStateStore.clearStoveConfig(applicationContext)
+                    postSuccess(result, true)
+                }
+            }
+            "getModelsDirectory" -> {
+                ioExecutor.execute {
+                    postSuccess(result, ModelVaultInspector.modelsDir(applicationContext).absolutePath)
+                }
+            }
+            "listInstalledModels" -> {
+                ioExecutor.execute {
+                    val artifacts = ModelVaultInspector.listInstalledArtifacts(applicationContext)
+                    val mapped = artifacts.map { art ->
+                        mapOf(
+                            "fileName" to art.fileName,
+                            "sizeBytes" to art.sizeBytes,
+                            "sha256" to art.sha256,
+                        )
+                    }
+                    postSuccess(result, mapped)
+                }
+            }
+            "deleteModelFile" -> {
+                val fileName = call.argument<String>("fileName") ?: ""
+                ioExecutor.execute {
+                    val deleted = ModelVaultInspector.deleteSafeArtifact(applicationContext, fileName)
+                    postSuccess(result, deleted)
+                }
             }
             "launchShareSheet" -> {
                 val packet = call.argument<String>("packet") ?: ""
@@ -68,64 +197,109 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
             }
             "getVaultMetrics" -> {
-                val residentMb = prefs.getInt(KEY_RESIDENT_MB, 0)
-                val lastTrimLevel = prefs.getInt(KEY_LAST_TRIM, 0)
-                result.success(
-                    mapOf(
-                        "residentMb" to residentMb,
-                        "idleUnloadSeconds" to 60,
-                        "lastTrimLevel" to lastTrimLevel,
-                        "airlockEnabled" to prefs.getBoolean(KEY_AIRLOCK_ENABLED, false),
-                    ),
-                )
+                ioExecutor.execute {
+                    val snapshot = DomovoiStateStore.getSnapshot(applicationContext)
+                    val artifacts = ModelVaultInspector.listInstalledArtifacts(applicationContext)
+                    postSuccess(
+                        result,
+                        mapOf(
+                            "residentMb" to snapshot.residentMb,
+                            "idleUnloadSeconds" to 60,
+                            "lastTrimLevel" to snapshot.lastTrimLevel,
+                            "airlockEnabled" to snapshot.airlockEnabled,
+                            "stoveHost" to snapshot.stoveHost,
+                            "stovePort" to snapshot.stovePort,
+                            "stovePaired" to snapshot.stovePaired,
+                            "savedProviders" to snapshot.savedProviders,
+                            "installedFiles" to artifacts.map { it.fileName },
+                            "onnxRuntimeAvailable" to ModelVaultInspector.isOnnxRuntimeAvailable(),
+                            "litertRuntimeAvailable" to ModelVaultInspector.isLiteRtRuntimeAvailable(),
+                        ),
+                    )
+                }
             }
             "unloadIdleModels" -> {
-                prefs.edit().putInt(KEY_RESIDENT_MB, 0).apply()
-                result.success(true)
+                ioExecutor.execute {
+                    val signaled = signalLocalServiceUnload()
+                    postSuccess(result, signaled)
+                }
             }
             else -> result.notImplemented()
         }
     }
 
-    private fun getOrCreateKeystoreSecretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+    /**
+     * Binds to `DomovoiLocalService` in `:inference` and invokes
+     * `IDomovoi.hintUnloadIdleModels()` over Android Binder.
+     */
+    private fun signalLocalServiceUnload(): Boolean {
+        val intent = Intent(ACTION_BIND_LOCAL).setPackage(packageName)
+        val latch = CountDownLatch(1)
+        val binderRef = AtomicReference<IDomovoi?>(null)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                binderRef.set(IDomovoi.Stub.asInterface(service))
+                latch.countDown()
+            }
 
-        val keyGenerator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            ANDROID_KEYSTORE,
-        )
-        val spec = KeyGenParameterSpec.Builder(
-            KEYSTORE_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
-        return keyGenerator.generateKey()
+            override fun onServiceDisconnected(name: ComponentName?) {
+                binderRef.set(null)
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                binderRef.set(null)
+                latch.countDown()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                binderRef.set(null)
+                latch.countDown()
+            }
+        }
+
+        val bound = try {
+            applicationContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        } catch (_: Exception) {
+            false
+        }
+        if (!bound) return false
+
+        return try {
+            val connected = latch.await(3, TimeUnit.SECONDS)
+            val svc = binderRef.get()
+            if (connected && svc != null) {
+                svc.hintUnloadIdleModels()
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                applicationContext.unbindService(conn)
+            } catch (_: Exception) {
+                // Already unbound.
+            }
+        }
     }
 
-    private fun encryptWithKeystore(plainText: String): String {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreSecretKey())
-        val iv = cipher.iv
-        val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-        val combined = ByteArray(iv.size + cipherText.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(cipherText, 0, combined, iv.size, cipherText.size)
-        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    internal fun encryptWithKeystore(plainText: String): String =
+        KeystoreVault.encryptWithKeystore(plainText)
+
+    internal fun decryptWithKeystore(encodedCipherText: String): String =
+        KeystoreVault.decryptWithKeystore(encodedCipherText)
+
+    private fun postSuccess(result: MethodChannel.Result, value: Any?) {
+        mainHandler.post { result.success(value) }
+    }
+
+    private fun postError(result: MethodChannel.Result, code: String, message: String) {
+        mainHandler.post { result.error(code, message, null) }
     }
 
     companion object {
         const val HOST_CHANNEL = "com.openhearth.domovoi/host"
-        const val PREFS_NAME = "domovoi_airlock_prefs"
-        const val KEY_AIRLOCK_ENABLED = "airlock_master_enabled"
-        const val KEY_RESIDENT_MB = "resident_mb"
-        const val KEY_LAST_TRIM = "last_trim_level"
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val KEYSTORE_ALIAS = "openhearth_domovoi_airlock_key_v1"
+        const val ACTION_BIND_LOCAL = "com.openhearth.domovoi.ACTION_BIND_LOCAL"
     }
 }

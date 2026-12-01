@@ -12,6 +12,7 @@ import 'package:fpdart/fpdart.dart' show Either, Left, Unit;
 import 'package:sundial/core/error/failures.dart';
 import 'package:sundial/features/sessions/data/local_sessions_repository.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/session_edit_sheet.dart';
 import 'package:sundial/features/sessions/presentation/session_undo.dart';
 
@@ -37,6 +38,7 @@ void main() {
     durationSecs: 3600,
     notes: 'creek walk',
     dateDay: '2026-03-28',
+    scope: SessionScope.household,
     createdAt: 0,
     updatedAt: 0,
   );

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
@@ -119,27 +121,31 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         }
       }
 
-      // Reload the shared read models from the freshly-written rows before the
-      // redirect re-evaluates, so Home shows the new habits and the router lets
-      // us onto '/'. Mirror erase's full invalidation set (defensive; cheap) so
-      // no stale read model survives, then await active + profile so the
-      // redirect sees onboarded=true with the new habits materialized.
-      ref.invalidate(activeHabitsProvider);
-      ref.invalidate(queuedHabitsProvider);
-      ref.invalidate(graduatedHabitsProvider);
-      ref.invalidate(habitStatesByIdProvider);
-      ref.invalidate(shoppingStatesProvider);
-      ref.invalidate(allCheckinsProvider);
-      ref.invalidate(allPulsesProvider);
-      ref.invalidate(todaysCheckinsProvider);
-      ref.invalidate(pulseDueProvider);
-      ref.invalidate(graduationEligibleProvider);
-      ref.invalidate(profileProvider);
-      await ref.read(activeHabitsProvider.future);
-      await ref.read(profileProvider.future);
+      // Drift `.watch()` streams propagate the newly-written profile and
+      // starter habits automatically; wait until the reactive profile stream
+      // emits onboarded=true so GoRouter's redirect lets us onto '/'.
+      final profileReady = Completer<void>();
+      final sub = ref.listenManual<AsyncValue<Profile?>>(
+        profileProvider,
+        (_, next) {
+          if (!profileReady.isCompleted &&
+              next.hasValue &&
+              (next.value?.onboarded ?? false)) {
+            profileReady.complete();
+          }
+        },
+        fireImmediately: true,
+      );
+      try {
+        await profileReady.future.timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        // Proceed if stream did not settle in time.
+      } finally {
+        sub.close();
+      }
 
-      // Reminders are opt-in (§1.7): flip the master switch on only if the user
-      // chose a daily check-in time, ask for OS permission at that opt-in moment
+      // Reminders are opt-in: flip the master switch on only if the user chose
+      // a daily check-in time, ask for OS permission at that opt-in moment
       // (Android 13+ suppresses notifications silently without it), then plan.
       if (profile.checkInMinutes != null) {
         await ref.read(settingsRepositoryProvider).setRemindersEnabled(true);

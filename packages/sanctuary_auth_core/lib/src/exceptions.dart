@@ -55,7 +55,7 @@ class CryptoException extends SanctuaryAuthException {
 /// Thrown by [AuthNotifier.confirmSeedAcknowledged] when the re-entered
 /// phrase does not match the phrase stored in the keychain.
 ///
-/// The message is deliberately generic — it does not disclose which words
+/// The message is deliberately generic: it does not disclose which words
 /// were wrong or how close the guess was. Callers should prompt the user
 /// to try again without hinting at the correct answer.
 class SeedPhraseMismatchException extends SanctuaryAuthException {
@@ -69,22 +69,4 @@ class SeedPhraseMismatchException extends SanctuaryAuthException {
 
   @override
   String toString() => 'SeedPhraseMismatchException: $message';
-}
-
-/// Thrown when a sync relay operation fails (network error, unexpected status, etc.).
-class SyncException extends SanctuaryAuthException {
-  @override
-  final String message;
-
-  /// HTTP status code from the relay, if available.
-  final int? statusCode;
-
-  /// The underlying exception (e.g. [SocketException]).
-  final Object? cause;
-
-  SyncException(this.message, {this.statusCode, this.cause});
-
-  @override
-  String toString() => 'SyncException: $message'
-      '${statusCode != null ? ' (HTTP $statusCode)' : ''}';
 }

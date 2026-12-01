@@ -23,7 +23,7 @@ class RoundAssembler {
     required Map<Fact, ItemState> states,
     required Map<Family, FamilyStatus> statuses,
     required Set<Family> satisfied,
-    required List<({Fact fact, AskDirection direction})> requeues,
+    required List<RequeueEntry> requeues,
     required List<Fact> probes,
     required bool placementActive,
     required DateTime now,
@@ -418,12 +418,64 @@ class RoundAssembler {
         : null,
   );
 
+  /// Builds a single typed event spec using the engine's distractor model.
+  RoundEventSpec buildSpec({
+    required MultiplicationPack pack,
+    required Fact fact,
+    required ItemState state,
+    required AskDirection direction,
+    required EventKind kind,
+    required Rung rung,
+    required int seed,
+    StrategyRoute? strategyHint,
+    bool includeDistractors = true,
+  }) => RoundEventSpec(
+    fact: fact,
+    direction: direction,
+    kind: kind,
+    rung: rung,
+    choiceDistractors: includeDistractors
+        ? _distractors.distractorsFor(fact, seed: seed + fact.hashCode)
+        : const [],
+    strategyHint:
+        strategyHint ??
+        (kind == EventKind.construct && rung == Rung.labeled
+            ? pack.routesFor(pack.ownerOf(fact)).first
+            : null),
+  );
+
+  /// Builds typed re-ask specs for all pending requeue entries, preserving
+  /// each entry's AskDirection and using each fact's current demoted rung.
+  List<RoundEventSpec> buildRequeueSpecs({
+    required RoundIntent intent,
+    required MultiplicationPack pack,
+    required Map<Fact, ItemState> states,
+    required List<RequeueEntry> requeues,
+    required int seed,
+  }) {
+    final reAskKind = intent == RoundIntent.bee
+        ? EventKind.bee
+        : EventKind.review;
+    return [
+      for (final entry in requeues)
+        buildSpec(
+          pack: pack,
+          fact: entry.fact,
+          state: states[entry.fact]!,
+          direction: entry.direction,
+          kind: reAskKind,
+          rung: states[entry.fact]!.rung,
+          seed: seed,
+        ),
+    ];
+  }
+
   /// Per-event success estimate; the mix targets ~85% (law 7). Numbers are
-  /// coarse priors, not measurements — they only steer composition.
+  /// coarse priors, not measurements; they only steer composition.
   double _expectedSuccess(
     List<RoundEventSpec> events,
     Map<Fact, ItemState> states,
-    List<({Fact fact, AskDirection direction})> requeues,
+    List<RequeueEntry> requeues,
   ) {
     if (events.isEmpty) {
       return 1;

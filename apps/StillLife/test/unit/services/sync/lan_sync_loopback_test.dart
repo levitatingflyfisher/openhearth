@@ -8,10 +8,9 @@ import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:still_life/services/database/database.dart';
-import 'package:still_life/services/export/import_service.dart';
-import 'package:still_life/services/export/json_export_service.dart';
 import 'package:still_life/services/sync/changeset.dart';
 import 'package:still_life/services/sync/crdt_manager.dart';
+import 'package:still_life/services/sync/database_snapshot_codec.dart';
 import 'package:still_life/services/sync/lan_sync_client.dart';
 import 'package:still_life/services/sync/lan_sync_server.dart';
 import 'package:still_life/services/sync/sync_codec.dart';
@@ -109,14 +108,12 @@ void main() {
 
     server = LanSyncServer(
       crdtManager: _crdt('node-b'),
-      importService: ImportService(dbB),
-      exportService: JsonExportService(dbB),
+      snapshotCodec: DatabaseSnapshotCodec(dbB),
       port: port,
     );
     client = LanSyncClient(
       crdtManager: _crdt('node-a'),
-      exportService: JsonExportService(dbA),
-      importService: ImportService(dbA),
+      snapshotCodec: DatabaseSnapshotCodec(dbA),
     );
     await server.start();
   });
@@ -134,9 +131,74 @@ void main() {
 
     await client.syncWith('127.0.0.1', port);
 
-    // syncWith pulls B→A then pushes A→B, so both hold both items.
+    // syncWith pulls B->A then pushes A->B, so both hold both items.
     expect(await _itemIds(dbA), containsAll({'item_alpha', 'item_beta'}));
     expect(await _itemIds(dbB), containsAll({'item_alpha', 'item_beta'}));
+  });
+
+  test('two nodes converge exact integer cents AND photo + receipt media BLOBs', () async {
+    await _seedItem(dbA, 'alpha');
+    await _seedItem(dbB, 'beta');
+
+    final photoBytesA = Uint8List.fromList(List.generate(128, (i) => (i * 5) & 0xFF));
+    final receiptBytesB = Uint8List.fromList(List.generate(96, (i) => (i * 11) & 0xFF));
+    final now = DateTime(2026);
+
+    // Exact odd integer-cent value on A.
+    await (dbA.update(dbA.items)..where((t) => t.id.equals('item_alpha'))).write(
+      const ItemsCompanion(
+        purchasePriceCents: Value(19999),
+        currentValueCents: Value(12345),
+        hlc: Value('2026-01-01T00:00:01.000Z-0000-node-a'),
+      ),
+    );
+    await dbA.into(dbA.photos).insert(
+      PhotosCompanion.insert(
+        id: 'photo_a',
+        itemId: 'item_alpha',
+        filePath: '',
+        bytes: Value(photoBytesA),
+        capturedAt: now,
+        createdAt: now,
+        modifiedAt: now,
+        hlc: const Value('2026-01-01T00:00:02.000Z-0000-node-a'),
+      ),
+    );
+
+    await dbB.into(dbB.receipts).insert(
+      ReceiptsCompanion.insert(
+        id: 'rcpt_b',
+        photoPath: '',
+        photoBytes: Value(receiptBytesB),
+        storeName: const Value('Hardware Store'),
+        totalAmountCents: const Value(4299),
+        createdAt: now,
+        hlc: const Value('2026-01-01T00:00:01.000Z-0000-node-b'),
+      ),
+    );
+    await (dbB.update(dbB.items)..where((t) => t.id.equals('item_beta'))).write(
+      const ItemsCompanion(
+        receiptId: Value('rcpt_b'),
+        hlc: Value('2026-01-01T00:00:02.000Z-0000-node-b'),
+      ),
+    );
+
+    final heldBack = await client.syncWith('127.0.0.1', port);
+    expect(heldBack, 0);
+
+    // B received item_alpha with exact cents AND photo_a with real bytes (no ghost photo).
+    final alphaOnB = await (dbB.select(dbB.items)..where((t) => t.id.equals('item_alpha'))).getSingle();
+    expect(alphaOnB.purchasePriceCents, 19999);
+    expect(alphaOnB.currentValueCents, 12345);
+    final photoOnB = await (dbB.select(dbB.photos)..where((t) => t.id.equals('photo_a'))).getSingle();
+    expect(photoOnB.bytes, photoBytesA);
+
+    // A received rcpt_b with exact cents and real receipt bytes, linked by item_beta.receiptId.
+    final rcptOnA = await (dbA.select(dbA.receipts)..where((t) => t.id.equals('rcpt_b'))).getSingle();
+    expect(rcptOnA.totalAmountCents, 4299);
+    expect(rcptOnA.photoBytes, receiptBytesB);
+    final betaOnA = await (dbA.select(dbA.items)..where((t) => t.id.equals('item_beta'))).getSingle();
+    expect(betaOnA.receiptId, 'rcpt_b');
   });
 
   group('fail-closed at the live import boundary', () {
@@ -201,14 +263,14 @@ void main() {
       // the import engine), sealed for import.
       final src = AppDatabase.memory();
       await _seedItem(src, 'x');
-      final exportData =
-          json.decode(await JsonExportService(src).exportToJson())
-              as Map<String, dynamic>;
+      final exportData = await DatabaseSnapshotCodec(src).exportTypedData(
+        includeMediaHashes: true,
+      );
       await src.close();
       final cs = SyncChangeset(
         senderNodeId: 'node-a',
         senderHlc: '1',
-        data: exportData['data'] as Map<String, dynamic>,
+        data: exportData,
       );
       final frame = await sealImport(cs.toJsonString(), challenge);
 

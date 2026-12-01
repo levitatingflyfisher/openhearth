@@ -1,11 +1,12 @@
-// state_store_native — the device (dart:io) state blob store.
+// state_store_native: the device (dart:io) state blob store.
 //
-// Atomicity: [write] writes state.v1.enc.tmp, flushes, then renames over the
-// real file — a kill mid-write leaves the previous state intact (POSIX rename
-// semantics). [read] ignores and removes stray tmp files (crash residue from
-// an interrupted save: the real file is authoritative, the fragment is
-// meaningless ciphertext).
+// Atomicity: [write] writes to a unique per-write temp file
+// (state.v1.enc.<seq>.<nonce>.tmp), flushes, then renames over the real file
+// so a kill mid-write leaves the previous state intact (POSIX rename
+// semantics). Stray temp files from prior crashes are cleaned once at
+// startup/init and in [clear], never inside [read].
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:sodium/sodium.dart' show Sodium;
@@ -25,30 +26,85 @@ StateStore createPersistentStateStore(
     EncryptedFileStateStore(sodium,
         directory: directory, stateKey: stateKey, migrate: migrate);
 
-/// The atomic file blob store. [read] first clears any interrupted-write temp.
+/// The atomic file blob store. Cleans stray temp files once at startup/init
+/// and uses unique per-write temp filenames so concurrent reads never race
+/// with in-flight writes.
 class FileStateBlobStore implements StateBlobStore {
+  static final Random _rng = Random.secure();
+
   final String directory;
-  FileStateBlobStore(this.directory);
+  int _writeSeq = 0;
+
+  FileStateBlobStore(this.directory) {
+    _cleanStrayTempsSync();
+  }
 
   File get _file => File('$directory/$_stateFileName');
-  File get _tmp => File('$directory/$_stateFileName.tmp');
+
+  static bool _isTempName(String name) =>
+      name == '$_stateFileName.tmp' ||
+      (name.startsWith('$_stateFileName.') && name.endsWith('.tmp'));
+
+  String _nextTempPath() {
+    final nonce = _rng.nextInt(1 << 32).toRadixString(16).padLeft(8, '0');
+    final seq = _writeSeq++;
+    return '$directory/$_stateFileName.$seq.$nonce.tmp';
+  }
+
+  void _cleanStrayTempsSync() {
+    final dir = Directory(directory);
+    if (!dir.existsSync()) return;
+    for (final entity in dir.listSync(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.path.split(Platform.pathSeparator).last;
+      if (_isTempName(name)) {
+        try {
+          entity.deleteSync();
+        } on FileSystemException {
+          // Best-effort cleanup of leftover crash residue.
+        }
+      }
+    }
+  }
 
   @override
   Future<Uint8List?> read() async {
-    if (await _tmp.exists()) await _tmp.delete();
     if (!await _file.exists()) return null;
     return _file.readAsBytes();
   }
 
   @override
   Future<void> write(Uint8List bytes) async {
-    await _tmp.writeAsBytes(bytes, flush: true);
-    await _tmp.rename(_file.path); // atomic on POSIX
+    final tmp = File(_nextTempPath());
+    try {
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(_file.path); // atomic on POSIX
+    } on Object {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } on FileSystemException {
+        // Best-effort cleanup of our own failed temp file.
+      }
+      rethrow;
+    }
   }
 
   @override
   Future<void> clear() async {
-    if (await _tmp.exists()) await _tmp.delete();
+    final dir = Directory(directory);
+    if (await dir.exists()) {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last;
+        if (_isTempName(name)) {
+          try {
+            await entity.delete();
+          } on FileSystemException {
+            // Ignore concurrent removal.
+          }
+        }
+      }
+    }
     if (await _file.exists()) await _file.delete();
   }
 }

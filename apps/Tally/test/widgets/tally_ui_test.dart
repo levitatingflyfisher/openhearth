@@ -197,6 +197,7 @@ void main() {
           'CORNER GROCER\n2026-11-15\nMILK 4.00\nBREAD 3.00\nTAX 0.50\nTOTAL 9.50\n',
         );
         await tester.ensureVisible(find.byKey(const Key('parse_receipt_button')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('parse_receipt_button')));
         await tester.pumpAndSettle();
 
@@ -376,6 +377,53 @@ void main() {
         expect(find.text("Trader Joe's"), findsNothing);
         expect(find.text('Sunrise Bakery'), findsOneWidget);
         expect(find.text('Removed sample receipt'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'CaptureScreen reports honest image OCR unavailability when picking a photo without native ONNX runtime',
+      (tester) async {
+        final prefs = await createPrefs();
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(prefs),
+              vaultStoreProvider.overrideWithValue(InMemoryVaultStore()),
+              receiptFilePickerProvider.overrideWithValue(
+                () async => const PickedReceiptFile(
+                  name: 'grocery_photo.jpg',
+                  path: '/nonexistent/grocery_photo.jpg',
+                ),
+              ),
+              ...tallyBackupOverrides(
+                keyStoreOverride: InMemorySecureKeyStore(),
+              ),
+            ],
+            child: const TallyApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('scan_receipt_primary_button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('On-device image OCR is not linked in this build'),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(const Key('pick_receipt_file_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('pick_receipt_file_button')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('On-device image OCR is not available in this build for grocery_photo.jpg'),
+          findsOneWidget,
+        );
       },
     );
   });

@@ -9,13 +9,11 @@ import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:lilt/app/theme_toggle.dart';
 
-/// Provides all persisted sessions (most-recent first).
-/// Public so other screens can invalidate after mutations (markComplete, delete).
-final allSessionsProvider = FutureProvider<List<NameSession>>((ref) async {
-  final repo = ref.watch(sessionRepositoryProvider);
-  final all = await repo.getAllSessions();
-  all.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-  return all;
+/// Reactive stream of all live sessions (most-recent first) backed by Drift
+/// `.watch()`, so completions, clears, restores, and backups propagate
+/// automatically without manual cache invalidation.
+final allSessionsProvider = StreamProvider<List<NameSession>>((ref) {
+  return ref.watch(sessionRepositoryProvider).watchAllSessions();
 }, retry: noAutoRetry);
 
 class HomeScreen extends ConsumerWidget {
@@ -28,14 +26,16 @@ class HomeScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Lilt'),
-        actions: [OhBarActions(children: [
-          OhBarAction(
-            icon: Icons.list_alt_outlined,
-            label: 'Shortlist',
-            onPressed: () => context.push('/shortlist'),
-          ),
-          const LiltThemeToggle(),
-        ])],
+        actions: [
+          OhBarActions(children: [
+            OhBarAction(
+              icon: Icons.list_alt_outlined,
+              label: 'Shortlist',
+              onPressed: () => context.push('/shortlist'),
+            ),
+            const LiltThemeToggle(),
+          ]),
+        ],
       ),
       body: OhPage(
         padding: EdgeInsets.zero,
@@ -59,52 +59,53 @@ class _HomeBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final incomplete = sessions.where((s) => !s.isComplete).toList();
-    final byAnyId = {for (final s in sessions) s.id: s};
-    final complete = sessions.where((s) => s.isComplete).toList();
-
-    final couples = <(NameSession, NameSession)>[];
-    final soloComplete = <NameSession>[];
-    final pairedIds = <String>{};
-
-    // Couples are paired by the persisted link (schema v2+).
-    final byId = {for (final s in complete) s.id: s};
-    for (final b in complete.where((s) => s.participantLabel == 'Partner B')) {
-      final a = byId[b.partnerSessionId];
-      if (a == null) continue;
-      couples.add((a, b));
-      pairedIds.addAll([a.id, b.id]);
+    final byRound = <String, List<NameSession>>{};
+    for (final s in sessions) {
+      byRound.putIfAbsent(s.roundId, () => []).add(s);
     }
 
-    // Legacy (pre-v2) rows carry no link: fall back to matching Partner A/B
-    // labels by creation time, as before.
-    final partnerBs = complete
-        .where((s) =>
-            s.participantLabel == 'Partner B' && s.partnerSessionId == null)
-        .toList();
-    final partnerAs = complete
-        .where((s) =>
-            s.participantLabel == 'Partner A' && s.partnerSessionId == null)
-        .toList();
+    final incomplete = <(NameSession, NameSession?)>[];
+    final couples = <(NameSession, NameSession)>[];
+    final soloComplete = <(NameSession, NameSession?)>[];
 
-    for (final b in partnerBs) {
-      // Find the closest Partner A created before this Partner B.
-      final candidates = partnerAs
-          .where((a) =>
-              !pairedIds.contains(a.id) &&
-              a.createdAt.isBefore(b.createdAt))
-          .toList();
-      if (candidates.isNotEmpty) {
-        // Most recent Partner A that preceded this Partner B.
-        final a = candidates.first; // already sorted most-recent first
-        couples.add((a, b));
-        pairedIds.addAll([a.id, b.id]);
+    for (final peers in byRound.values) {
+      if (peers.length == 2) {
+        final ordered = List<NameSession>.of(peers)
+          ..sort((x, y) {
+            final byTime = x.createdAt.compareTo(y.createdAt);
+            return byTime != 0 ? byTime : x.id.compareTo(y.id);
+          });
+        final a = ordered.firstWhere(
+          (s) => s.participantLabel == 'Partner A',
+          orElse: () => ordered.first,
+        );
+        final b = ordered.firstWhere((s) => s.id != a.id);
+
+        if (a.isComplete && b.isComplete) {
+          couples.add((a, b));
+        } else {
+          for (final (s, other) in [(a, b), (b, a)]) {
+            if (!s.isComplete) {
+              incomplete.add((s, other));
+            } else {
+              soloComplete.add((s, other));
+            }
+          }
+        }
+      } else {
+        for (final s in peers) {
+          if (!s.isComplete) {
+            incomplete.add((s, null));
+          } else {
+            soloComplete.add((s, null));
+          }
+        }
       }
     }
 
-    for (final s in complete) {
-      if (!pairedIds.contains(s.id)) soloComplete.add(s);
-    }
+    incomplete.sort((x, y) => y.$1.createdAt.compareTo(x.$1.createdAt));
+    couples.sort((x, y) => y.$2.createdAt.compareTo(x.$2.createdAt));
+    soloComplete.sort((x, y) => y.$1.createdAt.compareTo(x.$1.createdAt));
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -115,23 +116,21 @@ class _HomeBody extends StatelessWidget {
           // back to the old one (OhMovedHereOffer).
           const MovedHereOfferSlot(),
           if (incomplete.isNotEmpty) ...[
-            Text('In Progress',
-                style: Theme.of(context).textTheme.titleSmall),
+            Text('In Progress', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 8),
-            for (final session in incomplete)
-              _SessionTile(session: session),
+            for (final (session, partner) in incomplete)
+              _SessionTile(session: session, partner: partner),
             const SizedBox(height: 24),
           ],
           if (couples.isNotEmpty || soloComplete.isNotEmpty) ...[
-            Text('Completed',
-                style: Theme.of(context).textTheme.titleSmall),
+            Text('Completed', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 8),
-            for (final (a, b) in couples)
-              _CompletedCoupleTile(a: a, b: b),
-            for (final session in soloComplete)
+            for (final (a, b) in couples) _CompletedCoupleTile(a: a, b: b),
+            for (final (session, partner) in soloComplete)
               _SessionTile(
                 session: session,
-                lockedUntil: _lockedUntil(session, byAnyId),
+                partner: partner,
+                lockedUntil: _lockedUntil(session, partner),
               ),
             const SizedBox(height: 24),
           ],
@@ -170,16 +169,20 @@ class _HomeBody extends StatelessWidget {
 
 /// The partner whose unfinished ranking keeps [s]'s results closed (the
 /// peeking lock the `/results/solo` guard enforces), or null if none.
-NameSession? _lockedUntil(NameSession s, Map<String, NameSession> byId) {
-  final partner = byId[s.partnerSessionId];
+NameSession? _lockedUntil(NameSession s, NameSession? partner) {
   if (!s.resultsLocked || partner == null || partner.isComplete) return null;
   return partner;
 }
 
 class _SessionTile extends ConsumerWidget {
   final NameSession session;
+  final NameSession? partner;
   final NameSession? lockedUntil;
-  const _SessionTile({required this.session, this.lockedUntil});
+  const _SessionTile({
+    required this.session,
+    this.partner,
+    this.lockedUntil,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -215,7 +218,7 @@ class _SessionTile extends ConsumerWidget {
       trailing: const Icon(Icons.chevron_right),
       onTap: () => context.push(session.isComplete
           ? '/results/solo/${session.id}'
-          : _resumeRoute(session)),
+          : _resumeRoute(session, partner)),
     );
   }
 
@@ -233,16 +236,14 @@ class _SessionTile extends ConsumerWidget {
     );
     if (!confirmed) return;
     await ref.read(sessionRepositoryProvider).endPairing(session.id);
-    ref.invalidate(allSessionsProvider);
   }
 }
 
 /// A resumed Partner B keeps the couple flow: the matchup screen needs
 /// Partner A's id to offer "See Results Together" instead of a hand-off.
-String _resumeRoute(NameSession s) {
-  final partner = s.partnerSessionId;
+String _resumeRoute(NameSession s, NameSession? partner) {
   if (s.participantLabel == 'Partner B' && partner != null) {
-    return '/matchup/${s.id}?partnerA=$partner';
+    return '/matchup/${s.id}?partnerA=${partner.id}';
   }
   return '/matchup/${s.id}';
 }
@@ -258,6 +259,6 @@ class _CompletedCoupleTile extends StatelessWidget {
         title: const Text('Couple session'),
         subtitle: Text('${a.poolSize} names'),
         trailing: const Icon(Icons.chevron_right),
-        onTap: () => context.push('/results/couple?a=${a.id}&b=${b.id}'),
+        onTap: () => context.push('/results/couple/${a.roundId}'),
       );
 }

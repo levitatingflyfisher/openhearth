@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reckon/core/database/app_database.dart';
+import 'package:reckon/features/party/sync/party_key_store.dart';
 import 'package:reckon/features/sanctuary_backup/data/backup_serializer.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
@@ -458,6 +459,148 @@ void main() {
       await serializer.restoreAll(Uint8List.fromList(utf8.encode(replacement)));
 
       expect(await db.select(db.cases).get(), isEmpty);
+    });
+
+    test(
+        'RK-3: round-trips and replaces all 6 additional user tables plus '
+        'PartyKeyStore entries', () async {
+      final keys1 = InMemoryPartyKeyStore();
+      await keys1.put(
+        'party-1',
+        const PartySyncInfo(
+          baseUrl: 'https://relay.example',
+          keyString: 'party-key-1',
+          adminToken: 'admin-tok-1',
+          ballotTokens: {'slot-1': 'btok-1'},
+        ),
+      );
+      await keys1.putGroup(
+        'grp-1',
+        const PartySyncInfo(
+          baseUrl: 'https://relay.example',
+          keyString: 'group-key-1',
+        ),
+      );
+
+      await seedCase();
+      await db.into(db.groups).insert(GroupsCompanion.insert(
+            id: 'grp-1',
+            name: 'Household',
+            createdAt: now,
+            archived: const Value(false),
+          ));
+      await db.into(db.groupMembers).insert(GroupMembersCompanion.insert(
+            id: 'gm-1',
+            groupId: 'grp-1',
+            memberId: 'm-ada',
+            displayName: 'Ada',
+            joinedAt: now,
+          ));
+      await db.into(db.parties).insert(PartiesCompanion.insert(
+            id: 'party-1',
+            title: 'Where do we live?',
+            votingMethod: 'approval',
+            options: const [
+              {'id': 'a', 'label': 'City'},
+              {'id': 'b', 'label': 'Cabin'},
+            ],
+            createdAt: now,
+            closed: const Value(true),
+            groupId: const Value('grp-1'),
+            considered: const Value(true),
+          ));
+      await db.into(db.partyBallots).insert(PartyBallotsCompanion.insert(
+            id: 'member:party-1:m-ada',
+            partyId: 'party-1',
+            method: 'approval',
+            approvals: const ['b'],
+            ranking: const [],
+            submittedAt: now,
+            memberId: const Value('m-ada'),
+            revision: const Value(3),
+          ));
+      await db.into(db.forecasters).insert(ForecastersCompanion.insert(
+            id: 'fc-1',
+            displayName: 'Custom Actuary',
+            kind: 'persona',
+            configJson: const {'persona': 'Base rates first'},
+            enabled: const Value(true),
+            createdAt: now,
+          ));
+      await db
+          .into(db.communityForecasts)
+          .insert(CommunityForecastsCompanion.insert(id: 'cf-1'));
+
+      final bytes =
+          await ReckonBackupSerializer(db, keyStore: keys1).dumpAll();
+
+      // Target database pre-populated with stale rows + stale keys to prove
+      // FK-ordered wipe and replacement (no split-brain leftovers).
+      final db2 = AppDatabase(NativeDatabase.memory());
+      addTearDown(db2.close);
+      final keys2 = InMemoryPartyKeyStore();
+      await keys2.put(
+        'stale-party',
+        const PartySyncInfo(baseUrl: 'https://old', keyString: 'stale-k'),
+      );
+      await db2.into(db2.groups).insert(GroupsCompanion.insert(
+            id: 'stale-grp',
+            name: 'Stale',
+            createdAt: now,
+          ));
+      await db2.into(db2.parties).insert(PartiesCompanion.insert(
+            id: 'stale-party',
+            title: 'Stale',
+            votingMethod: 'approval',
+            options: const [
+              {'id': 'x', 'label': 'X'},
+            ],
+            createdAt: now,
+            groupId: const Value('stale-grp'),
+          ));
+      await db2.into(db2.partyBallots).insert(PartyBallotsCompanion.insert(
+            id: 'stale-ballot',
+            partyId: 'stale-party',
+            method: 'approval',
+            approvals: const ['x'],
+            ranking: const [],
+            submittedAt: now,
+          ));
+      await db2.into(db2.forecasters).insert(ForecastersCompanion.insert(
+            id: 'stale-fc',
+            displayName: 'Stale',
+            kind: 'persona',
+            configJson: const {},
+            createdAt: now,
+          ));
+      await db2
+          .into(db2.communityForecasts)
+          .insert(CommunityForecastsCompanion.insert(id: 'stale-cf'));
+
+      await ReckonBackupSerializer(db2, keyStore: keys2).restoreAll(bytes);
+
+      final groups = await db2.select(db2.groups).get();
+      expect(groups.map((g) => g.id), ['grp-1']);
+      final members = await db2.select(db2.groupMembers).get();
+      expect(members.single.displayName, 'Ada');
+      final parties = await db2.select(db2.parties).get();
+      expect(parties.single.id, 'party-1');
+      expect(parties.single.considered, isTrue);
+      final ballots = await db2.select(db2.partyBallots).get();
+      expect(ballots.single.id, 'member:party-1:m-ada');
+      expect(ballots.single.revision, 3);
+      final forecasters = await db2.select(db2.forecasters).get();
+      expect(forecasters.single.id, 'fc-1');
+      final community = await db2.select(db2.communityForecasts).get();
+      expect(community.single.id, 'cf-1');
+
+      expect(await keys2.get('stale-party'), isNull);
+      final restoredPartyKey = await keys2.get('party-1');
+      expect(restoredPartyKey, isNotNull);
+      expect(restoredPartyKey!.keyString, 'party-key-1');
+      expect(restoredPartyKey.adminToken, 'admin-tok-1');
+      expect(restoredPartyKey.ballotTokens['slot-1'], 'btok-1');
+      expect((await keys2.getGroup('grp-1'))!.keyString, 'group-key-1');
     });
   });
 }

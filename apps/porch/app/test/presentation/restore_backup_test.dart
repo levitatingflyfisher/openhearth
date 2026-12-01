@@ -10,7 +10,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:porch_app/data/porch_state.dart';
 import 'package:porch_app/domain/domain.dart';
+import 'package:porch_app/presentation/providers.dart';
 
 import 'package:porch_app/presentation/home/home_screen.dart';
 
@@ -168,5 +170,67 @@ void main() {
 
     expect(find.text('Restoring on a new phone'), findsOneWidget);
     expect(find.textContaining('Restore an existing identity'), findsOneWidget);
+  });
+
+  test('PR-2: restoreFromBackup arms selfHealPending and queues REKEY_REQUEST '
+      'with zero network, recovering a stale epoch on next refresh', () async {
+    // Alice + Bob + Carol start at epoch 1.
+    final aliceWorld = await UiWorld.onboarded(name: 'Alice', seed: 1);
+    final bob = await addFriend(aliceWorld, name: 'Bob', seed: 2);
+    final carol = await addFriend(aliceWorld, name: 'Carol', seed: 3);
+    final uuid = (await aliceWorld.store.load())!.groups.single.groupUuid;
+    await bob.sync.refreshFeed();
+    await carol.sync.refreshFeed();
+
+    // Carol saves a backup at epoch 1.
+    final sodium = aliceWorld.world.sodium;
+    final carolState = await carol.state();
+    final carolEntropy = (await carol.keys.readEntropy())!;
+    final backupBlob = sealBackup(
+      sodium,
+      entropy: carolEntropy,
+      stateSnapshot: carolState.toJson(),
+      opsLimit: sodium.crypto.pwhash.opsLimitMin,
+      memLimit: sodium.crypto.pwhash.memLimitMin,
+    );
+    final backupWords = backupPassphrase(sodium, carolEntropy).join(' ');
+
+    // Bob leaves -> Alice rotates to epoch 2.
+    await bob.groups.leaveGroup(uuid);
+    final aliceContainer = aliceWorld.container();
+    addTearDown(aliceContainer.dispose);
+    await aliceContainer.read(actionsProvider).refresh();
+    expect((await aliceWorld.store.load())!.groupByUuid(uuid)!.epoch, 2);
+
+    // Carol restores her stale epoch-1 backup onto a fresh phone on the same
+    // relay world.
+    final restoredPhone = await UiWorld.fresh(world: aliceWorld.world);
+    final carolContainer = restoredPhone.container();
+    addTearDown(carolContainer.dispose);
+
+    aliceWorld.world.relay.callLog.clear();
+    await carolContainer.read(actionsProvider).restoreFromBackup(
+          passphrase: backupWords,
+          backupText: utf8.decode(backupBlob),
+        );
+
+    expect(aliceWorld.world.relay.callLog, isEmpty,
+        reason: 'restoreFromBackup stays zero-network');
+    final afterRestore = (await restoredPhone.store.load())!;
+    expect(afterRestore.groupByUuid(uuid)!.selfHealPending, isTrue);
+    expect(
+        afterRestore.outbox.any((e) => e.op == OutboxOp.bulletin), isTrue,
+        reason: 'REKEY_REQUEST is queued for next refresh');
+
+    // Carol refreshes (drains REKEY_REQUEST) -> Alice refreshes (re-grants
+    // epoch 2) -> Carol refreshes (adopts epoch 2 and clears selfHealPending).
+    await carolContainer.read(actionsProvider).refresh();
+    await aliceContainer.read(actionsProvider).refresh();
+    await carolContainer.read(actionsProvider).refresh();
+
+    final healedGroup =
+        (await restoredPhone.store.load())!.groupByUuid(uuid)!;
+    expect(healedGroup.epoch, 2);
+    expect(healedGroup.selfHealPending, isFalse);
   });
 }

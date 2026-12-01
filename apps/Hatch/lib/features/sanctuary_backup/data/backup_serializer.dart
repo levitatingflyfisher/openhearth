@@ -1,19 +1,21 @@
+import 'dart:convert';
+
 import 'package:clock/clock.dart';
 import 'package:drift/drift.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
 import '../../../core/storage/app_database.dart';
+import '../../../core/storage/legacy_settings_migrator.dart';
 
 /// Serializes all Hatch user data to/from a JSON [Uint8List] for
 /// encrypted backup via `sanctuary_backup_ui`.
 ///
-/// One envelope carries EVERY profile with its engine snapshot and full
-/// answer ledger (plus device settings) — a shared-device backup, not a
-/// per-child one. Uses the fleet-standard [BackupEnvelope] shape
-/// (`{app, schemaVersion, createdAt, payload}`); Hatch is new to the
-/// feature, so there is no legacy wire shape to stay compatible with.
-/// Works directly off the [AppDatabase] handle the caller passes in — the
-/// app's `appDatabaseProvider` singleton, never a second connection.
+/// One envelope carries every profile with its engine snapshot, answer ledger,
+/// vignette completions, habitat arrangement, rush best, quarantined snapshots,
+/// and device-wide settings. Uses the fleet-standard [BackupEnvelope] shape
+/// (`{app, schemaVersion, createdAt, payload}`). Restoring an older schema v1
+/// backup automatically promotes legacy per-profile KV entries out of
+/// `settings` into their typed tables.
 class HatchBackupSerializer
     implements BackupSerializer, PreviewableBackupSerializer {
   final AppDatabase _db;
@@ -30,7 +32,11 @@ class HatchBackupSerializer
   Future<Uint8List> dumpAll() async {
     final profileRows = await _db.select(_db.profiles).get();
     final eventRows = await _db.select(_db.answerEvents).get();
+    final vignetteRows = await _db.select(_db.vignetteCompletions).get();
     final snapshotRows = await _db.select(_db.engineSnapshots).get();
+    final habitatRows = await _db.select(_db.habitats).get();
+    final rushBestRows = await _db.select(_db.rushBests).get();
+    final quarantinedRows = await _db.select(_db.quarantinedSnapshots).get();
     final settingRows = await _db.select(_db.settings).get();
 
     return BackupEnvelope.wrap(
@@ -70,6 +76,43 @@ class HatchBackupSerializer
               'latencyMs': r.latencyMs,
               'production': r.production,
               'at': _stamp(r.at),
+              if (r.atMs != null) 'atMs': r.atMs,
+            },
+        ],
+        'vignetteCompletions': [
+          for (final r in vignetteRows)
+            {
+              'id': r.id,
+              'profileId': r.profileId,
+              'family': r.family,
+              'completedAt': _stamp(r.completedAt),
+              'afterAnswerEventId': r.afterAnswerEventId,
+            },
+        ],
+        'habitats': [
+          for (final r in habitatRows)
+            {
+              'profileId': r.profileId,
+              'json': r.json,
+              'updatedAt': _stamp(r.updatedAt),
+            },
+        ],
+        'rushBests': [
+          for (final r in rushBestRows)
+            {
+              'profileId': r.profileId,
+              'cumulativeMsJson': r.cumulativeMsJson,
+              'updatedAt': _stamp(r.updatedAt),
+            },
+        ],
+        'quarantinedSnapshots': [
+          for (final r in quarantinedRows)
+            {
+              'id': r.id,
+              'profileId': r.profileId,
+              'kind': r.kind,
+              'payload': r.payload,
+              'quarantinedAt': _stamp(r.quarantinedAt),
             },
         ],
         'settings': [
@@ -81,14 +124,14 @@ class HatchBackupSerializer
 
   /// The dry-run parse behind preview-before-restore and export
   /// verify-by-read-back: validates exactly like [restoreAll] (wrong app,
-  /// future schema, missing tables) and reports row counts — never writes.
+  /// future schema, missing tables) and reports row counts without writing.
   @override
   Future<BackupManifest> describeBackup(Uint8List plaintext) async {
     _requireProfiles(_unwrap(plaintext).payload);
     return BackupEnvelope.describe(plaintext);
   }
 
-  /// The payload gate [restoreAll] applies — shared so describe and restore
+  /// The payload gate [restoreAll] applies, shared so describe and restore
   /// can never drift apart. Only `profiles` is required: the other tables
   /// may legitimately be empty lists, and an absent key reads as empty.
   static void _requireProfiles(Map<String, Object?> payload) {
@@ -98,8 +141,8 @@ class HatchBackupSerializer
   }
 
   /// Envelope validation via the shared fleet helper: a missing or wrong
-  /// `app`, a missing `schemaVersion`, or a future schema all reject —
-  /// defense in depth behind the AEAD context.
+  /// `app`, a missing `schemaVersion`, or a future schema all reject
+  /// as defense in depth behind the AEAD context.
   UnwrappedBackup _unwrap(Uint8List data) => BackupEnvelope.unwrap(
     data,
     expectedAppId: _appId,
@@ -108,29 +151,36 @@ class HatchBackupSerializer
 
   /// Restores all user data from bytes previously created by [dumpAll].
   ///
-  /// **Destructive** — every profile, engine snapshot, answer event, and
-  /// setting on this device is wiped and replaced. Runs in a single
-  /// transaction: a bad row anywhere aborts the whole restore, leaving prior
-  /// state untouched. Profile ids are preserved exactly — the ledger and
-  /// snapshots reference them.
+  /// Destructive: every profile, engine snapshot, answer event, vignette
+  /// completion, habitat, rush best, quarantined snapshot, and setting on this
+  /// device is wiped and replaced. Runs in a single transaction so a bad row
+  /// anywhere aborts the whole restore and leaves prior state untouched.
   @override
   Future<void> restoreAll(Uint8List data) async {
     final payload = _unwrap(data).payload;
     _requireProfiles(payload);
+    final now = clock.now();
 
     await _db.transaction(() async {
-      // Wipe in reverse FK order: children before profiles.
+      // Wipe in reverse FK order: child tables before profiles.
+      await _db.delete(_db.vignetteCompletions).go();
       await _db.delete(_db.answerEvents).go();
       await _db.delete(_db.engineSnapshots).go();
+      await _db.delete(_db.habitats).go();
+      await _db.delete(_db.rushBests).go();
+      await _db.delete(_db.quarantinedSnapshots).go();
       await _db.delete(_db.settings).go();
       await _db.delete(_db.profiles).go();
 
+      final validProfileIds = <int>{};
       for (final row in _rows(payload, 'profiles')) {
+        final id = row['id'] as int;
+        validProfileIds.add(id);
         await _db
             .into(_db.profiles)
             .insert(
               ProfilesCompanion.insert(
-                id: Value(row['id'] as int),
+                id: Value(id),
                 name: Value(row['name'] as String? ?? ''),
                 glyphSeed: row['glyphSeed'] as int,
                 paletteIndex: Value(row['paletteIndex'] as int? ?? 0),
@@ -152,6 +202,9 @@ class HatchBackupSerializer
       }
 
       for (final row in _rows(payload, 'answerEvents')) {
+        final parsedAt = DateTime.parse(row['at'] as String);
+        final rawAtMs = row['atMs'];
+        final atMs = rawAtMs is int ? rawAtMs : parsedAt.millisecondsSinceEpoch;
         await _db
             .into(_db.answerEvents)
             .insert(
@@ -166,19 +219,129 @@ class HatchBackupSerializer
                 correct: row['correct'] as bool,
                 latencyMs: Value(row['latencyMs'] as int?),
                 production: row['production'] as bool,
-                at: DateTime.parse(row['at'] as String),
+                at: parsedAt,
+                atMs: Value(atMs),
               ),
             );
       }
 
-      for (final row in _rows(payload, 'settings')) {
+      for (final row in _rows(payload, 'vignetteCompletions')) {
+        await _db
+            .into(_db.vignetteCompletions)
+            .insert(
+              VignetteCompletionsCompanion.insert(
+                id: Value(row['id'] as int),
+                profileId: row['profileId'] as int,
+                family: row['family'] as String,
+                completedAt: DateTime.parse(row['completedAt'] as String),
+                afterAnswerEventId: Value(
+                  (row['afterAnswerEventId'] as int?) ?? 0,
+                ),
+              ),
+            );
+      }
+
+      final restoredHabitats = <int>{};
+      for (final row in _rows(payload, 'habitats')) {
+        final profileId = row['profileId'] as int;
+        restoredHabitats.add(profileId);
+        await _db
+            .into(_db.habitats)
+            .insert(
+              HabitatsCompanion.insert(
+                profileId: Value(profileId),
+                json: row['json'] as String,
+                updatedAt: DateTime.parse(row['updatedAt'] as String),
+              ),
+            );
+      }
+
+      final restoredRushBests = <int>{};
+      for (final row in _rows(payload, 'rushBests')) {
+        final profileId = row['profileId'] as int;
+        restoredRushBests.add(profileId);
+        await _db
+            .into(_db.rushBests)
+            .insert(
+              RushBestsCompanion.insert(
+                profileId: Value(profileId),
+                cumulativeMsJson: row['cumulativeMsJson'] as String,
+                updatedAt: DateTime.parse(row['updatedAt'] as String),
+              ),
+            );
+      }
+
+      for (final row in _rows(payload, 'quarantinedSnapshots')) {
+        await _db
+            .into(_db.quarantinedSnapshots)
+            .insert(
+              QuarantinedSnapshotsCompanion.insert(
+                id: Value(row['id'] as int),
+                profileId: row['profileId'] as int,
+                kind: row['kind'] as String,
+                payload: row['payload'] as String,
+                quarantinedAt: DateTime.parse(row['quarantinedAt'] as String),
+              ),
+            );
+      }
+
+      // Partition settings so legacy v1 backups that stored per-profile blobs
+      // in settings promote cleanly into their typed tables while keeping
+      // settings strictly for device-wide preferences.
+      final rawSettings = [
+        for (final row in _rows(payload, 'settings'))
+          (key: row['key'] as String, value: row['value'] as String),
+      ];
+      final extracted = extractLegacyPerProfileSettings(
+        rawSettings,
+        validProfileIds: validProfileIds,
+        fallbackAt: now,
+      );
+
+      for (final entry in extracted.habitats.entries) {
+        if (restoredHabitats.contains(entry.key)) continue;
+        await _db
+            .into(_db.habitats)
+            .insert(
+              HabitatsCompanion.insert(
+                profileId: Value(entry.key),
+                json: entry.value,
+                updatedAt: now,
+              ),
+            );
+      }
+
+      for (final entry in extracted.rushBests.entries) {
+        if (restoredRushBests.contains(entry.key)) continue;
+        await _db
+            .into(_db.rushBests)
+            .insert(
+              RushBestsCompanion.insert(
+                profileId: Value(entry.key),
+                cumulativeMsJson: jsonEncode(entry.value),
+                updatedAt: now,
+              ),
+            );
+      }
+
+      for (final item in extracted.quarantinedSnapshots) {
+        await _db
+            .into(_db.quarantinedSnapshots)
+            .insert(
+              QuarantinedSnapshotsCompanion.insert(
+                profileId: item.profileId,
+                kind: item.kind,
+                payload: item.payload,
+                quarantinedAt: item.at,
+              ),
+            );
+      }
+
+      for (final setting in extracted.deviceSettings) {
         await _db
             .into(_db.settings)
             .insert(
-              SettingsCompanion.insert(
-                key: row['key'] as String,
-                value: row['value'] as String,
-              ),
+              SettingsCompanion.insert(key: setting.key, value: setting.value),
             );
       }
     });

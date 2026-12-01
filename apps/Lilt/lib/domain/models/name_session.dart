@@ -1,5 +1,9 @@
 class NameSession {
   final String id;
+
+  /// The owning [RankingRounds] aggregate ID. Both partners of a couple share
+  /// the same [roundId]; solo sessions have a round with one participant.
+  final String roundId;
   final String? participantLabel;
   final List<String> poolIds;
   final String genderFilter; // "m" | "f" | "all"
@@ -9,11 +13,9 @@ class NameSession {
   final DateTime createdAt;
   final DateTime? completedAt;
 
-  /// The other session of a same-device couple; null for solo sessions.
-  final String? partnerSessionId;
-
   const NameSession({
     required this.id,
+    required this.roundId,
     this.participantLabel,
     required this.poolIds,
     required this.genderFilter,
@@ -22,7 +24,6 @@ class NameSession {
     required this.resultsLocked,
     required this.createdAt,
     this.completedAt,
-    this.partnerSessionId,
   });
 
   NameSession copyWith({
@@ -32,6 +33,7 @@ class NameSession {
   }) =>
       NameSession(
         id: id,
+        roundId: roundId,
         participantLabel: participantLabel,
         poolIds: poolIds,
         genderFilter: genderFilter,
@@ -40,6 +42,5 @@ class NameSession {
         resultsLocked: resultsLocked ?? this.resultsLocked,
         createdAt: createdAt,
         completedAt: completedAt ?? this.completedAt,
-        partnerSessionId: partnerSessionId,
       );
 }

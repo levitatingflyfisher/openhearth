@@ -1,16 +1,16 @@
 /// Local listening and study statistics store and Mind Library snapshot export.
 ///
-/// Tracks per-day listening duration and speed-adjusted time saved in
-/// `device_settings` without requiring a Drift schema bump, and combines
-/// that log with existing database tables (`episodes`, `player_positions`,
-/// `feeds`, `reading_days`, `cards`, `revlog`) to power the Stats screen
-/// and the Mind Library JSON snapshot.
+/// Tracks per-day listening duration and speed-adjusted time saved in the
+/// versioned, backed-up `listening_buckets` Drift table, and combines that log
+/// with unified `positions`, `episodes`, `feeds`, `reading_days`, `cards`, and
+/// `revlog` tables while honoring ADR-0003 Law 5 (additive lifetime totals,
+/// never streaks).
 library;
 
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:drift/drift.dart' show innerJoin;
+import 'package:drift/drift.dart';
 import 'package:study_core/study_core.dart' as study;
 
 import '../../db/database.dart';
@@ -97,7 +97,6 @@ class StatsSnapshot {
   final int episodesCompleted;
   final List<PodcastStat> topPodcasts;
   final int activeReadingDays;
-  final int readingStreakDays;
   final int worksFinished;
   final int cardsMastered;
   final int cardsReviewed;
@@ -111,7 +110,6 @@ class StatsSnapshot {
     required this.episodesCompleted,
     required this.topPodcasts,
     required this.activeReadingDays,
-    required this.readingStreakDays,
     required this.worksFinished,
     required this.cardsMastered,
     required this.cardsReviewed,
@@ -137,20 +135,6 @@ int speedSavedMs(int mediaMs, double speed) {
   return math.max(0, (mediaMs - wallMs).round());
 }
 
-/// Computes the current streak of consecutive UTC epoch days ending on [todayDay]
-/// or [todayDay - 1].
-int computeDayStreak(Iterable<int> epochDays, int todayDay) {
-  final days = epochDays.toSet();
-  if (days.isEmpty) return 0;
-  var cursor = days.contains(todayDay) ? todayDay : todayDay - 1;
-  var streak = 0;
-  while (days.contains(cursor)) {
-    streak++;
-    cursor--;
-  }
-  return streak;
-}
-
 class ListeningStatsStore {
   ListeningStatsStore(this.db, {DateTime Function()? now})
       : _now = now ?? DateTime.now;
@@ -158,24 +142,30 @@ class ListeningStatsStore {
   final AppDatabase db;
   final DateTime Function() _now;
 
-  static String _keyFor(int profileId) => 'listening_stats_v1:$profileId';
-
-  /// Reads all stored listening buckets for [profileId].
+  /// Reads all stored listening buckets for [profileId] from SQLite.
   Future<List<ListeningBucket>> readBuckets(int profileId) async {
-    final raw = await db.deviceSettingsDao.read(_keyFor(profileId));
-    if (raw == null || raw.trim().isEmpty) return const [];
-    try {
-      final decoded = json.decode(raw);
-      if (decoded is! List) return const [];
-      return [
-        for (final item in decoded) ?ListeningBucket.fromJson(item),
-      ];
-    } catch (_) {
-      return const [];
-    }
+    final rows = await (db.select(db.listeningBuckets)
+          ..where((b) => b.profileId.equals(profileId))
+          ..orderBy([
+            (b) => OrderingTerm.asc(b.epochDay),
+            (b) => OrderingTerm.asc(b.workId),
+          ]))
+        .get();
+    return [
+      for (final r in rows)
+        ListeningBucket(
+          epochDay: r.epochDay,
+          workId: r.workId,
+          feedId: r.feedId,
+          feedTitle: r.feedTitle,
+          listenedMs: r.listenedMs,
+          savedBySpeedMs: r.savedBySpeedMs,
+        ),
+    ];
   }
 
-  /// Appends [mediaDeltaMs] listened at [speed] for [workId] on [nowMs].
+  /// Appends [mediaDeltaMs] listened at [speed] for [workId] on [nowMs] via
+  /// an O(1) SQLite upsert in `listening_buckets`.
   Future<void> recordListening({
     required int profileId,
     required int workId,
@@ -188,38 +178,41 @@ class ListeningStatsStore {
     if (mediaDeltaMs <= 0) return;
     final day = nowMs ~/ Duration.millisecondsPerDay;
     final saved = speedSavedMs(mediaDeltaMs, speed);
-    final existing = List<ListeningBucket>.of(await readBuckets(profileId));
-    final idx = existing.indexWhere(
-      (b) => b.epochDay == day && b.workId == workId,
-    );
-    if (idx >= 0) {
-      final prev = existing[idx];
-      existing[idx] = ListeningBucket(
-        epochDay: day,
-        workId: workId,
-        feedId: feedId ?? prev.feedId,
-        feedTitle: feedTitle.isNotEmpty ? feedTitle : prev.feedTitle,
-        listenedMs: prev.listenedMs + mediaDeltaMs,
-        savedBySpeedMs: prev.savedBySpeedMs + saved,
-      );
-    } else {
-      existing.add(ListeningBucket(
-        epochDay: day,
-        workId: workId,
-        feedId: feedId,
-        feedTitle: feedTitle,
-        listenedMs: mediaDeltaMs,
-        savedBySpeedMs: saved,
-      ));
-    }
-    // Keep up to 4000 daily-work rows (many years of daily listening).
-    if (existing.length > 4000) {
-      existing.removeRange(0, existing.length - 4000);
-    }
-    await db.deviceSettingsDao.write(
-      _keyFor(profileId),
-      json.encode([for (final b in existing) b.toJson()]),
-    );
+    await db.transaction(() async {
+      final prev = await (db.select(db.listeningBuckets)
+            ..where((b) =>
+                b.profileId.equals(profileId) &
+                b.epochDay.equals(day) &
+                b.workId.equals(workId)))
+          .getSingleOrNull();
+      if (prev != null) {
+        await (db.update(db.listeningBuckets)
+              ..where((b) =>
+                  b.profileId.equals(profileId) &
+                  b.epochDay.equals(day) &
+                  b.workId.equals(workId)))
+            .write(
+          ListeningBucketsCompanion(
+            feedId: Value(feedId ?? prev.feedId),
+            feedTitle: Value(feedTitle.isNotEmpty ? feedTitle : prev.feedTitle),
+            listenedMs: Value(prev.listenedMs + mediaDeltaMs),
+            savedBySpeedMs: Value(prev.savedBySpeedMs + saved),
+          ),
+        );
+      } else {
+        await db.into(db.listeningBuckets).insert(
+              ListeningBucketsCompanion.insert(
+                profileId: profileId,
+                epochDay: day,
+                workId: workId,
+                feedId: Value(feedId),
+                feedTitle: Value(feedTitle),
+                listenedMs: mediaDeltaMs,
+                savedBySpeedMs: Value(saved),
+              ),
+            );
+      }
+    });
   }
 
   /// Computes a complete [StatsSnapshot] for [profileId] over [range].
@@ -246,10 +239,7 @@ class ListeningStatsStore {
       episodeByWork[ep.workId] = ep;
     }
 
-    final rawPositions = await (db.select(db.playerPositions)
-          ..where((p) => p.profileId.equals(profileId)))
-        .get();
-    final positionByWork = {for (final p in rawPositions) p.workId: p};
+    final positionByWork = await db.spineDao.allAudioPositionsOf(profileId);
 
     var listenedMs = 0;
     var savedSpeedTotal = 0;
@@ -367,7 +357,6 @@ class ListeningStatsStore {
     final windowReadingDays = minDay == null
         ? allDays.length
         : allDays.where((d) => d >= minDay).length;
-    final streak = computeDayStreak(allDays, todayDay);
 
     final workRows = await db.spineDao.worksOf(profileId);
     final worksFinished = workRows.where((w) {
@@ -385,7 +374,6 @@ class ListeningStatsStore {
       episodesCompleted: completed,
       topPodcasts: topPodcasts.take(8).toList(),
       activeReadingDays: windowReadingDays,
-      readingStreakDays: streak,
       worksFinished: worksFinished,
       cardsMastered: cardsMastered,
       cardsReviewed: cardsReviewed,
@@ -399,10 +387,7 @@ class ListeningStatsStore {
     final feeds = await db.feedsDao.feedsOf(profile.id);
     final feedMap = {for (final f in feeds) f.id: f};
     final works = await db.spineDao.worksOf(profile.id);
-    final rawPositions = await (db.select(db.playerPositions)
-          ..where((p) => p.profileId.equals(profile.id)))
-        .get();
-    final posMap = {for (final p in rawPositions) p.workId: p};
+    final posMap = await db.spineDao.allAudioPositionsOf(profile.id);
     final episodeRows = await (db.select(db.episodes).join([
       innerJoin(db.works, db.works.id.equalsExp(db.episodes.workId)),
     ])..where(db.works.profileId.equals(profile.id)))
@@ -455,7 +440,7 @@ class ListeningStatsStore {
         'episodesCompleted': stats.episodesCompleted,
         'worksFinished': stats.worksFinished,
         'cardsMastered': stats.cardsMastered,
-        'readingStreakDays': stats.readingStreakDays,
+        'activeReadingDays': stats.activeReadingDays,
       },
       'feeds': [
         for (final f in feeds)

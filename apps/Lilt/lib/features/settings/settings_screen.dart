@@ -10,9 +10,9 @@ import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:lilt/app/theme_toggle.dart';
 
-/// Sessions in Recently cleared (soft-deleted by Clear all sessions).
-final clearedSessionsProvider = FutureProvider<List<NameSession>>(
-  (ref) => ref.watch(sessionRepositoryProvider).clearedSessions(),
+/// Reactive stream of sessions in Recently cleared (soft-deleted rounds).
+final clearedSessionsProvider = StreamProvider<List<NameSession>>(
+  (ref) => ref.watch(sessionRepositoryProvider).watchClearedSessions(),
   retry: noAutoRetry,
 );
 

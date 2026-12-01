@@ -22,23 +22,21 @@ import 'package:openhearth_design/openhearth_design.dart';
 /// "Something went wrong.\n$error" on six screens).
 const _secret = 'SqliteException(5): database is locked';
 
-Never _boom() => throw StateError(_secret);
-
 void main() {
   final overrides = <Override>[
     userPrefsProvider.overrideWith((ref) => Stream.value(const UserPrefs())),
-    activeHabitsProvider.overrideWith((ref) async => _boom()),
-    queuedHabitsProvider.overrideWith((ref) async => _boom()),
-    profileProvider.overrideWith((ref) async => _boom()),
+    activeHabitsProvider.overrideWith((ref) => Stream.error(StateError(_secret))),
+    queuedHabitsProvider.overrideWith((ref) => Stream.error(StateError(_secret))),
+    profileProvider.overrideWith((ref) => Stream.error(StateError(_secret))),
     contentLibraryProvider.overrideWith(
         (ref) => Future<ContentLibrary>.error(StateError(_secret))),
-    habitStatesByIdProvider.overrideWith((ref) async => const {}),
-    graduationEligibleProvider.overrideWith((ref) async => const []),
-    todaysCheckinsProvider.overrideWith((ref) async => const []),
-    pulseDueProvider.overrideWith((ref) async => const []),
-    allCheckinsProvider.overrideWith((ref) async => const []),
-    weakTriggerIdsProvider.overrideWith((ref) async => const {}),
-    pausedHabitsProvider.overrideWith((ref) async => const []),
+    habitStatesByIdProvider.overrideWith((ref) => Stream.value(const {})),
+    graduationEligibleProvider.overrideWith((ref) => Stream.value(const [])),
+    todaysCheckinsProvider.overrideWith((ref) => Stream.value(const [])),
+    pulseDueProvider.overrideWith((ref) => Stream.value(const [])),
+    allCheckinsProvider.overrideWith((ref) => Stream.value(const [])),
+    weakTriggerIdsProvider.overrideWith((ref) => Stream.value(const {})),
+    pausedHabitsProvider.overrideWith((ref) => Stream.value(const [])),
   ];
 
   final screens = <String, Widget>{

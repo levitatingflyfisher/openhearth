@@ -73,7 +73,7 @@ List<Override> lullabyBackupOverrides() => [
       backupSerializerProvider.overrideWith(
         (ref) => LullabyBackupSerializer(
           ref.watch(databaseProvider),
-          syncOn: ref.watch(householdSyncProvider).isOn,
+          sync: ref.watch(householdSyncProvider),
         ),
       ),
     ];

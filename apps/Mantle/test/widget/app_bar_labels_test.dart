@@ -54,6 +54,11 @@ void main() {
     final container =
         ProviderContainer(overrides: [databaseProvider.overrideWithValue(db)]);
     addTearDown(container.dispose);
+    await db.roundsDao.create(
+      id: 'round-1',
+      deckVersion: 1,
+      createdAt: DateTime(2026, 1, 1),
+    );
     final charter = await container
         .read(chartersDaoProvider)
         .createFromReveal('round-1', const [], const [], const []);

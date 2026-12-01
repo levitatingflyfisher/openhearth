@@ -2,13 +2,16 @@ import 'dart:convert';
 
 /// The payload exchanged between two Still Life nodes during a sync.
 class SyncChangeset {
-  /// Version of the PAYLOAD semantics (row shapes, units — today: money as
-  /// decimal dollars under the export keys). Distinct from
-  /// SyncCodec.protocolVersion, which covers only the crypto wire. Bump this
-  /// when payload meaning changes so an older peer refuses the merge instead
-  /// of silently misreading it; changesets from before the field existed
-  /// parse as version 1.
-  static const int currentPayloadSchemaVersion = 1;
+  /// Version of the payload semantics:
+  /// - v1: legacy JSON-export shape (decimal dollar strings/doubles, no media hashes).
+  /// - v2: typed integer-cent money fields, `deletedWithItemAt` cascade markers,
+  ///       canonical `receipts -> items` ordering, and content-addressed
+  ///       `mediaHash` / `mediaSize` descriptors on photo and receipt rows.
+  ///
+  /// Distinct from `SyncCodec.protocolVersion`, which covers only the crypto wire.
+  /// Bumping this ensures older peers fail closed instead of misreading cents
+  /// as dollars or creating hollow media rows.
+  static const int currentPayloadSchemaVersion = 2;
 
   final String senderNodeId;
   final String senderHlc;

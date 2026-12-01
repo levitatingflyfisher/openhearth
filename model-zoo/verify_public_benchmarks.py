@@ -5,8 +5,11 @@ OpenHearth Model Zoo Public Benchmark & Integrity Verifier (stdlib only).
 Verifies:
 1. Consistency across `model-zoo/manifest.json`, `model-zoo/SHA256SUMS.txt`, and
    `apps/Domovoi/assets/model_zoo_manifest.json`.
-2. Zero Chinese-origin default models and allowed open licenses only.
-3. Local ONNX artifact SHA-256 digests when given `--verify-dir`.
+2. Zero Chinese-origin default models, allowed open licenses only, and zero
+   duplicate SHA-256 artifact aliases.
+3. Local ONNX artifact SHA-256 digests when given `--verify-dir` (fails closed
+   when any expected artifact is missing, mismatched, or when zero files are
+   verified).
 4. Public-corpus benchmark provenance manifest (`VoxConverse`, `AMI`, `CORD`)
    while redistributing ZERO copyrighted media.
 """
@@ -85,6 +88,8 @@ def parse_sha256sums(path: Path) -> dict[str, str]:
         fname = fname.lstrip("*")
         if not SHA256_RE.match(digest):
             raise ValueError(f"Invalid SHA-256 in {path}: {line}")
+        if fname in out:
+            raise ValueError(f"Duplicate filename in {path}: {fname}")
         out[fname] = digest
     return out
 
@@ -100,12 +105,26 @@ def check_manifest(repo_root: Path) -> list[str]:
     manifest = json.loads(manifest_raw)
     sums = parse_sha256sums(sums_path)
 
-    if domovoi_asset.exists():
-        if domovoi_asset.read_text(encoding="utf-8") != manifest_raw:
-            errors.append("apps/Domovoi/assets/model_zoo_manifest.json drifted from model-zoo/manifest.json")
+    if not domovoi_asset.is_file():
+        errors.append("apps/Domovoi/assets/model_zoo_manifest.json is missing")
+    elif domovoi_asset.read_text(encoding="utf-8") != manifest_raw:
+        errors.append("apps/Domovoi/assets/model_zoo_manifest.json drifted from model-zoo/manifest.json")
 
     if manifest.get("provenance_policy", {}).get("chinese_origin_models_count") != 0:
         errors.append("provenance_policy.chinese_origin_models_count must be 0")
+
+    # Enforce unique SHA-256 digests in SHA256SUMS.txt (no duplicate alias files).
+    seen_sum_digests: dict[str, str] = {}
+    for fname, digest in sums.items():
+        if digest in seen_sum_digests:
+            errors.append(
+                f"SHA256SUMS.txt contains duplicate SHA-256 alias: "
+                f"'{fname}' duplicates '{seen_sum_digests[digest]}' ({digest})"
+            )
+        else:
+            seen_sum_digests[digest] = fname
+
+    referenced_release_assets: set[str] = set()
 
     for model in manifest.get("models", []):
         mid = model.get("id", "<unknown>")
@@ -122,23 +141,42 @@ def check_manifest(repo_root: Path) -> list[str]:
             url = model.get("download_url", "")
             if "/releases/download/v0-models/" in url:
                 asset_name = url.rsplit("/", 1)[-1]
+                referenced_release_assets.add(asset_name)
                 if asset_name not in sums:
                     errors.append(f"{mid}: release asset '{asset_name}' missing from SHA256SUMS.txt")
                 elif sums[asset_name] != sha:
                     errors.append(
                         f"{mid}: SHA256SUMS.txt mismatch for '{asset_name}' ({sums[asset_name]} != {sha})"
                     )
+
+        seen_model_artifact_shas: dict[str, str] = {}
         for art in model.get("artifacts", []):
+            art_file = art.get("file", "<unknown>")
             art_url = art.get("url", "")
             art_sha = art.get("sha256")
+            if art_sha is not None:
+                if not SHA256_RE.match(art_sha):
+                    errors.append(f"{mid}: malformed artifact sha256 '{art_sha}' for '{art_file}'")
+                elif art_sha in seen_model_artifact_shas:
+                    errors.append(
+                        f"{mid}: duplicate artifact SHA-256 alias '{art_file}' duplicates "
+                        f"'{seen_model_artifact_shas[art_sha]}' ({art_sha})"
+                    )
+                else:
+                    seen_model_artifact_shas[art_sha] = art_file
             if "/releases/download/v0-models/" in art_url and art_sha is not None:
                 art_name = art_url.rsplit("/", 1)[-1]
+                referenced_release_assets.add(art_name)
                 if art_name not in sums:
                     errors.append(f"{mid}: artifact '{art_name}' missing from SHA256SUMS.txt")
                 elif sums[art_name] != art_sha:
                     errors.append(
                         f"{mid}: SHA256SUMS.txt mismatch for artifact '{art_name}' ({sums[art_name]} != {art_sha})"
                     )
+
+    for fname in sorted(sums.keys()):
+        if fname not in referenced_release_assets:
+            errors.append(f"SHA256SUMS.txt entry '{fname}' is not referenced by any model in manifest.json")
 
     for corpus in PUBLIC_BENCHMARK_CORPORA:
         if corpus["redistributes_media"] is not False:
@@ -151,26 +189,37 @@ def check_manifest(repo_root: Path) -> list[str]:
 
 def verify_directory(repo_root: Path, verify_dir: Path) -> tuple[int, list[str]]:
     sums = parse_sha256sums(repo_root / "model-zoo" / "SHA256SUMS.txt")
+    if not sums:
+        return 0, ["SHA256SUMS.txt contains zero expected artifacts"]
+    if not verify_dir.is_dir():
+        return 0, [f"{verify_dir}: verify directory does not exist or is not a directory"]
+
     checked = 0
     errors: list[str] = []
-    for fname, expected in sums.items():
+    for fname, expected in sorted(sums.items()):
         candidate = verify_dir / fname
-        if candidate.is_file():
-            actual = sha256_file(candidate)
-            checked += 1
-            if actual != expected:
-                errors.append(f"{candidate}: SHA-256 mismatch (got {actual}, expected {expected})")
+        if not candidate.is_file():
+            errors.append(f"{candidate}: expected artifact missing")
+            continue
+        actual = sha256_file(candidate)
+        checked += 1
+        if actual != expected:
+            errors.append(f"{candidate}: SHA-256 mismatch (got {actual}, expected {expected})")
+
+    if checked == 0:
+        errors.append(f"{verify_dir}: zero artifacts verified (checked == 0)")
+
     return checked, errors
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
     ap = argparse.ArgumentParser(description="Verify OpenHearth Model Zoo manifests and public benchmarks.")
     ap.add_argument("--check-manifest", action="store_true", help="Verify manifest, SHA256SUMS, and provenance rules.")
-    ap.add_argument("--verify-dir", type=Path, help="Optional directory containing downloaded ONNX files to hash-check.")
+    ap.add_argument("--verify-dir", type=Path, help="Directory containing downloaded ONNX files to hash-check (fails closed if any expected artifact is missing).")
     ap.add_argument("--print-corpora", action="store_true", help="Print the public benchmark corpus registry as JSON.")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    repo_root = Path(__file__).resolve().parent.parent
+    root = repo_root or Path(__file__).resolve().parent.parent
     if args.print_corpora:
         print(json.dumps(PUBLIC_BENCHMARK_CORPORA, indent=2))
         return 0
@@ -178,10 +227,10 @@ def main() -> int:
     run_manifest = args.check_manifest or args.verify_dir is None
     all_errors: list[str] = []
     if run_manifest:
-        all_errors.extend(check_manifest(repo_root))
+        all_errors.extend(check_manifest(root))
     checked = 0
     if args.verify_dir is not None:
-        checked, dir_errors = verify_directory(repo_root, args.verify_dir)
+        checked, dir_errors = verify_directory(root, args.verify_dir)
         all_errors.extend(dir_errors)
 
     if all_errors:
@@ -189,11 +238,22 @@ def main() -> int:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
 
-    print(
-        f"PASS: model-zoo manifest verified (0 Chinese-origin defaults, "
-        f"{len(PUBLIC_BENCHMARK_CORPORA)} public benchmark corpora registered, "
-        f"{checked} local ONNX artifacts SHA-256 verified)."
-    )
+    if args.verify_dir is not None and checked == 0:
+        print("FAIL: --verify-dir checked 0 artifacts", file=sys.stderr)
+        return 1
+
+    if args.verify_dir is not None:
+        print(
+            f"PASS: model-zoo manifest verified (0 Chinese-origin defaults, "
+            f"{len(PUBLIC_BENCHMARK_CORPORA)} public benchmark corpora registered, "
+            f"{checked} local ONNX artifacts SHA-256 verified)."
+        )
+    else:
+        print(
+            f"PASS: model-zoo manifest verified (0 Chinese-origin defaults, "
+            f"{len(PUBLIC_BENCHMARK_CORPORA)} public benchmark corpora registered; "
+            f"pass --verify-dir <dir> to verify local ONNX SHA-256 digests)."
+        )
     return 0
 
 

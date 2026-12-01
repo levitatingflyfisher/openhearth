@@ -1,4 +1,5 @@
 import 'fact.dart';
+import 'views.dart';
 
 /// Matches the app's answer_events Drift table row-for-row; the engine is fed
 /// these and never reads a clock of its own.
@@ -49,6 +50,7 @@ class RecordResult {
     this.requeue,
     this.offerStrategySwitch,
     this.prerequisiteProbe,
+    this.speedTier = SpeedTier.slow,
   });
 
   static const none = RecordResult();
@@ -70,4 +72,8 @@ class RecordResult {
 
   /// Chronic failure: probe this strategy-source component fact soon (law 5).
   final Fact? prerequisiteProbe;
+
+  /// Personalized speed tier classified against the learner's MotorBaseline
+  /// prior to incorporating this event's latency.
+  final SpeedTier speedTier;
 }

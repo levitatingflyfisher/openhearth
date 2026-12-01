@@ -20,7 +20,7 @@ class PrivacyScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
     final cs = Theme.of(context).colorScheme;
-    final precision = ref.watch(settingsProvider).precision;
+    final precision = ref.watch(currentSettingsProvider).precision;
     final locationsAsync = ref.watch(savedLocationsProvider);
     // A failed read is said under the request, which then shows the worked
     // example and says so, never a stranger's place as if it were yours.

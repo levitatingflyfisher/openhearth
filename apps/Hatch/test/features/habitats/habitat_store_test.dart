@@ -1,5 +1,5 @@
 import 'package:clock/clock.dart';
-import 'package:drift/drift.dart' show StringExpressionOperators;
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hatch/core/storage/app_database.dart';
@@ -10,6 +10,19 @@ void main() {
   late AppDatabase db;
   late HabitatStore store;
 
+  Future<int> createProfile(int id) async {
+    await db
+        .into(db.profiles)
+        .insert(
+          ProfilesCompanion.insert(
+            id: Value(id),
+            glyphSeed: id * 13,
+            createdAt: DateTime(2026, 8),
+          ),
+        );
+    return id;
+  }
+
   setUp(() {
     db = AppDatabase(NativeDatabase.memory());
     store = HabitatStore(db);
@@ -17,35 +30,37 @@ void main() {
 
   tearDown(() => db.close());
 
-  test('round-trips a layout through the settings table', () async {
+  test('round-trips a layout through the typed habitats table', () async {
+    await createProfile(7);
     const layout = HabitatLayout(
       biome: HabitatBiome.pond,
       slots: {0: '2x3', 5: '4x7', 8: '5x5'},
     );
     await store.save(7, layout);
     expect(await store.load(7), layout);
+    expect(await db.select(db.settings).get(), isEmpty);
   });
 
-  test(
-    'stores under habitat.<profileId> so profiles never share a shelf',
-    () async {
-      await store.save(3, const HabitatLayout(biome: HabitatBiome.hill));
-      final row = await (db.select(
-        db.settings,
-      )..where((t) => t.key.equals('habitat.3'))).getSingleOrNull();
-      expect(row, isNotNull);
-      // The other profile still gets the default empty meadow.
-      expect(await store.load(4), const HabitatLayout());
-    },
-  );
+  test('profiles never share a habitat shelf', () async {
+    await createProfile(3);
+    await createProfile(4);
+    await store.save(3, const HabitatLayout(biome: HabitatBiome.hill));
+    final row = await (db.select(
+      db.habitats,
+    )..where((t) => t.profileId.equals(3))).getSingleOrNull();
+    expect(row, isNotNull);
+    // The other profile still gets the default empty meadow.
+    expect(await store.load(4), const HabitatLayout());
+  });
 
   test(
     'a saved layout overwrites the previous one (no history, no growth)',
     () async {
+      await createProfile(1);
       await store.save(1, const HabitatLayout(slots: {0: '2x3'}));
       await store.save(1, const HabitatLayout(slots: {1: '2x3'}));
       expect(await store.load(1), const HabitatLayout(slots: {1: '2x3'}));
-      final rows = await db.select(db.settings).get();
+      final rows = await db.select(db.habitats).get();
       expect(rows, hasLength(1));
     },
   );
@@ -53,25 +68,28 @@ void main() {
   test(
     'missing row and corrupt JSON both degrade to the default layout',
     () async {
+      await createProfile(9);
       expect(await store.load(9), const HabitatLayout());
 
       await db
-          .into(db.settings)
+          .into(db.habitats)
           .insertOnConflictUpdate(
-            SettingsCompanion.insert(
-              key: HabitatStore.keyFor(9),
-              value: 'not json at all',
+            HabitatsCompanion.insert(
+              profileId: const Value(9),
+              json: 'not json at all',
+              updatedAt: DateTime(2026, 8),
             ),
           );
       expect(await store.load(9), const HabitatLayout());
 
       // Valid JSON, wrong shape.
       await db
-          .into(db.settings)
+          .into(db.habitats)
           .insertOnConflictUpdate(
-            SettingsCompanion.insert(
-              key: HabitatStore.keyFor(9),
-              value: '[1, 2, 3]',
+            HabitatsCompanion.insert(
+              profileId: const Value(9),
+              json: '[1, 2, 3]',
+              updatedAt: DateTime(2026, 8),
             ),
           );
       expect(await store.load(9), const HabitatLayout());
@@ -94,7 +112,7 @@ void main() {
       expect(layout.slots, {0: '2x3'});
     });
 
-    test('place vacates the critter\'s previous slot', () {
+    test("place vacates the critter's previous slot", () {
       const start = HabitatLayout(slots: {2: '2x3'});
       final moved = start.place(6, '2x3');
       expect(moved.slots, {6: '2x3'});
@@ -111,24 +129,35 @@ void main() {
     });
   });
 
-  test('saving over a corrupt value keeps the old text aside first', () async {
-    await db
-        .into(db.settings)
-        .insert(
-          SettingsCompanion.insert(key: 'habitat.9', value: '{"biome": "po'),
-        );
-    await withClock(Clock.fixed(DateTime.utc(2026, 11, 10, 9)), () async {
-      await store.save(9, const HabitatLayout(biome: HabitatBiome.hill));
-    });
-    final aside = await (db.select(
-      db.settings,
-    )..where((t) => t.key.like('habitat.aside.9.%'))).get();
-    expect(aside, hasLength(1));
-    expect(aside.single.value, '{"biome": "po');
-    expect(aside.single.key, contains('2026-11-10'));
-    expect(
-      await store.load(9),
-      const HabitatLayout(biome: HabitatBiome.hill),
-    );
-  });
+  test(
+    'saving over a corrupt value quarantines it into quarantined_snapshots',
+    () async {
+      await createProfile(9);
+      await db
+          .into(db.habitats)
+          .insert(
+            HabitatsCompanion.insert(
+              profileId: const Value(9),
+              json: '{"biome": "po',
+              updatedAt: DateTime.utc(2026, 11, 9),
+            ),
+          );
+      final at = DateTime.utc(2026, 11, 10, 9);
+      await withClock(Clock.fixed(at), () async {
+        await store.save(9, const HabitatLayout(biome: HabitatBiome.hill));
+      });
+
+      final quarantined = await db.select(db.quarantinedSnapshots).get();
+      expect(quarantined, hasLength(1));
+      expect(quarantined.single.profileId, 9);
+      expect(quarantined.single.kind, 'habitat');
+      expect(quarantined.single.payload, '{"biome": "po');
+      expect(quarantined.single.quarantinedAt.toUtc(), at);
+      expect(await db.select(db.settings).get(), isEmpty);
+      expect(
+        await store.load(9),
+        const HabitatLayout(biome: HabitatBiome.hill),
+      );
+    },
+  );
 }

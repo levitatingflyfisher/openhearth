@@ -204,14 +204,15 @@ void main() {
     expect(find.text('Your first rush is in the book!'), findsOneWidget);
     expect(find.text('Done'), findsOneWidget);
 
-    // The best run persisted as cumulative ms under the profile's one
-    // rush.best key — no event count in it, so the next round races this
-    // ghost whatever length it draws.
-    final rows = await db.select(db.settings).get();
-    final best = rows.where((r) => r.key == RushBestStore.keyFor(profileId));
-    expect(best, hasLength(1));
-    final stored = jsonDecode(best.single.value) as List<dynamic>;
+    // The best run persisted as cumulative ms in the typed rush_bests table
+    // (one row per profile, never in device settings).
+    final bestRows = await db.select(db.rushBests).get();
+    expect(bestRows, hasLength(1));
+    expect(bestRows.single.profileId, profileId);
+    final stored =
+        jsonDecode(bestRows.single.cumulativeMsJson) as List<dynamic>;
     expect(stored, hasLength(8));
+    expect(await db.select(db.settings).get(), isEmpty);
 
     // "Again?" restarts instantly into a fresh round.
     await tester.tap(find.text('Again?'));

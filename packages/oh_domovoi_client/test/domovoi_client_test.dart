@@ -1,9 +1,13 @@
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oh_domovoi_client/oh_domovoi_client.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('DomovoiClient and Airlock IPC contract', () {
     test('Brain.complete always routes strictly locally', () async {
       final transport = LoopbackDomovoiTransport();
@@ -139,6 +143,140 @@ void main() {
         expect(lower, isNot(contains('rapidocr')));
         expect(lower, isNot(contains('paddle')));
       }
+    });
+  });
+
+  group('MethodChannelDomovoiTransport Android plugin contract', () {
+    const channel = MethodChannel(MethodChannelDomovoiTransport.channelName);
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    test('Android Kotlin plugin file matches pubspec package and pluginClass', () {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(pubspec, contains('package: com.openhearth.domovoi.client'));
+      expect(pubspec, contains('pluginClass: DomovoiClientPlugin'));
+
+      final pluginFile = File(
+        'android/src/main/kotlin/com/openhearth/domovoi/client/DomovoiClientPlugin.kt',
+      );
+      expect(pluginFile.existsSync(), isTrue);
+      final source = pluginFile.readAsStringSync();
+      expect(source, contains('package com.openhearth.domovoi.client'));
+      expect(source, contains('class DomovoiClientPlugin'));
+      expect(source, contains(MethodChannelDomovoiTransport.channelName));
+      expect(source, contains('com.openhearth.domovoi.ACTION_BIND_LOCAL'));
+      expect(source, contains('com.openhearth.domovoi.ACTION_BIND_AIRLOCK'));
+    });
+
+    test('fails honestly when native plugin is missing', () async {
+      final transport = MethodChannelDomovoiTransport(channel: channel);
+
+      expect(await transport.isDomovoiInstalled(), isFalse);
+      final status = await transport.getStatus();
+      expect(status['installed'], isFalse);
+      expect(status['available'], isFalse);
+
+      await expectLater(
+        () => transport.completeText(
+          modelId: DomovoiModelIds.gemma4E2b,
+          prompt: 'hello',
+          maxTokens: 64,
+          zone: ClearanceZone.standard,
+          routePolicy: DomovoiRoutePolicy.localOnly,
+        ),
+        throwsA(isA<AskException>()),
+      );
+      await transport.hintUnloadIdleModels();
+    });
+
+    test('forwards MethodChannel calls and enforces Never-Leave client guard', () async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'isDomovoiInstalled':
+            return true;
+          case 'getStatusJson':
+            return '{"installed":true,"mode":"LOCAL_ONLY","rssMb":128}';
+          case 'completeText':
+            return 'verified-reply';
+          case 'runLocalOcr':
+            throw PlatformException(
+              code: 'MODEL_NOT_INSTALLED',
+              message: 'OCR model weights not installed.',
+            );
+          case 'transcribeLocalPcm16':
+            return 'two eggs';
+          case 'hintUnloadIdleModels':
+            return true;
+          default:
+            return null;
+        }
+      });
+
+      final transport = MethodChannelDomovoiTransport(channel: channel);
+      expect(await transport.isDomovoiInstalled(), isTrue);
+
+      final status = await transport.getStatus();
+      expect(status['installed'], isTrue);
+      expect(status['rssMb'], 128);
+
+      final reply = await transport.completeText(
+        modelId: DomovoiModelIds.gemma4E2b,
+        prompt: 'test prompt',
+        maxTokens: 128,
+        zone: ClearanceZone.standard,
+        routePolicy: DomovoiRoutePolicy.localOnly,
+      );
+      expect(reply, 'verified-reply');
+
+      await expectLater(
+        () => transport.completeText(
+          modelId: DomovoiModelIds.gemma4E2b,
+          prompt: 'secret',
+          maxTokens: 128,
+          zone: ClearanceZone.folioEncryptedVault,
+          routePolicy: DomovoiRoutePolicy.airlockCloudOptIn,
+          approvalToken: 'tok',
+        ),
+        throwsA(isA<NeverLeaveZoneException>()),
+      );
+
+      await expectLater(
+        () => transport.runLocalOcr(
+          imageBytes: Uint8List.fromList([1, 2, 3]),
+          width: 10,
+          height: 10,
+          pixelFormat: 'jpeg',
+          zone: ClearanceZone.receipts,
+        ),
+        throwsA(
+          isA<AskException>().having(
+            (e) => e.message,
+            'message',
+            contains('not installed'),
+          ),
+        ),
+      );
+
+      final stt = await transport.transcribeLocalPcm16(
+        pcm16: Int16List.fromList([1, -1, 2, -2]),
+      );
+      expect(stt, 'two eggs');
+
+      await transport.hintUnloadIdleModels();
+      expect(calls.map((c) => c.method), [
+        'isDomovoiInstalled',
+        'getStatusJson',
+        'completeText',
+        'runLocalOcr',
+        'transcribeLocalPcm16',
+        'hintUnloadIdleModels',
+      ]);
     });
   });
 }

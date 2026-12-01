@@ -53,7 +53,8 @@ void main() {
   test('full relay protocol round-trips over a real TCP socket', () async {
     // Host attaches a ChannelRelayHost to each accepted peer.
     host.connections.listen((channel) {
-      ChannelRelayHost(channel).seed('p1', bytes('CIPHER'));
+      ChannelRelayHost(channel)
+          .seed('p1', bytes('CIPHER'), adminToken: 'admin-1');
     });
 
     final channel = await connectToLanHost('127.0.0.1', host.port);
@@ -62,12 +63,12 @@ void main() {
     final snap = (await relay.fetchParty('p1'))!;
     expect(String.fromCharCodes(snap.party), 'CIPHER');
 
-    await relay.submitBallot('p1', 'b1', bytes('VOTE'));
+    await relay.submitBallot('p1', 'b1', bytes('VOTE'), ballotToken: 'tok-1');
     final after = (await relay.fetchParty('p1'))!;
     expect(after.ballots.keys, contains('b1'));
     expect(String.fromCharCodes(after.ballots['b1']!), 'VOTE');
 
-    await relay.close('p1');
+    await relay.close('p1', adminToken: 'admin-1');
     expect((await relay.fetchParty('p1'))!.closed, isTrue);
 
     await relay.dispose();

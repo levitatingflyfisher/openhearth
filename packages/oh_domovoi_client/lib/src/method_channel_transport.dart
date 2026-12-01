@@ -39,6 +39,13 @@ class MethodChannelDomovoiTransport implements DomovoiTransport {
         return Map<String, Object?>.from(decoded);
       }
       return const <String, Object?>{};
+    } on MissingPluginException {
+      return const <String, Object?>{
+        'installed': false,
+        'mode': 'LOCAL_ONLY',
+        'rssMb': 0,
+        'available': false,
+      };
     } on PlatformException catch (e) {
       throw AskException(
         e.message ?? 'Could not read Domovoi status.',
@@ -78,6 +85,11 @@ class MethodChannelDomovoiTransport implements DomovoiTransport {
         throw AskException('Domovoi returned an empty reply.');
       }
       return reply;
+    } on MissingPluginException catch (e) {
+      throw AskException(
+        'Domovoi Android IPC plugin is not available on this platform.',
+        cause: e,
+      );
     } on PlatformException catch (e) {
       throw AskException(
         e.message ?? 'Domovoi could not complete this request.',
@@ -106,6 +118,11 @@ class MethodChannelDomovoiTransport implements DomovoiTransport {
         },
       );
       return text ?? '';
+    } on MissingPluginException catch (e) {
+      throw AskException(
+        'Domovoi Android IPC plugin is not available for local OCR.',
+        cause: e,
+      );
     } on PlatformException catch (e) {
       throw AskException(
         e.message ?? 'Local OCR could not read this image.',
@@ -136,6 +153,11 @@ class MethodChannelDomovoiTransport implements DomovoiTransport {
         },
       );
       return text ?? '';
+    } on MissingPluginException catch (e) {
+      throw AskException(
+        'Domovoi Android IPC plugin is not available for local speech recognition.',
+        cause: e,
+      );
     } on PlatformException catch (e) {
       throw AskException(
         e.message ?? 'Local speech recognition failed.',
@@ -150,6 +172,11 @@ class MethodChannelDomovoiTransport implements DomovoiTransport {
       await _channel.invokeMethod<void>(
         'launchShareSheetBridge',
         <String, Object?>{'packet': scrubbedPacket},
+      );
+    } on MissingPluginException catch (e) {
+      throw AskException(
+        'Android Share Sheet bridge is not available on this platform.',
+        cause: e,
       );
     } on PlatformException catch (e) {
       throw AskException(

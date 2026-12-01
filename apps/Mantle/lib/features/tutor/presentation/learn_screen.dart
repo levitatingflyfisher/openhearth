@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
+import '../../../core/db/curriculum.dart';
 import '../../../core/providers.dart';
 import '../../../widgets/plate.dart';
 import '../content/domain/menswear_spot_question.dart';
@@ -50,9 +51,12 @@ class _LearnScreenState extends ConsumerState<LearnScreen> {
     setState(() => _saving = true);
     // knewIt:false — "add to my lexicon" records the encounter without a
     // value judgment; both "knew it" and "new to me" are equally valid.
-    await ref
-        .read(readProgressDaoProvider)
-        .markRead(widget.memberId, _term.id, knewIt: false);
+    await ref.read(readProgressDaoProvider).markRead(
+          widget.memberId,
+          _term.id,
+          knewIt: false,
+          curriculum: kCurriculumMenswearTutor,
+        );
     if (mounted) setState(() => _saving = false);
   }
 

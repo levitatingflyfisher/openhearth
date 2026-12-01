@@ -51,10 +51,19 @@ class StoredGroup {
   Roster roster;
   List<PendingInvite> pendingInvites;
 
-  /// channelId → highest folded bulletin seq (per channel because the
+  /// channelId -> highest folded bulletin seq (per channel because the
   /// channelId changes with every rotation).
   Map<String, int> lastBulletinSeq;
   bool defaultBroadcast;
+
+  /// True while this device has an outstanding REKEY_REQUEST (or restored
+  /// from backup) awaiting a re-grant from any current roster member.
+  /// Persisted so app restarts before a peer responds do not disarm recovery.
+  bool selfHealPending;
+
+  /// Hashes of peer REKEY_REQUEST envelopes already answered, persisted and
+  /// bounded so a lingering request is not re-granted after a restart.
+  List<String> answeredRekeys;
 
   StoredGroup({
     required this.groupUuid,
@@ -64,8 +73,11 @@ class StoredGroup {
     List<PendingInvite>? pendingInvites,
     Map<String, int>? lastBulletinSeq,
     this.defaultBroadcast = true,
+    this.selfHealPending = false,
+    List<String>? answeredRekeys,
   })  : pendingInvites = pendingInvites ?? [],
-        lastBulletinSeq = lastBulletinSeq ?? {};
+        lastBulletinSeq = lastBulletinSeq ?? {},
+        answeredRekeys = answeredRekeys ?? [];
 
   int get epoch => keys.first.epoch;
 
@@ -93,6 +105,8 @@ class StoredGroup {
         'pendingInvites': [for (final i in pendingInvites) inviteToJson(i)],
         'lastBulletinSeq': lastBulletinSeq,
         'defaultBroadcast': defaultBroadcast,
+        'selfHealPending': selfHealPending,
+        if (answeredRekeys.isNotEmpty) 'answeredRekeys': answeredRekeys,
       };
 
   factory StoredGroup.fromJson(Map<String, Object?> json) => StoredGroup(
@@ -110,6 +124,8 @@ class StoredGroup {
         lastBulletinSeq:
             (json['lastBulletinSeq'] as Map).cast<String, int>(),
         defaultBroadcast: json['defaultBroadcast'] as bool,
+        selfHealPending: json['selfHealPending'] as bool? ?? false,
+        answeredRekeys: (json['answeredRekeys'] as List?)?.cast<String>() ?? [],
       );
 }
 

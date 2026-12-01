@@ -49,6 +49,28 @@ class _ArmedStateStore implements StateStore {
   }
 
   @override
+  Future<T> update<T>(T Function(PorchState state) fn) async {
+    final failure = failLoads;
+    if (failure != null) throw failure;
+    final res = await inner.update(fn);
+    saves++;
+    return res;
+  }
+
+  @override
+  Future<T?> updateIfPresent<T>(T Function(PorchState state) fn) async {
+    final failure = failLoads;
+    if (failure != null) throw failure;
+    var ran = false;
+    final res = await inner.updateIfPresent((state) {
+      ran = true;
+      return fn(state);
+    });
+    if (ran) saves++;
+    return res;
+  }
+
+  @override
   Future<void> clear() => inner.clear();
 }
 

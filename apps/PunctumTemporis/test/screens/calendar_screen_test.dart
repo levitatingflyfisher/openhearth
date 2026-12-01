@@ -24,7 +24,7 @@ void main() {
       theme: AppTheme.buildTheme(Brightness.dark, Colors.green),
       home: CalendarScreen(
         storageService: storageService,
-        onThemeChanged: (_, __) {},
+        onThemeChanged: (_, _) {},
       ),
     );
   }

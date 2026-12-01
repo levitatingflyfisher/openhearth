@@ -2,34 +2,38 @@ import 'dart:convert';
 
 import 'package:backup_core/backup_core.dart';
 import 'package:drift/drift.dart';
+import 'package:path/path.dart' as p;
 import 'package:study_core/study_core.dart' as study;
 
 import '../../db/database.dart';
 import '../../db/search_index.dart';
 
-/// The Drift <-> backup_core seam. backup_core deliberately never sees a
-/// database — it speaks DB-agnostic row maps — so this bridge is the ONE
-/// place the app's schema and the canonical payload shape meet.
+/// Converts a device-local absolute audiobook path into a portable relative
+/// key (`audiobooks/<workId>/<basename>`) so backups never leak absolute OS
+/// filesystem paths across devices.
+String portableAudiobookPath(int workId, String rawPath) {
+  final normalized = rawPath.replaceAll('\\', '/');
+  final marker = '/audiobooks/';
+  final idx = normalized.indexOf(marker);
+  if (idx >= 0) {
+    return normalized.substring(idx + 1);
+  }
+  if (!normalized.startsWith('/') && !RegExp(r'^[A-Za-z]:/').hasMatch(normalized)) {
+    return normalized;
+  }
+  return 'audiobooks/$workId/${p.basename(normalized)}';
+}
+
+/// The Drift <-> backup_core bridge. backup_core never sees a database;
+/// it speaks DB-agnostic row maps so this bridge is the single place the
+/// app's schema and the canonical v2 top-level payload tables meet.
 ///
-/// **Own backups are full-replace.** The canonical payload carries the whole
-/// `profiles` table and every row's raw integer id (the FK edges between
-/// works, segments, cards and revlog are those ids verbatim). Merging two
-/// devices' autoincrement id spaces cannot be done without rewriting every
-/// edge; replacing wholesale keeps them true by construction. Donor imports
-/// are the opposite — they carry donor-scoped string ids and MERGE into one
-/// profile, because a migration lands beside a life already in progress.
+/// Own backups are full-replace inside one transaction. All 27 user tables
+/// travel as first-class top-level keys in v2 (zero nested riders). Legacy
+/// v1 backups carrying nested riders remain restorable read-only.
 ///
-/// **Three riders keep the canonical 11 tables honest.** The schema grew
-/// `episodes`, `wordLedger` and `captures` after the payload shape froze,
-/// and each is metadata OF a canonical row: river metadata rides on its
-/// work row under `episode` (an episode IS a spine work — see [Episodes]),
-/// the word ledger rides on its profile row under `wordLedger` (the ledger
-/// is the user's own collection, ADR-0003 law 2), and captures ride on
-/// their work row under `captures` — list-shaped like `wordLedger`, since a
-/// work can hold many (the study crown, Phase 2). `Row.fromJson` ignores
-/// unknown keys, so the riders cost nothing on the way back in.
-///
-/// The `jobs` table never travels: checkpoints name files on THIS device.
+/// The `jobs` and `deletedSnapshots` tables never travel: checkpoints and
+/// trash belong to this device.
 class DbBridge {
   DbBridge(this.db);
 
@@ -39,84 +43,17 @@ class DbBridge {
 
   // ── Own backup: export ─────────────────────────────────────────────
 
-  /// The whole device as canonical row maps, deterministically ordered so
-  /// two exports of equal databases are deeply equal (the round-trip test's
-  /// definition of "same device").
+  /// The whole device as canonical v2 row maps, deterministically ordered so
+  /// two exports of equal databases are deeply equal.
   Future<RowTables> exportTables() async {
     List<Map<String, Object?>> rows(List<dynamic> data) => [
           for (final d in data)
             Map<String, Object?>.from((d as DataClass).toJson())
         ];
 
-    final episodes = await (db.select(db.episodes)
-          ..orderBy([(e) => OrderingTerm.asc(e.workId)]))
+    final cardImages = await (db.select(db.cardImages)
+          ..orderBy([(i) => OrderingTerm.asc(i.name)]))
         .get();
-    final episodeByWork = {for (final e in episodes) e.workId: e.toJson()};
-    final ledger = await (db.select(db.wordLedger)
-          ..orderBy([(w) => OrderingTerm.asc(w.id)]))
-        .get();
-    final ledgerByProfile = <int, List<Map<String, Object?>>>{};
-    for (final w in ledger) {
-      ledgerByProfile
-          .putIfAbsent(w.profileId, () => [])
-          .add(Map<String, Object?>.from(w.toJson()));
-    }
-    final captures = await (db.select(db.captures)
-          ..orderBy([(c) => OrderingTerm.asc(c.id)]))
-        .get();
-    final capturesByWork = <int, List<Map<String, Object?>>>{};
-    for (final c in captures) {
-      capturesByWork
-          .putIfAbsent(c.workId, () => [])
-          .add(Map<String, Object?>.from(c.toJson()));
-    }
-
-    // A text's links ride on its work row too, in text order.
-    final links = await (db.select(db.segmentLinks)
-          ..orderBy([
-            (l) => OrderingTerm.asc(l.workId),
-            (l) => OrderingTerm.asc(l.segIdx),
-            (l) => OrderingTerm.asc(l.ord)
-          ]))
-        .get();
-    final linksByWork = <int, List<Map<String, Object?>>>{};
-    for (final l in links) {
-      linksByWork
-          .putIfAbsent(l.workId, () => [])
-          .add(Map<String, Object?>.from(l.toJson()));
-    }
-
-    // Sentence-level translations, made-language versions, and audiobooks
-    // ride on their owning work row (keeping the canonical 11-table envelope).
-    final translations = await (db.select(db.translationSentences)
-          ..orderBy([
-            (t) => OrderingTerm.asc(t.workId),
-            (t) => OrderingTerm.asc(t.segmentIdx),
-            (t) => OrderingTerm.asc(t.sentenceIdx),
-            (t) => OrderingTerm.asc(t.lang),
-          ]))
-        .get();
-    final translationsByWork = <int, List<Map<String, Object?>>>{};
-    for (final tr in translations) {
-      translationsByWork
-          .putIfAbsent(tr.workId, () => [])
-          .add(Map<String, Object?>.from(tr.toJson()));
-    }
-
-    final versions = await (db.select(db.versions)
-          ..orderBy([(v) => OrderingTerm.asc(v.workId)]))
-        .get();
-    final versionByWork = {
-      for (final v in versions) v.workId: Map<String, Object?>.from(v.toJson()),
-    };
-
-    final audiobooks = await (db.select(db.audiobooks)
-          ..orderBy([(a) => OrderingTerm.asc(a.workId)]))
-        .get();
-    final audiobookByWork = {
-      for (final a in audiobooks)
-        a.workId: Map<String, Object?>.from(a.toJson()),
-    };
 
     final audiobookFiles = await (db.select(db.audiobookFiles)
           ..orderBy([
@@ -124,124 +61,25 @@ class DbBridge {
             (f) => OrderingTerm.asc(f.fileIdx),
           ]))
         .get();
-    final audiobookFilesByWork = <int, List<Map<String, Object?>>>{};
-    for (final f in audiobookFiles) {
-      audiobookFilesByWork
-          .putIfAbsent(f.workId, () => [])
-          .add(Map<String, Object?>.from(f.toJson()));
-    }
-
-    // Per-profile riders: reading days, playback queue, saved library views,
-    // and daily review cards.
-    final readingDays = await (db.select(db.readingDays)
-          ..orderBy([
-            (r) => OrderingTerm.asc(r.profileId),
-            (r) => OrderingTerm.asc(r.epochDay),
-          ]))
-        .get();
-    final readingDaysByProfile = <int, List<Map<String, Object?>>>{};
-    for (final r in readingDays) {
-      readingDaysByProfile
-          .putIfAbsent(r.profileId, () => [])
-          .add(Map<String, Object?>.from(r.toJson()));
-    }
-
-    final queueRows = await (db.select(db.queueTable)
-          ..orderBy([
-            (q) => OrderingTerm.asc(q.profileId),
-            (q) => OrderingTerm.asc(q.position),
-            (q) => OrderingTerm.asc(q.id),
-          ]))
-        .get();
-    final queueByProfile = <int, List<Map<String, Object?>>>{};
-    for (final q in queueRows) {
-      queueByProfile
-          .putIfAbsent(q.profileId, () => [])
-          .add(Map<String, Object?>.from(q.toJson()));
-    }
-
-    final savedViews = await (db.select(db.savedViews)
-          ..orderBy([
-            (s) => OrderingTerm.asc(s.profileId),
-            (s) => OrderingTerm.asc(s.position),
-            (s) => OrderingTerm.asc(s.id),
-          ]))
-        .get();
-    final savedViewsByProfile = <int, List<Map<String, Object?>>>{};
-    for (final s in savedViews) {
-      savedViewsByProfile
-          .putIfAbsent(s.profileId, () => [])
-          .add(Map<String, Object?>.from(s.toJson()));
-    }
-
-    final dailyReviewCards = await (db.select(db.dailyReviewCards)
-          ..orderBy([
-            (d) => OrderingTerm.asc(d.profileId),
-            (d) => OrderingTerm.asc(d.id),
-          ]))
-        .get();
-    final dailyReviewByProfile = <int, List<Map<String, Object?>>>{};
-    for (final d in dailyReviewCards) {
-      dailyReviewByProfile
-          .putIfAbsent(d.profileId, () => [])
-          .add(Map<String, Object?>.from(d.toJson()));
-    }
-
-    final householdPins = await (db.select(db.householdPin)
-          ..orderBy([(h) => OrderingTerm.asc(h.id)]))
-        .get();
-    final householdPinJson = householdPins.isEmpty
-        ? null
-        : Map<String, Object?>.from(householdPins.first.toJson());
-
-    final profiles = await (db.select(db.profiles)
-          ..orderBy([(p) => OrderingTerm.asc(p.id)]))
-        .get();
-    final works = await (db.select(db.works)
-          ..orderBy([(w) => OrderingTerm.asc(w.id)]))
-        .get();
 
     return {
-      'profiles': [
-        for (var i = 0; i < profiles.length; i++)
-          {
-            ...profiles[i].toJson(),
-            if (ledgerByProfile.containsKey(profiles[i].id))
-              'wordLedger': ledgerByProfile[profiles[i].id],
-            if (readingDaysByProfile.containsKey(profiles[i].id))
-              'readingDays': readingDaysByProfile[profiles[i].id],
-            if (queueByProfile.containsKey(profiles[i].id))
-              'queue': queueByProfile[profiles[i].id],
-            if (savedViewsByProfile.containsKey(profiles[i].id))
-              'savedViews': savedViewsByProfile[profiles[i].id],
-            if (dailyReviewByProfile.containsKey(profiles[i].id))
-              'dailyReviewCards': dailyReviewByProfile[profiles[i].id],
-            if (i == 0 && householdPinJson != null)
-              'householdPin': householdPinJson,
-          }
-      ],
-      'works': [
-        for (final w in works)
-          {
-            ...w.toJson(),
-            if (episodeByWork.containsKey(w.id))
-              'episode': episodeByWork[w.id],
-            if (capturesByWork.containsKey(w.id))
-              'captures': capturesByWork[w.id],
-            if (linksByWork.containsKey(w.id)) 'links': linksByWork[w.id],
-            if (translationsByWork.containsKey(w.id))
-              'translationSentences': translationsByWork[w.id],
-            if (versionByWork.containsKey(w.id)) 'version': versionByWork[w.id],
-            if (audiobookByWork.containsKey(w.id))
-              'audiobook': audiobookByWork[w.id],
-            if (audiobookFilesByWork.containsKey(w.id))
-              'audiobookFiles': audiobookFilesByWork[w.id],
-          }
-      ],
+      'profiles': rows(await (db.select(db.profiles)
+            ..orderBy([(p) => OrderingTerm.asc(p.id)]))
+          .get()),
+      'works': rows(await (db.select(db.works)
+            ..orderBy([(w) => OrderingTerm.asc(w.id)]))
+          .get()),
       'segments': rows(await (db.select(db.segments)
             ..orderBy([
               (s) => OrderingTerm.asc(s.workId),
               (s) => OrderingTerm.asc(s.idx)
+            ]))
+          .get()),
+      'segmentLinks': rows(await (db.select(db.segmentLinks)
+            ..orderBy([
+              (l) => OrderingTerm.asc(l.workId),
+              (l) => OrderingTerm.asc(l.segIdx),
+              (l) => OrderingTerm.asc(l.ord)
             ]))
           .get()),
       'layers': rows(await (db.select(db.layers)
@@ -249,6 +87,14 @@ class DbBridge {
               (l) => OrderingTerm.asc(l.workId),
               (l) => OrderingTerm.asc(l.segmentIdx),
               (l) => OrderingTerm.asc(l.lang)
+            ]))
+          .get()),
+      'translationSentences': rows(await (db.select(db.translationSentences)
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.workId),
+              (t) => OrderingTerm.asc(t.segmentIdx),
+              (t) => OrderingTerm.asc(t.sentenceIdx),
+              (t) => OrderingTerm.asc(t.lang),
             ]))
           .get()),
       'alignments': rows(await (db.select(db.alignments)
@@ -263,6 +109,12 @@ class DbBridge {
               (p) => OrderingTerm.asc(p.workId)
             ]))
           .get()),
+      'playerPositions': rows(await (db.select(db.playerPositions)
+            ..orderBy([
+              (p) => OrderingTerm.asc(p.profileId),
+              (p) => OrderingTerm.asc(p.workId)
+            ]))
+          .get()),
       // Whether a show still owes this device a notes fill is this
       // device's refresh plan, not the show's; a restore sets its own.
       'feeds': [
@@ -271,20 +123,63 @@ class DbBridge {
             .get()))
           f..remove('notesFillPending'),
       ],
-      // A card's pictures ride on the course row that names them, as
-      // base64 (a blob's own JSON is a list of numbers, four times the
-      // size). A picture two courses name rides on both; restore keeps
-      // it once.
-      'courses': [
-        for (final c in await (db.select(db.courses)
-              ..orderBy([(c) => OrderingTerm.asc(c.id)]))
-            .get())
+      'episodes': rows(await (db.select(db.episodes)
+            ..orderBy([(e) => OrderingTerm.asc(e.workId)]))
+          .get()),
+      'versions': rows(await (db.select(db.versions)
+            ..orderBy([(v) => OrderingTerm.asc(v.workId)]))
+          .get()),
+      'audiobooks': rows(await (db.select(db.audiobooks)
+            ..orderBy([(a) => OrderingTerm.asc(a.workId)]))
+          .get()),
+      'audiobookFiles': [
+        for (final f in audiobookFiles)
           {
-            ...c.toJson(),
-            if (await _imagesOf(c.raw) case final images
-                when images.isNotEmpty)
-              'images': images,
-          }
+            ...f.toJson(),
+            'path': portableAudiobookPath(f.workId, f.path),
+          },
+      ],
+      'captures': rows(await (db.select(db.captures)
+            ..orderBy([(c) => OrderingTerm.asc(c.id)]))
+          .get()),
+      'wordLedger': rows(await (db.select(db.wordLedger)
+            ..orderBy([(w) => OrderingTerm.asc(w.id)]))
+          .get()),
+      'readingDays': rows(await (db.select(db.readingDays)
+            ..orderBy([
+              (r) => OrderingTerm.asc(r.profileId),
+              (r) => OrderingTerm.asc(r.epochDay),
+            ]))
+          .get()),
+      'queue': rows(await (db.select(db.queueTable)
+            ..orderBy([
+              (q) => OrderingTerm.asc(q.profileId),
+              (q) => OrderingTerm.asc(q.position),
+              (q) => OrderingTerm.asc(q.id),
+            ]))
+          .get()),
+      'savedViews': rows(await (db.select(db.savedViews)
+            ..orderBy([
+              (s) => OrderingTerm.asc(s.profileId),
+              (s) => OrderingTerm.asc(s.position),
+              (s) => OrderingTerm.asc(s.id),
+            ]))
+          .get()),
+      'dailyReviewCards': rows(await (db.select(db.dailyReviewCards)
+            ..orderBy([
+              (d) => OrderingTerm.asc(d.profileId),
+              (d) => OrderingTerm.asc(d.id),
+            ]))
+          .get()),
+      'courses': rows(await (db.select(db.courses)
+            ..orderBy([(c) => OrderingTerm.asc(c.id)]))
+          .get()),
+      'cardImages': [
+        for (final img in cardImages)
+          {
+            'name': img.name,
+            'bytesB64': base64.encode(img.bytes),
+          },
       ],
       'cards': rows(await (db.select(db.cards)
             ..orderBy([(c) => OrderingTerm.asc(c.id)]))
@@ -292,51 +187,42 @@ class DbBridge {
       'revlog': rows(await (db.select(db.revlog)
             ..orderBy([(r) => OrderingTerm.asc(r.id)]))
           .get()),
-      'playerPositions': rows(await (db.select(db.playerPositions)
+      'knowledgeCaptures': rows(await (db.select(db.knowledgeCaptures)
             ..orderBy([
-              (p) => OrderingTerm.asc(p.profileId),
-              (p) => OrderingTerm.asc(p.workId)
+              (k) => OrderingTerm.asc(k.profileId),
+              (k) => OrderingTerm.asc(k.createdAtMs),
+              (k) => OrderingTerm.asc(k.id),
             ]))
           .get()),
-    };
-  }
-
-  /// The pictures [raw]'s items name, base64 by name. A text this
-  /// device stored has passed the strict parser; one that no longer
-  /// does carries none rather than failing the whole backup.
-  Future<Map<String, String>> _imagesOf(String raw) async {
-    final Set<String> names;
-    try {
-      names = {
-        for (final n in study.parseCourseString(raw).nodes)
-          for (final i in n.items) ?i.image,
-      };
-    } on FormatException {
-      return const {};
-    }
-    final kept = await db.studyDao.cardImagesNamed(names);
-    return {
-      for (final name in (kept.keys.toList()..sort()))
-        name: base64.encode(kept[name]!),
+      'listeningBuckets': rows(await (db.select(db.listeningBuckets)
+            ..orderBy([
+              (b) => OrderingTerm.asc(b.profileId),
+              (b) => OrderingTerm.asc(b.epochDay),
+              (b) => OrderingTerm.asc(b.workId),
+            ]))
+          .get()),
+      'householdPin': rows(await (db.select(db.householdPin)
+            ..orderBy([(h) => OrderingTerm.asc(h.id)]))
+          .get()),
     };
   }
 
   // ── Own backup: restore ────────────────────────────────────────────
 
   /// Replaces this device's data with [payload], wholesale, in ONE
-  /// transaction — a restore that fails half-way leaves the device exactly
-  /// as it was (the donor's index-last discipline, upgraded to atomicity).
+  /// transaction. Supports both canonical v2 top-level tables and legacy v1
+  /// payloads carrying nested riders.
   Future<void> restoreFullReplace(DecodedPayload payload) {
     Map<String, dynamic> cast(Map<String, Object?> row) =>
         Map<String, dynamic>.from(row);
 
     return db.transaction(() async {
-      // Children before parents across ALL 27 user/FK tables (only
-      // `deviceSettings` is device-local; auto-download marks are cleared
-      // explicitly below). Keeping every FK-bearing child table ahead of
-      // `works`/`profiles` guarantees PRAGMA foreign_keys = ON never fails.
+      // Children before parents across ALL user/FK tables.
       for (final table in <TableInfo>[
         db.jobsTable,
+        db.deletedSnapshots,
+        db.knowledgeCaptures,
+        db.listeningBuckets,
         db.revlog,
         db.cards,
         db.cardImages,
@@ -367,170 +253,259 @@ class DbBridge {
       ]) {
         await db.delete(table).go();
       }
+      // Scrub entity-id-bearing keys in deviceSettings so restored DB rows
+      // never alias stale profile/work/feed IDs from before restore.
+      await db.deviceSettingsDao.setLastProfileId(null);
 
       final t = payload.tables;
-      for (final row in t['profiles']!) {
+      List<Map<String, Object?>> tableOf(String name) =>
+          t[name] ?? const <Map<String, Object?>>[];
+
+      for (final row in tableOf('profiles')) {
         await db.into(db.profiles).insert(Profile.fromJson(cast(row)));
       }
-      for (final row in t['works']!) {
+      for (final row in tableOf('works')) {
         final work = Work.fromJson(cast(row));
-        // A backup from before ADR-0019 can carry items the old sweep hid;
-        // nothing is hidden any more, so they come back unkept, as the
-        // v27 migration brings back this device's own.
         await db.into(db.works).insert(work.persistence == 'decayed'
             ? work.copyWith(persistence: 'ephemeron')
             : work);
       }
-      for (final row in t['feeds']!) {
+      for (final row in tableOf('feeds')) {
         await db.into(db.feeds).insert(Feed.fromJson(cast(row)));
       }
-      // Riders after their parents (episodes reference works AND feeds).
-      for (final row in t['works']!) {
-        final episode = row['episode'];
-        if (episode is Map) {
-          await db.into(db.episodes).insert(
-              Episode.fromJson(Map<String, dynamic>.from(episode)));
-        }
+
+      // First-class v2 top-level tables:
+      for (final row in tableOf('episodes')) {
+        await db.into(db.episodes).insert(Episode.fromJson(cast(row)));
       }
-      for (final row in t['profiles']!) {
-        final ledger = row['wordLedger'];
-        if (ledger is List) {
-          for (final entry in ledger) {
-            if (entry is Map) {
-              await db.into(db.wordLedger).insert(
-                  WordLedgerRow.fromJson(Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
-        final readingDays = row['readingDays'];
-        if (readingDays is List) {
-          for (final entry in readingDays) {
-            if (entry is Map) {
-              await db.into(db.readingDays).insert(
-                  ReadingDay.fromJson(Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
-        final queue = row['queue'];
-        if (queue is List) {
-          for (final entry in queue) {
-            if (entry is Map) {
-              await db.into(db.queueTable).insert(
-                  QueueRow.fromJson(Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
-        final savedViews = row['savedViews'];
-        if (savedViews is List) {
-          for (final entry in savedViews) {
-            if (entry is Map) {
-              await db.into(db.savedViews).insert(
-                  SavedViewRow.fromJson(Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
-        final dailyReviewCards = row['dailyReviewCards'];
-        if (dailyReviewCards is List) {
-          for (final entry in dailyReviewCards) {
-            if (entry is Map) {
-              await db.into(db.dailyReviewCards).insert(
-                  DailyReviewCardRow.fromJson(
-                      Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
-        final householdPin = row['householdPin'];
-        if (householdPin is Map) {
-          await db.into(db.householdPin).insertOnConflictUpdate(
-              HouseholdPinRow.fromJson(Map<String, dynamic>.from(householdPin)));
-        }
+      for (final row in tableOf('wordLedger')) {
+        await db.into(db.wordLedger).insert(WordLedgerRow.fromJson(cast(row)));
       }
-      for (final row in t['works']!) {
-        final captures = row['captures'];
-        if (captures is List) {
-          for (final entry in captures) {
-            if (entry is Map) {
-              await db.into(db.captures).insert(
-                  CaptureRow.fromJson(Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
-        final translations = row['translationSentences'];
-        if (translations is List) {
-          for (final entry in translations) {
-            if (entry is Map) {
-              await db.into(db.translationSentences).insert(
-                  TranslationSentence.fromJson(
-                      Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
-        final version = row['version'];
-        if (version is Map) {
-          await db.into(db.versions).insert(
-              VersionRow.fromJson(Map<String, dynamic>.from(version)));
-        }
-        final audiobook = row['audiobook'];
-        if (audiobook is Map) {
-          await db.into(db.audiobooks).insert(
-              AudiobookRow.fromJson(Map<String, dynamic>.from(audiobook)));
-        }
-        final audiobookFiles = row['audiobookFiles'];
-        if (audiobookFiles is List) {
-          for (final entry in audiobookFiles) {
-            if (entry is Map) {
-              await db.into(db.audiobookFiles).insert(
-                  AudiobookFileRow.fromJson(Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
+      for (final row in tableOf('readingDays')) {
+        await db.into(db.readingDays).insert(ReadingDay.fromJson(cast(row)));
       }
-      for (final row in t['segments']!) {
+      for (final row in tableOf('queue')) {
+        await db.into(db.queueTable).insert(QueueRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('savedViews')) {
+        await db.into(db.savedViews).insert(SavedViewRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('dailyReviewCards')) {
+        await db
+            .into(db.dailyReviewCards)
+            .insert(DailyReviewCardRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('householdPin')) {
+        await db
+            .into(db.householdPin)
+            .insertOnConflictUpdate(HouseholdPinRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('captures')) {
+        await db.into(db.captures).insert(CaptureRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('translationSentences')) {
+        await db
+            .into(db.translationSentences)
+            .insert(TranslationSentence.fromJson(cast(row)));
+      }
+      for (final row in tableOf('versions')) {
+        await db.into(db.versions).insert(VersionRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('audiobooks')) {
+        await db.into(db.audiobooks).insert(AudiobookRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('audiobookFiles')) {
+        final m = cast(row);
+        if (m['workId'] is int && m['path'] is String) {
+          m['path'] =
+              portableAudiobookPath(m['workId'] as int, m['path'] as String);
+        }
+        await db.into(db.audiobookFiles).insert(AudiobookFileRow.fromJson(m));
+      }
+      for (final row in tableOf('segments')) {
         await db.into(db.segments).insert(Segment.fromJson(cast(row)));
       }
-      for (final row in t['works']!) {
-        final links = row['links'];
-        if (links is List) {
-          for (final entry in links) {
-            if (entry is Map) {
-              await db.into(db.segmentLinks).insert(
-                  SegmentLink.fromJson(Map<String, dynamic>.from(entry)));
-            }
-          }
-        }
+      for (final row in tableOf('segmentLinks')) {
+        await db.into(db.segmentLinks).insert(SegmentLink.fromJson(cast(row)));
       }
-      for (final row in t['layers']!) {
+      for (final row in tableOf('layers')) {
         await db.into(db.layers).insert(Layer.fromJson(cast(row)));
       }
-      for (final row in t['alignments']!) {
+      for (final row in tableOf('alignments')) {
         await db.into(db.alignments).insert(Alignment.fromJson(cast(row)));
       }
-      for (final row in t['positions']!) {
+      for (final row in tableOf('positions')) {
         await db.into(db.positions).insert(Position.fromJson(cast(row)));
       }
-      for (final row in t['playerPositions']!) {
+      for (final row in tableOf('playerPositions')) {
         await db
             .into(db.playerPositions)
             .insert(PlayerPosition.fromJson(cast(row)));
       }
-      // Course rows re-enter verbatim: the strict parser accepted this text
-      // on the source device, and the AEAD tag vouches nothing changed.
-      for (final row in t['courses']!) {
+      for (final row in tableOf('courses')) {
         await db.into(db.courses).insert(CourseRow.fromJson(cast(row)));
-        final images = row['images'];
-        if (images is Map) {
-          for (final MapEntry(:key, :value) in images.entries) {
-            if (key is String && value is String) {
-              await db.studyDao.putCardImage(key, base64.decode(value));
+      }
+      for (final row in tableOf('cardImages')) {
+        final name = row['name'];
+        final b64 = row['bytesB64'];
+        if (name is String && b64 is String) {
+          await db.studyDao.putCardImage(name, base64.decode(b64));
+        }
+      }
+      for (final row in tableOf('cards')) {
+        await db.into(db.cards).insert(CardRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('revlog')) {
+        await db.into(db.revlog).insert(RevlogRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('knowledgeCaptures')) {
+        await db
+            .into(db.knowledgeCaptures)
+            .insert(KnowledgeCaptureRow.fromJson(cast(row)));
+      }
+      for (final row in tableOf('listeningBuckets')) {
+        await db
+            .into(db.listeningBuckets)
+            .insert(ListeningBucketRow.fromJson(cast(row)));
+      }
+
+      // Legacy v1 riders fallback (only populated on schemaVersion == 1 files):
+      if (payload.schemaVersion < 2) {
+        for (final row in tableOf('works')) {
+          final episode = row['episode'];
+          if (episode is Map) {
+            await db.into(db.episodes).insert(
+                Episode.fromJson(Map<String, dynamic>.from(episode)),
+                mode: InsertMode.insertOrIgnore);
+          }
+          final captures = row['captures'];
+          if (captures is List) {
+            for (final entry in captures) {
+              if (entry is Map) {
+                await db.into(db.captures).insert(
+                    CaptureRow.fromJson(Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final translations = row['translationSentences'];
+          if (translations is List) {
+            for (final entry in translations) {
+              if (entry is Map) {
+                await db.into(db.translationSentences).insert(
+                    TranslationSentence.fromJson(
+                        Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final version = row['version'];
+          if (version is Map) {
+            await db.into(db.versions).insert(
+                VersionRow.fromJson(Map<String, dynamic>.from(version)),
+                mode: InsertMode.insertOrIgnore);
+          }
+          final audiobook = row['audiobook'];
+          if (audiobook is Map) {
+            await db.into(db.audiobooks).insert(
+                AudiobookRow.fromJson(Map<String, dynamic>.from(audiobook)),
+                mode: InsertMode.insertOrIgnore);
+          }
+          final audiobookFiles = row['audiobookFiles'];
+          if (audiobookFiles is List) {
+            for (final entry in audiobookFiles) {
+              if (entry is Map) {
+                final m = Map<String, dynamic>.from(entry);
+                if (m['workId'] is int && m['path'] is String) {
+                  m['path'] = portableAudiobookPath(
+                      m['workId'] as int, m['path'] as String);
+                }
+                await db.into(db.audiobookFiles).insert(
+                    AudiobookFileRow.fromJson(m),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final links = row['links'];
+          if (links is List) {
+            for (final entry in links) {
+              if (entry is Map) {
+                await db.into(db.segmentLinks).insert(
+                    SegmentLink.fromJson(Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
             }
           }
         }
-      }
-      for (final row in t['cards']!) {
-        await db.into(db.cards).insert(CardRow.fromJson(cast(row)));
-      }
-      for (final row in t['revlog']!) {
-        await db.into(db.revlog).insert(RevlogRow.fromJson(cast(row)));
+        for (final row in tableOf('profiles')) {
+          final ledger = row['wordLedger'];
+          if (ledger is List) {
+            for (final entry in ledger) {
+              if (entry is Map) {
+                await db.into(db.wordLedger).insert(
+                    WordLedgerRow.fromJson(Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final readingDays = row['readingDays'];
+          if (readingDays is List) {
+            for (final entry in readingDays) {
+              if (entry is Map) {
+                await db.into(db.readingDays).insert(
+                    ReadingDay.fromJson(Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final queue = row['queue'];
+          if (queue is List) {
+            for (final entry in queue) {
+              if (entry is Map) {
+                await db.into(db.queueTable).insert(
+                    QueueRow.fromJson(Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final savedViews = row['savedViews'];
+          if (savedViews is List) {
+            for (final entry in savedViews) {
+              if (entry is Map) {
+                await db.into(db.savedViews).insert(
+                    SavedViewRow.fromJson(Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final dailyReviewCards = row['dailyReviewCards'];
+          if (dailyReviewCards is List) {
+            for (final entry in dailyReviewCards) {
+              if (entry is Map) {
+                await db.into(db.dailyReviewCards).insert(
+                    DailyReviewCardRow.fromJson(
+                        Map<String, dynamic>.from(entry)),
+                    mode: InsertMode.insertOrIgnore);
+              }
+            }
+          }
+          final householdPin = row['householdPin'];
+          if (householdPin is Map) {
+            await db.into(db.householdPin).insertOnConflictUpdate(
+                HouseholdPinRow.fromJson(
+                    Map<String, dynamic>.from(householdPin)));
+          }
+        }
+        for (final row in tableOf('courses')) {
+          final images = row['images'];
+          if (images is Map) {
+            for (final MapEntry(:key, :value) in images.entries) {
+              if (key is String && value is String) {
+                await db.studyDao.putCardImage(key, base64.decode(value));
+              }
+            }
+          }
+        }
       }
       // Show notes don't travel, so every podcast parses in full again to
       // bring them back: a few shows per check, as after the 1.5.4

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:developer' as developer;
 
 import 'package:flutter/foundation.dart';
@@ -315,26 +316,78 @@ class HouseholdSync {
     for (final table in recordTables) {
       final rows = await projection.readAll(table);
       for (final e in rows.entries) {
+        final normalized = stripDerivedDuration(
+          table,
+          e.value,
+          storedEndTime: e.value['end_time'],
+        );
         final inLog = view['${table.name}/${e.key}'];
         final changed = inLog == null
-            ? e.value
+            ? normalized
             : {
-                for (final f in e.value.entries)
+                for (final f in normalized.entries)
                   if (inLog[f.key] != f.value) f.key: f.value,
               };
         if (changed.isNotEmpty) await hs.put(table.name, e.key, changed);
       }
     }
+    final existingNoteIds = _streamNoteIds(hs);
     final notes = await db.select(db.handoffNotes).get();
     final writer = HearthRecordWriter(projection, hs, author: snapshot.value.settings.label);
     for (final n in notes) {
-      if (_isLogId(n.id)) continue;
-      await writer.addHandoffNote(babyId: n.babyId, text: n.body, at: n.writtenAt);
-      await (db.delete(db.handoffNotes)..where((t) => t.id.equals(n.id))).go();
+      if (n.logEntryId != null && existingNoteIds.contains(n.logEntryId)) continue;
+      if (existingNoteIds.contains(n.id)) continue;
+      await writer.addHandoffNote(
+        id: n.id,
+        babyId: n.babyId,
+        text: n.body,
+        at: n.writtenAt,
+        author: n.author,
+      );
     }
   }
 
-  static bool _isLogId(String id) => RegExp(r'^[0-9a-f]{64}$').hasMatch(id);
+  static Set<String> _streamNoteIds(HearthSync hs) {
+    final ids = <String>{};
+    for (final s in hs.view().streams) {
+      if (s.stream != handoffStream || !s.present) continue;
+      ids.add(hex(s.id));
+      try {
+        final body = jsonDecode(s.record as String);
+        if (body is Map<String, Object?>) {
+          final rawId = body['id'];
+          if (rawId is String && rawId.isNotEmpty) ids.add(rawId);
+        }
+      } on Object {
+        // Ignore unreadable stream payload.
+      }
+    }
+    return ids;
+  }
+
+  /// All handoff note UUIDs (and legacy entry ids) currently present in the
+  /// open household sync stream.
+  Set<String> logHandoffNoteIds() {
+    final hs = _hs;
+    if (hs == null || hs.isWiped) return const {};
+    return _streamNoteIds(hs);
+  }
+
+  /// All visible row ids for [table] currently in the open household sync log.
+  Set<String> logRowIds(RecordTable table) {
+    final hs = _hs;
+    if (hs == null || hs.isWiped) return const {};
+    return {
+      for (final r in hs.view().rows)
+        if (r.table == table.name && r.visible) r.row,
+    };
+  }
+
+  /// Refresh sync state after a sync-aware backup restore has written ops.
+  Future<void> afterBackupRestore() async {
+    await _refresh();
+    if (_loop != null) unawaited(syncNow());
+  }
 
   void _startLoop(Uri? relay) {
     final hs = _hs;
@@ -490,7 +543,14 @@ class HouseholdSync {
     final hs = _hs;
     if (hs == null) return;
     if (item.kind == 'field' && item.table != null && item.row != null && item.field != null) {
-      await hs.put(item.table!, item.row!, {item.field!: item.mine});
+      final table = recordTable(item.table!);
+      final stored = table == null ? null : await projection.readRow(table, item.row!);
+      final isDerivedClosedDuration = item.field == 'duration_minutes' &&
+          (table == feedingSpec || table == sleepSpec) &&
+          stored?['end_time'] != null;
+      if (!isDerivedClosedDuration) {
+        await hs.put(item.table!, item.row!, {item.field!: item.mine});
+      }
     }
     await hs.dismissReview(item.key);
     await _refresh();
@@ -590,9 +650,17 @@ class HouseholdRecordWriter extends RecordWriter {
 
   @override
   Future<void> addHandoffNote({
+    String? id,
     required String babyId,
     required String text,
     required DateTime at,
+    String? author,
   }) async =>
-      (await sync.writer()).addHandoffNote(babyId: babyId, text: text, at: at);
+      (await sync.writer()).addHandoffNote(
+        id: id,
+        babyId: babyId,
+        text: text,
+        at: at,
+        author: author,
+      );
 }

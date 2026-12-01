@@ -318,7 +318,7 @@ void main() {
     await j.ask(tapped.work, 'fr');
     await j.saved;
 
-    expect(await db.deviceSettingsDao.read(listenLineKey),
+    expect(await db.jobsDao.readQueueState(listenLineKey),
         '[{"workId":${tapped.work.id},"lang":"fr"}]');
   });
 

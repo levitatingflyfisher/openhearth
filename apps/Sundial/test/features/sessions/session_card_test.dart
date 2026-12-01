@@ -10,16 +10,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/profiles/presentation/profiles_screen.dart'
     show ProfileAvatar;
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/session_card.dart';
 import 'package:sundial/shared/theme/app_theme.dart';
 
-Session _session({String? profileId, String id = 's1'}) => Session(
+Session _session({String? profileId, String? scope, String id = 's1'}) =>
+    Session(
       id: id,
       startTime: DateTime(2026, 4, 9, 9).millisecondsSinceEpoch,
       endTime: DateTime(2026, 4, 9, 10).millisecondsSinceEpoch,
       durationSecs: 3600,
       dateDay: '2026-04-09',
       profileId: profileId,
+      scope: scope ?? SessionScope.inferFromProfileId(profileId),
       createdAt: 0,
       updatedAt: 0,
     );

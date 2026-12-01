@@ -8,6 +8,7 @@ import 'package:still_life/services/database/database.dart';
 import 'package:still_life/services/export/import_service.dart';
 import 'package:still_life/services/sync/changeset.dart';
 import 'package:still_life/services/sync/crdt_manager.dart';
+import 'package:still_life/services/sync/database_snapshot_codec.dart';
 import 'package:still_life/services/sync/merge_engine.dart';
 
 import '../../../test_setup.dart';
@@ -36,7 +37,10 @@ void main() {
   setUp(() {
     db = AppDatabase.memory();
     importer = ImportService(db, clock: () => now);
-    engine = MergeEngine(importService: importer, crdtManager: _Clock());
+    engine = MergeEngine(
+      snapshotCodec: DatabaseSnapshotCodec(db, clock: () => now),
+      crdtManager: _Clock(),
+    );
   });
   tearDown(() => db.close());
 
@@ -152,7 +156,7 @@ void main() {
       expect(await nameOf('c2'), isNull);
 
       final later = MergeEngine(
-        importService: ImportService(db, clock: () => ahead),
+        snapshotCodec: DatabaseSnapshotCodec(db, clock: () => ahead),
         crdtManager: _Clock(),
       );
       await later.apply(SyncChangeset(

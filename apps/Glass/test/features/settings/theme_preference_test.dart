@@ -1,27 +1,35 @@
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/providers/core_providers.dart';
-import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/data/settings_repository.dart';
 import 'package:glass/features/settings/settings_controller.dart';
 import 'package:openhearth_design/openhearth_design.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// The theme is light / dark / follow the phone (openhearth_design's
-/// OhThemeModePreference), default follow the phone. WeatherGlass already
-/// stored a ThemeMode *name* under 'themeMode' with system as the default,
-/// so there is no isDarkMode bool to migrate: the stored strings already
-/// equal OhThemeModePreference.storageValue, and a stored 'light' was a
-/// deliberate choice. The key and strings must not change — encrypted
-/// backups restore exactly this key.
+/// OhThemeModePreference), default follow the phone, persisted in Drift SQLite
+/// (`AppSettings.themeMode`) using `OhThemeModePreference.storageValue`.
 void main() {
-  Future<ProviderContainer> containerWith(Map<String, Object> prefs) async {
-    SharedPreferences.setMockInitialValues(prefs);
-    final p = await SharedPreferences.getInstance();
+  Future<(ProviderContainer, AppDatabase)> containerWith(
+      String? storedTheme) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    if (storedTheme != null) {
+      await db.into(db.appSettings).insert(
+            AppSettingsCompanion.insert(
+              id: const Value(SettingsRepository.rowId),
+              themeMode: Value(storedTheme),
+            ),
+          );
+    }
     final c = ProviderContainer(
-        overrides: [sharedPreferencesProvider.overrideWithValue(p)]);
+      overrides: [appDatabaseProvider.overrideWithValue(db)],
+    );
     addTearDown(c.dispose);
-    return c;
+    return (c, db);
   }
 
   const cases = <String?, OhThemeModePreference>{
@@ -33,19 +41,22 @@ void main() {
   };
   for (final e in cases.entries) {
     test('stored ${e.key} reads as ${e.value.name}', () async {
-      final c = await containerWith(
-          {if (e.key != null) SettingsPrefsKeys.themeMode: e.key!});
-      expect(c.read(settingsProvider).theme, e.value);
-      expect(c.read(settingsProvider).themeMode, e.value.themeMode);
+      final (c, _) = await containerWith(e.key);
+      final settings = await c.read(settingsProvider.future);
+      expect(settings.theme, e.value);
+      expect(settings.themeMode, e.value.themeMode);
     });
   }
 
-  test('a choice is stored under the same key the backup restores',
+  test('a choice is persisted in SQLite under the backup themeMode column',
       () async {
-    final c = await containerWith({});
+    final (c, db) = await containerWith(null);
+    final sub = c.listen(settingsProvider, (_, _) {});
+    addTearDown(sub.close);
     await c.read(settingsProvider.notifier).setTheme(OhThemeModePreference.dark);
-    final p = c.read(sharedPreferencesProvider);
-    expect(p.getString(SettingsPrefsKeys.themeMode), 'dark');
-    expect(c.read(settingsProvider).themeMode, ThemeMode.dark);
+    final row = await db.select(db.appSettings).getSingle();
+    expect(row.themeMode, 'dark');
+    final settings = await c.read(settingsProvider.future);
+    expect(settings.themeMode, ThemeMode.dark);
   });
 }

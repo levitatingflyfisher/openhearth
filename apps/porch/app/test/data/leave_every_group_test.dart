@@ -106,4 +106,30 @@ void main() {
     final dave = await TestDevice.onboard(world, name: 'Dave', seed: 4);
     expect(dave.invites.redeem(handle.code), throwsA(isA<RelayGone>()));
   });
+
+  test('PR-3: leaveEveryGroup posts LEAVE using deriveBulletinWriterId and '
+      'never leaks presence deriveSlotId', () async {
+    final familyGk = (await keyringOf(family)).current.gk;
+    final workGk = (await keyringOf(work)).current.gk;
+    final familyChannel = deriveChannelId(world.sodium, familyGk);
+    final workChannel = deriveChannelId(world.sodium, workGk);
+    final me = alice.identity.sign.publicKey;
+
+    world.relay.bulletinWriters.clear();
+    final unreached = await alice.groups.leaveEveryGroup();
+    expect(unreached, isEmpty);
+
+    for (final (channel, gk) in [
+      (familyChannel, familyGk),
+      (workChannel, workGk),
+    ]) {
+      final writers = world.relay.bulletinWriters[channel]!;
+      expect(writers, isNotEmpty);
+      expect(writers.last,
+          deriveBulletinWriterId(world.sodium, gk, me).value);
+      expect(writers,
+          isNot(contains(deriveSlotId(world.sodium, gk, me).value)),
+          reason: 'bulletin POST must never leak presence slotId');
+    }
+  });
 }

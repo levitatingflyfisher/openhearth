@@ -82,7 +82,10 @@ class TallyBackupSerializer
         ? TallySettings.fromJson(rawSettings)
         : const TallySettings();
 
-    await _repository.saveReceipts(receipts);
+    await _repository.saveReceipts(
+      receipts,
+      allowAfterCorruptionRecovery: true,
+    );
     await _repository.saveSettings(settings);
   }
 

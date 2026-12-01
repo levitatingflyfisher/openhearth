@@ -8,6 +8,7 @@ import '../../../core/providers.dart';
 import '../../ranking/data/matches_dao.dart';
 import '../../ranking/data/sessions_dao.dart';
 import '../../ranking/domain/session_builder.dart';
+import '../../reveal/data/charters_dao.dart';
 import '../../reveal/domain/reveal.dart';
 import '../../reveal/domain/reveal_service.dart';
 import '../content/data/menswear_repository.dart';
@@ -19,6 +20,7 @@ enum MenswearCharterStatus { loading, ready, error }
 class MenswearCharterState {
   const MenswearCharterState({
     this.status = MenswearCharterStatus.loading,
+    this.charterId,
     this.spine = const [],
     this.contested = const [],
     this.spineIsFallback = false,
@@ -28,6 +30,7 @@ class MenswearCharterState {
   });
 
   final MenswearCharterStatus status;
+  final String? charterId;
   final List<RevealItem> spine;
   final List<RevealItem> contested;
   final bool spineIsFallback;
@@ -41,21 +44,24 @@ final menswearCharterControllerProvider = NotifierProvider.autoDispose
   MenswearCharterController.new,
 );
 
-/// Builds the family menswear Charter: both members' lean picks over one
-/// `'menswear'` bucket → the generalized `RevealService` (Spine/Contested) →
-/// through-lines via `AxisTally` on the merged choices.
+/// Builds and persists the family menswear Charter: both members' lean picks
+/// over one `'menswear'` bucket -> the generalized `RevealService`
+/// (Spine/Contested) -> through-lines via `AxisTally` on the merged choices,
+/// persisted into `Charters` under `kCurriculumMenswearTutor`.
 class MenswearCharterController extends Notifier<MenswearCharterState> {
   MenswearCharterController(this.roundId);
 
   final String roundId;
   late SessionsDao _sessionsDao;
   late MatchesDao _matchesDao;
+  late ChartersDao _chartersDao;
   late MenswearRepository _repo;
 
   @override
   MenswearCharterState build() {
     _sessionsDao = ref.watch(sessionsDaoProvider);
     _matchesDao = ref.watch(matchesDaoProvider);
+    _chartersDao = ref.watch(chartersDaoProvider);
     _repo = ref.watch(menswearRepositoryProvider);
     unawaited(_init());
     return const MenswearCharterState();
@@ -96,15 +102,23 @@ class MenswearCharterController extends Notifier<MenswearCharterState> {
         }
       }
 
-      // Single 'menswear' bucket — one facet-agnostic Spine over the pool.
+      // Single 'menswear' bucket: one facet-agnostic Spine over the pool.
       final reveal =
           RevealService.compute({kMenswearDomainKey: eloSessions});
       final poles = AxisTally.throughlinePoles(
           AxisTally.positionFromChoices(allChosen));
 
+      final persisted = await _chartersDao.upsertMenswearCharter(
+        roundId: roundId,
+        spine: reveal.spine,
+        contested: reveal.contested,
+        throughlinePoles: [for (final p in poles) p.pole],
+      );
+
       if (!ref.mounted) return;
       state = MenswearCharterState(
         status: MenswearCharterStatus.ready,
+        charterId: persisted.id,
         spine: reveal.spine,
         contested: reveal.contested,
         spineIsFallback: reveal.spineIsFallback,

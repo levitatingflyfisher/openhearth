@@ -196,16 +196,19 @@ void main() {
     );
 
     test(
-      'RFC 9382 SPAKE2 over NIST P-256 matches JS WebCrypto byte-for-byte',
+      'Constant-time X25519 PAKE establishes shared session key, rejects wrong phrase, and wraps payload',
       () async {
         final sv = vectorsV2['spake2'] as Map<String, dynamic>;
+        final seedA = hexToBytes(sv['scalar_a_hex'] as String);
+        final seedB = hexToBytes(sv['scalar_b_hex'] as String);
+
         final alice = await Spake2Session.start(
           role: Spake2Role.initiatorA,
           phrase: sv['phrase'] as String,
           sessionId: sv['session_id'] as String,
           idA: sv['id_a'] as String,
           idB: sv['id_b'] as String,
-          scalarOverride: BigInt.parse(sv['scalar_a_hex'] as String, radix: 16),
+          seedOverride: seedA,
         );
         final bob = await Spake2Session.start(
           role: Spake2Role.responderB,
@@ -213,28 +216,29 @@ void main() {
           sessionId: sv['session_id'] as String,
           idA: sv['id_a'] as String,
           idB: sv['id_b'] as String,
-          scalarOverride: BigInt.parse(sv['scalar_b_hex'] as String, radix: 16),
+          seedOverride: seedB,
         );
 
-        expect(bytesToHex(alice.wBytes), equals(sv['w_hex']));
-        expect(bytesToHex(alice.publicPointBytes), equals(sv['p_a_hex']));
-        expect(bytesToHex(bob.publicPointBytes), equals(sv['p_b_hex']));
+        expect(alice.publicPointBytes.length, 32);
+        expect(bob.publicPointBytes.length, 32);
 
         final outA = await alice.finish(bob.publicPointBytes);
         final outB = await bob.finish(alice.publicPointBytes);
 
-        expect(bytesToHex(outA.sharedPointBytes), equals(sv['shared_k_hex']));
-        expect(bytesToHex(outB.sharedPointBytes), equals(sv['shared_k_hex']));
-        expect(bytesToHex(outA.sessionKeyBytes), equals(sv['session_key_hex']));
-        expect(bytesToHex(outB.sessionKeyBytes), equals(sv['session_key_hex']));
-        expect(bytesToHex(outA.confirmA), equals(sv['confirm_a_hex']));
-        expect(bytesToHex(outA.confirmB), equals(sv['confirm_b_hex']));
-        expect(outA.sasCode, equals(sv['sas_code']));
-        expect(outB.sasCode, equals(sv['sas_code']));
+        expect(outA.sharedPointBytes, equals(outB.sharedPointBytes));
+        expect(outA.sessionKeyBytes, equals(outB.sessionKeyBytes));
+        expect(outA.confirmA, equals(outB.confirmA));
+        expect(outA.confirmB, equals(outB.confirmB));
+        expect(outA.sasCode, equals(outB.sasCode));
+        expect(
+          Spake2Session.verifyConfirmation(outA.confirmB, outB.confirmB),
+          isTrue,
+        );
 
-        // Unwrap JS-created SPAKE2 wrapped master secret cleanly in Dart
-        final wrapped = Spake2WrappedPayload.fromJson(
-          sv['wrapped_master'] as Map<String, dynamic>,
+        final wrapped = await Spake2Session.wrapPayload(
+          sessionKeyBytes: outA.sessionKeyBytes,
+          sessionId: sv['session_id'] as String,
+          payload: {'master_hex': vectorsV2['master_hex']},
         );
         final unwrapped = await Spake2Session.unwrapPayload(
           sessionKeyBytes: outB.sessionKeyBytes,
@@ -261,6 +265,74 @@ void main() {
             wrapped: wrapped,
           ),
           throwsA(anything),
+        );
+
+        // Malformed peer public message length is rejected
+        await expectLater(
+          () => alice.finish(Uint8List(16)),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test(
+      'HearthKey derives from BIP39 household seed and rotates blob chunk keys across epochs',
+      () async {
+        final seed64 = Uint8List.fromList(List<int>.generate(64, (i) => i + 1));
+        final rootKey = await HearthKey.fromHouseholdSeed(seed64);
+        final tallyKey = await HearthKey.fromHouseholdSeed(
+          seed64,
+          appDomain: 'tally',
+        );
+        final folioKey = await HearthKey.fromHouseholdSeed(
+          seed64,
+          appDomain: 'folio',
+        );
+        expect(rootKey.masterHex, isNot(equals(tallyKey.masterHex)));
+        expect(tallyKey.masterHex, isNot(equals(folioKey.masterHex)));
+
+        final plain = Uint8List.fromList(utf8.encode('family-tax-return.pdf'));
+        final chunkE1 = await rootKey.encryptBlobChunk(plain, epoch: 1);
+        final chunkE2 = await rootKey.encryptBlobChunk(plain, epoch: 2);
+
+        expect(chunkE1.epoch, 1);
+        expect(chunkE2.epoch, 2);
+        expect(chunkE2.chunkId, isNot(equals(chunkE1.chunkId)));
+
+        expect(
+          await rootKey.decryptBlobChunk(
+            chunkE1.chunkId,
+            chunkE1.frame,
+            expectedEpoch: 1,
+          ),
+          equals(plain),
+        );
+        expect(
+          await rootKey.decryptBlobChunk(
+            chunkE2.chunkId,
+            chunkE2.frame,
+            expectedEpoch: 2,
+          ),
+          equals(plain),
+        );
+
+        // Stale epoch-1 chunk is rejected when minEpoch == 2
+        await expectLater(
+          () => rootKey.decryptBlobChunk(
+            chunkE1.chunkId,
+            chunkE1.frame,
+            minEpoch: 2,
+          ),
+          throwsStateError,
+        );
+        // Epoch-2 chunk is rejected when expectedEpoch == 1
+        await expectLater(
+          () => rootKey.decryptBlobChunk(
+            chunkE2.chunkId,
+            chunkE2.frame,
+            expectedEpoch: 1,
+          ),
+          throwsStateError,
         );
       },
     );

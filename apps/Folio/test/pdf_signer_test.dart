@@ -275,5 +275,209 @@ void main() {
       expect(reparsed.pages[0].plainText, contains('COPY - FOR VERIFICATION ONLY - 2026-06-15'));
       expect(reparsed.pages[1].plainText, contains('COPY - FOR VERIFICATION ONLY - 2026-06-15'));
     });
+
+    test(
+      'OH-P08: signDocument preserves original PDF bytes byte-for-byte as prefix with incremental xref /Prev, original streams, and /XObject resources',
+      () {
+        // Construct a real 2-page PDF containing custom vector graphics and an /XObject image stub.
+        final sourcePdf = _buildTwoPagePdfWithXObject();
+        final originalStartXref = _extractLastStartXref(sourcePdf);
+        expect(originalStartXref, isNotNull);
+        expect(PureDartPdfSigner.verifyPdfStructure(sourcePdf), isTrue);
+
+        final signedAt = DateTime.utc(2026, 10, 12, 18, 0, 0);
+        final signed = signer.signDocument(
+          documentTitle: 'Medical Consent Form',
+          documentId: 'med-42',
+          categoryLabel: 'Medical & School',
+          originalBytes: sourcePdf,
+          signerName: 'Jordan Vance',
+          strokes: sampleStrokes,
+          signedAt: signedAt,
+          inkHex: '#1E3A5F',
+        );
+
+        // Byte-for-byte prefix preservation of the entire original PDF.
+        expect(signed.pdfBytes.length, greaterThan(sourcePdf.length));
+        expect(
+          signed.pdfBytes.sublist(0, sourcePdf.length),
+          equals(sourcePdf),
+        );
+        expect(PureDartPdfSigner.verifyPdfStructure(signed.pdfBytes), isTrue);
+        expect(signed.pageCount, 2);
+
+        final ascii = latin1.decode(signed.pdfBytes, allowInvalid: true);
+        expect(ascii, contains('/Prev $originalStartXref'));
+        // Original /XObject resource and page streams remain intact in the updated page dict.
+        final incrementalTail = ascii.substring(sourcePdf.length);
+        expect(incrementalTail, contains('/XObject << /Im1 9 0 R >>'));
+        expect(incrementalTail, contains('/FolioF1 '));
+        expect(incrementalTail, contains('Signed by: Jordan Vance'));
+        expect(incrementalTail, contains('Audit SHA-256: ${signed.auditHashHex}'));
+        expect(incrementalTail, contains(' m\n'));
+        expect(incrementalTail, contains(' l\n'));
+
+        // Reparsing sees all original pages + original text + overlaid signature text.
+        final reparsed = const PureDartPdfParser().parse(signed.pdfBytes);
+        expect(reparsed.pageCount, 2);
+        expect(reparsed.pages[0].plainText, contains('ORIGINAL PAGE ONE FORM HEADER'));
+        expect(reparsed.pages[1].plainText, contains('ORIGINAL PAGE TWO SIGNATURE LINE'));
+        expect(reparsed.pages[1].plainText, contains('Signed by: Jordan Vance'));
+
+        // Second chained incremental signing preserves the first signed PDF byte-for-byte too.
+        final signedTwice = signer.signDocument(
+          documentTitle: 'Medical Consent Form',
+          documentId: 'med-42',
+          categoryLabel: 'Medical & School',
+          originalBytes: signed.pdfBytes,
+          signerName: 'Alex Vance',
+          strokes: sampleStrokes,
+          signedAt: signedAt.add(const Duration(minutes: 5)),
+        );
+        expect(
+          signedTwice.pdfBytes.sublist(0, signed.pdfBytes.length),
+          equals(signed.pdfBytes),
+        );
+        expect(PureDartPdfSigner.verifyPdfStructure(signedTwice.pdfBytes), isTrue);
+        final reparsedTwice = const PureDartPdfParser().parse(signedTwice.pdfBytes);
+        expect(reparsedTwice.pages[1].plainText, contains('ORIGINAL PAGE TWO SIGNATURE LINE'));
+        expect(reparsedTwice.pages[1].plainText, contains('Signed by: Jordan Vance'));
+        expect(reparsedTwice.pages[1].plainText, contains('Signed by: Alex Vance'));
+      },
+    );
+
+    test(
+      'OH-P08: stampMultiPageDocument and exportWatermarkedCopy preserve original PDF bytes verbatim with incremental /Prev',
+      () {
+        const parser = PureDartPdfParser();
+        final sourcePdf = _buildTwoPagePdfWithXObject();
+        final originalStartXref = _extractLastStartXref(sourcePdf);
+        final parsed = parser.parse(sourcePdf);
+
+        // 1. Multi-page stamp incremental update.
+        final stamped = signer.stampMultiPageDocument(
+          documentTitle: 'Medical Consent Form',
+          documentId: 'med-42',
+          categoryLabel: 'Medical & School',
+          originalBytes: sourcePdf,
+          pages: parsed.pages,
+          signerName: 'Morgan Ellis',
+          signedAt: DateTime.utc(2026, 6, 15, 16, 45),
+          stamps: [
+            PdfPlacedStamp(
+              id: 'st1',
+              pageIndex: 0,
+              x: 0.70,
+              y: 0.75,
+              kind: PdfStampKind.initials,
+              text: 'ME',
+            ),
+            PdfPlacedStamp(
+              id: 'st2',
+              pageIndex: 1,
+              x: 0.40,
+              y: 0.70,
+              kind: PdfStampKind.signature,
+              strokes: sampleStrokes,
+              signerName: 'Morgan Ellis',
+            ),
+          ],
+        );
+        expect(stamped.pdfBytes.sublist(0, sourcePdf.length), equals(sourcePdf));
+        expect(PureDartPdfSigner.verifyPdfStructure(stamped.pdfBytes), isTrue);
+        expect(
+          latin1.decode(stamped.pdfBytes, allowInvalid: true),
+          contains('/Prev $originalStartXref'),
+        );
+        final stampedParsed = parser.parse(stamped.pdfBytes);
+        expect(stampedParsed.pageCount, 2);
+        expect(stampedParsed.pages[0].plainText, contains('ORIGINAL PAGE ONE FORM HEADER'));
+        expect(stampedParsed.pages[0].plainText, contains('ME'));
+        expect(stampedParsed.pages[1].plainText, contains('ORIGINAL PAGE TWO SIGNATURE LINE'));
+        expect(stampedParsed.pages[1].plainText, contains('Morgan Ellis'));
+
+        // 2. Watermarked verification copy with originalBytes preserves prefix & strips /Info.
+        final watermarked = signer.exportWatermarkedCopy(
+          documentTitle: 'Medical Consent Form',
+          pages: parsed.pages,
+          exportedAt: DateTime.utc(2026, 6, 15),
+          originalBytes: sourcePdf,
+          stripMetadata: true,
+        );
+        expect(watermarked.sublist(0, sourcePdf.length), equals(sourcePdf));
+        expect(PureDartPdfSigner.verifyPdfStructure(watermarked), isTrue);
+        expect(
+          latin1.decode(watermarked, allowInvalid: true),
+          contains('/Prev $originalStartXref'),
+        );
+
+        final wmParsed = parser.parse(watermarked);
+        expect(wmParsed.pageCount, 2);
+        expect(wmParsed.metadata.isEmpty, isTrue);
+        expect(wmParsed.pages[0].plainText, contains('ORIGINAL PAGE ONE FORM HEADER'));
+        expect(
+          wmParsed.pages[0].plainText,
+          contains('COPY - FOR VERIFICATION ONLY - 2026-06-15'),
+        );
+        expect(wmParsed.pages[1].plainText, contains('ORIGINAL PAGE TWO SIGNATURE LINE'));
+        expect(
+          wmParsed.pages[1].plainText,
+          contains('COPY - FOR VERIFICATION ONLY - 2026-06-15'),
+        );
+      },
+    );
   });
+}
+
+int? _extractLastStartXref(Uint8List pdfBytes) {
+  final text = latin1.decode(pdfBytes, allowInvalid: true);
+  final matches = RegExp(r'startxref\r?\n(\d+)\r?\n%%EOF').allMatches(text).toList();
+  if (matches.isEmpty) return null;
+  return int.tryParse(matches.last.group(1)!);
+}
+
+Uint8List _buildTwoPagePdfWithXObject() {
+  const page1Stream =
+      'q 0.2 0.2 0.8 RG 2 w 50 700 500 40 re S Q\n'
+      'BT /F1 12 Tf 1 0 0 1 60 715 Tm (ORIGINAL PAGE ONE FORM HEADER) Tj ET';
+  const page2Stream =
+      'q 0 0 0 RG 1 w 60 200 m 300 200 l S Q\n'
+      'BT /F1 11 Tf 1 0 0 1 60 680 Tm (ORIGINAL PAGE TWO SIGNATURE LINE) Tj ET';
+  const xobjStream = '00';
+
+  final objects = <String>[
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+        '/Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>',
+    '<< /Length ${page1Stream.length} >>\nstream\n$page1Stream\nendstream',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+        '/Resources << /Font << /F1 3 0 R >> /XObject << /Im1 9 0 R >> >> /Contents 7 0 R >>',
+    '<< /Length ${page2Stream.length} >>\nstream\n$page2Stream\nendstream',
+    '<< /Title (Private Consent Form) /Author (Alex Mercer) >>',
+    '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray '
+        '/BitsPerComponent 8 /Length ${xobjStream.length} >>\nstream\n$xobjStream\nendstream',
+  ];
+
+  final out = BytesBuilder(copy: false);
+  out.add(latin1.encode('%PDF-1.4\n'));
+  final offsets = <int>[];
+  for (var i = 0; i < objects.length; i++) {
+    offsets.add(out.length);
+    out.add(latin1.encode('${i + 1} 0 obj\n${objects[i]}\nendobj\n'));
+  }
+  final xrefOffset = out.length;
+  out.add(latin1.encode('xref\n0 ${objects.length + 1}\n'));
+  out.add(latin1.encode('0000000000 65535 f \n'));
+  for (final offset in offsets) {
+    out.add(latin1.encode('${offset.toString().padLeft(10, '0')} 00000 n \n'));
+  }
+  out.add(
+    latin1.encode(
+      'trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 8 0 R >>\n'
+      'startxref\n$xrefOffset\n%%EOF\n',
+    ),
+  );
+  return out.takeBytes();
 }

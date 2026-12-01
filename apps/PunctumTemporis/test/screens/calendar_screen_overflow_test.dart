@@ -41,7 +41,7 @@ void main() {
       ),
       home: CalendarScreen(
         storageService: storageService,
-        onThemeChanged: (_, __) {},
+        onThemeChanged: (_, _) {},
       ),
     ));
     await tester.pumpAndSettle();

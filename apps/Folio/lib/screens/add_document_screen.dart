@@ -119,7 +119,8 @@ class _AddDocumentScreenState extends ConsumerState<AddDocumentScreen> {
         }
       });
 
-      final extracted = await ref.read(ocrExtractorProvider).extractText(
+      final extractor = ref.read(ocrExtractorProvider);
+      final extracted = await extractor.extractText(
             bytes,
             mimeType: mime,
             fileName: file.name,
@@ -134,6 +135,10 @@ class _AddDocumentScreenState extends ConsumerState<AddDocumentScreen> {
             fileName: file.name,
           );
           _statusMessage = 'Extracted searchable text locally on device.';
+        } else if (mime.startsWith('image/') && !extractor.supportsImageOcr) {
+          _statusMessage =
+              'Image OCR is unavailable in this build (no native OCR runtime linked). '
+              'Enter searchable text or notes manually below.';
         } else {
           _statusMessage =
               'File ready to encrypt. Add notes or OCR text below for instant search.';

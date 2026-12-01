@@ -1,20 +1,21 @@
+import 'dart:async';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lilt/domain/models/name.dart';
+import 'package:lilt/domain/models/name_session.dart';
 import 'package:lilt/services/database/database.dart';
 import 'package:lilt/domain/models/ranking.dart';
 import 'package:lilt/domain/repositories/names_repository.dart';
 import 'package:lilt/domain/repositories/session_repository.dart';
 
-Future<void> _seedNames(AppDatabase db, List<String> ids) async {
-  await db.namesDao.insertNames(ids
-      .map((id) => NameEntriesCompanion.insert(
-            id: id,
-            display: id.split('-').first,
-            gender: id.split('-').last,
-            variants: '[]',
-          ))
-      .toList());
-}
+List<Name> _catalog(List<String> ids) => [
+      for (final id in ids)
+        Name(
+          id: id,
+          display: id.split('-').first,
+          gender: Name.genderFromCode(id.split('-').last),
+        ),
+    ];
 
 void main() {
   late AppDatabase db;
@@ -23,17 +24,16 @@ void main() {
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
-    namesRepo = NamesRepository(db.namesDao);
+    namesRepo = NamesRepository(
+      db.namesDao,
+      initialCatalog: _catalog(['eliot-m', 'james-m', 'henry-m']),
+    );
     repo = SessionRepository(db.sessionDao, db.eloMatchesDao, namesRepo);
-    await _seedNames(db, ['eliot-m', 'james-m', 'henry-m']);
   });
 
   tearDown(() => db.close());
 
-  // lilt:design-of-everyday-things-01 — the couple pairing used to live only
-  // in a URL parameter and a timestamp guess. It is now a persisted fact.
-  test('createPartnerSession copies the pool and links both sessions',
-      () async {
+  test('createPartnerSession shares Partner A RankingRound and pool', () async {
     final a = await repo.createSession(
       participantLabel: 'Partner A',
       poolIds: ['eliot-m', 'james-m', 'henry-m'],
@@ -43,24 +43,42 @@ void main() {
     final b = await repo.createPartnerSession(a.id);
 
     expect(b.participantLabel, 'Partner B');
+    expect(b.roundId, a.roundId);
     expect(b.poolIds, a.poolIds);
     expect(b.genderFilter, 'm');
     expect(b.poolSize, 3);
-    expect(b.partnerSessionId, a.id);
-    expect((await repo.getSession(a.id))!.partnerSessionId, b.id);
+
+    final pair = await repo.getCoupleForRound(a.roundId);
+    expect(pair, isNotNull);
+    expect(pair!.$1.id, a.id);
+    expect(pair.$2.id, b.id);
   });
 
   test('createPartnerSession throws for an unknown Partner A', () async {
     expect(() => repo.createPartnerSession('missing'), throwsStateError);
   });
 
-  test('createSession persists and returns a NameSession', () async {
+  test('createPartnerSession refuses a third participant on an existing couple round',
+      () async {
+    final a = await repo.createSession(
+      participantLabel: 'Partner A',
+      poolIds: ['eliot-m', 'james-m'],
+      genderFilter: 'm',
+      poolSize: 2,
+    );
+    await repo.createPartnerSession(a.id);
+    expect(() => repo.createPartnerSession(a.id), throwsStateError);
+  });
+
+  test('createSession persists and returns a NameSession with a roundId',
+      () async {
     final session = await repo.createSession(
       poolIds: ['eliot-m', 'james-m'],
       genderFilter: 'm',
       poolSize: 2,
     );
     expect(session.id, isNotEmpty);
+    expect(session.roundId, isNotEmpty);
     expect(session.poolIds, ['eliot-m', 'james-m']);
     expect(session.isComplete, isFalse);
     expect(session.resultsLocked, isTrue);
@@ -131,18 +149,106 @@ void main() {
     );
     await repo.recordMatch(
         sessionId: session.id,
-        idA: 'eliot-m', idB: 'james-m',
+        idA: 'eliot-m',
+        idB: 'james-m',
         outcome: ComparisonOutcome.aWins);
     await repo.recordMatch(
         sessionId: session.id,
-        idA: 'eliot-m', idB: 'henry-m',
+        idA: 'eliot-m',
+        idB: 'henry-m',
         outcome: ComparisonOutcome.skip);
     expect(await repo.getNonSkipMatchCount(session.id), 1);
   });
 
-  // Clear sessions is a deliberate delete: no dialog, a soft delete, and a
-  // lasting Recently cleared list (fleet delete ruling). It covers sessions
-  // in progress too, so an abandoned couple can always be cleared.
+  group('couple overlap math and validation', () {
+    test('coupleRanking throws for a solo round', () async {
+      final solo = await repo.createSession(
+        poolIds: ['eliot-m', 'james-m'],
+        genderFilter: 'm',
+        poolSize: 2,
+      );
+      await repo.markComplete(solo.id);
+      await expectLater(
+        () => repo.coupleRanking(solo.roundId),
+        throwsStateError,
+      );
+    });
+
+    test(
+        'computeCoupleOverlap uses each partner ranking length as its own '
+        'denominator when lengths differ', () {
+      // Partner A has 2 names, Partner B has 5 names.
+      // Previously using rankingsA.length (=2) for both gave scoreB = 2 - 4 = -2
+      // for rankB = 4, producing negative/corrupt harmonic means.
+      final rankingsA = const [
+        RankedName(id: 'eliot-m', rating: 1300, winChance: 0.7),
+        RankedName(id: 'james-m', rating: 1100, winChance: 0.3),
+      ];
+      final rankingsB = const [
+        RankedName(id: 'n1', rating: 1500, winChance: 0.9),
+        RankedName(id: 'n2', rating: 1400, winChance: 0.8),
+        RankedName(id: 'n3', rating: 1300, winChance: 0.6),
+        RankedName(id: 'eliot-m', rating: 1200, winChance: 0.5), // rankB = 3
+        RankedName(id: 'james-m', rating: 1000, winChance: 0.2), // rankB = 4
+      ];
+
+      final matches =
+          SessionRepository.computeCoupleOverlap(rankingsA, rankingsB);
+      expect(matches, hasLength(2));
+
+      // eliot-m: scoreA = (2 - 0) / 2 = 1.0, scoreB = (5 - 3) / 5 = 0.4
+      // hm = 2 * 1.0 * 0.4 / 1.4 = 0.8 / 1.4
+      final eliot = matches.firstWhere((m) => m.nameId == 'eliot-m');
+      expect(eliot.rankA, 0);
+      expect(eliot.rankB, 3);
+      expect(eliot.harmonicMean, closeTo((2 * 1.0 * 0.4) / 1.4, 1e-9));
+
+      // james-m: scoreA = (2 - 1) / 2 = 0.5, scoreB = (5 - 4) / 5 = 0.2
+      // hm = 2 * 0.5 * 0.2 / 0.7 = 0.2 / 0.7
+      final james = matches.firstWhere((m) => m.nameId == 'james-m');
+      expect(james.rankA, 1);
+      expect(james.rankB, 4);
+      expect(james.harmonicMean, closeTo((2 * 0.5 * 0.2) / 0.7, 1e-9));
+      expect(james.harmonicMean, greaterThan(0));
+      expect(matches.first.nameId, 'eliot-m');
+    });
+  });
+
+  group('reactive streams', () {
+    test('watchAllSessions and watchClearedSessions emit automatically on mutations',
+        () async {
+      final liveEvents = <List<NameSession>>[];
+      final clearedEvents = <List<NameSession>>[];
+      final liveGotOne = Completer<void>();
+      final clearedGotOne = Completer<void>();
+
+      final subLive = repo.watchAllSessions().listen((list) {
+        liveEvents.add(list);
+        if (list.length == 1 && !liveGotOne.isCompleted) {
+          liveGotOne.complete();
+        }
+      });
+      final subCleared = repo.watchClearedSessions().listen((list) {
+        clearedEvents.add(list);
+        if (list.length == 1 && !clearedGotOne.isCompleted) {
+          clearedGotOne.complete();
+        }
+      });
+      addTearDown(() async {
+        await subLive.cancel();
+        await subCleared.cancel();
+      });
+
+      await repo.createSession(
+          poolIds: ['eliot-m', 'james-m'], genderFilter: 'm', poolSize: 2);
+      await liveGotOne.future.timeout(const Duration(seconds: 2));
+
+      await repo.clearAllSessions();
+      await clearedGotOne.future.timeout(const Duration(seconds: 2));
+      expect(clearedEvents.last, hasLength(1));
+    });
+  });
+
   group('soft delete', () {
     Future<List<String>> seedThree() async {
       final done = await repo.createSession(
@@ -175,8 +281,7 @@ void main() {
           ids.toSet());
     });
 
-    test('restoreSessions brings sessions back with their history',
-        () async {
+    test('restoreSessions brings sessions back with their history', () async {
       final ids = await seedThree();
       await repo.clearAllSessions();
       await repo.restoreSessions(ids);
@@ -187,7 +292,7 @@ void main() {
       expect(engine.history, hasLength(1));
     });
 
-    test('deleteForever removes only cleared sessions, with their matches',
+    test('deleteForever removes only cleared rounds, cascading to sessions and matches',
         () async {
       final ids = await seedThree();
       await repo.clearAllSessions();
@@ -196,13 +301,10 @@ void main() {
       await repo.deleteClearedForever();
       expect(await repo.clearedSessions(), isEmpty);
       expect((await repo.getAllSessions()).single.id, keep.id);
-      expect(await db.eloMatchesDao.getMatchesForSession(ids.first),
-          isEmpty);
+      expect(await db.eloMatchesDao.getMatchesForSession(ids.first), isEmpty);
     });
   });
 
-  // The bar on Your Rankings is drawn from winChance, so it must be a true
-  // proportion: ties sit at half, and a clear order spreads around it.
   group('ranking', () {
     test('an untouched pool puts every name at an even chance', () async {
       final session = await repo.createSession(

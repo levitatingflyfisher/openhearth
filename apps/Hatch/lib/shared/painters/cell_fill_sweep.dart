@@ -1,14 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:mastery_core/mastery_core.dart';
 
 import '../scene/seeded.dart';
 import '../theme/app_colors.dart';
 import 'egg_art.dart';
 
 /// Sweep speed tiers matched to the pre-rendered sweep_{slow,med,fast}.ogg
-/// clips; duration compresses with the child's speed so juice never
-/// throttles expert tempo (juice law).
+/// clips; duration compresses with the child's personalized speed tier so
+/// juice never throttles expert tempo (juice law).
 enum SweepTier {
   slow(Duration(milliseconds: 1200)),
   medium(Duration(milliseconds: 800)),
@@ -17,6 +18,12 @@ enum SweepTier {
   const SweepTier(this.duration);
 
   final Duration duration;
+
+  static SweepTier fromSpeedTier(SpeedTier tier) => switch (tier) {
+    SpeedTier.fast => SweepTier.fast,
+    SpeedTier.medium => SweepTier.medium,
+    SpeedTier.slow => SweepTier.slow,
+  };
 }
 
 /// Row-by-row crack-fill timing for a correct answer: rows crack in order,

@@ -1,7 +1,7 @@
-// Erase and restore change the database under every keepAlive read model.
-// These tests hold the line for the whole class: each keepAlive read model is
-// in storedDataReadModels, and after either path every one of them shows the
-// data now in the database, not a copy from before.
+// Erase and restore swap the database under every adoption read model.
+// Because all 13 adoption read models are reactive Drift `.watch()` streams,
+// they refresh automatically after an erase or restore with zero manual
+// cache invalidation.
 import 'dart:io';
 
 import 'package:bulwark/core/storage/app_database.dart' hide UserPrefs;
@@ -18,8 +18,9 @@ import 'package:bulwark/features/adoption/domain/pulse.dart';
 import 'package:bulwark/features/adoption/presentation/providers.dart';
 import 'package:bulwark/features/settings/presentation/settings_actions.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/misc.dart' show AsyncProviderListenable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart'
+    show AsyncProviderListenable, ProviderBase;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/adoption_harness.dart';
@@ -34,8 +35,24 @@ const _profile = Profile(
 
 final _refProvider = Provider<Ref>((ref) => ref);
 
+final List<ProviderBase<AsyncValue<Object?>>> _allReadModels = [
+  profileProvider,
+  activeHabitsProvider,
+  todaysCheckinsProvider,
+  pulseDueProvider,
+  queuedHabitsProvider,
+  pausedHabitsProvider,
+  graduatedHabitsProvider,
+  habitStatesByIdProvider,
+  shoppingStatesProvider,
+  allCheckinsProvider,
+  allPulsesProvider,
+  graduationEligibleProvider,
+  weakTriggerIdsProvider,
+];
+
 /// One habit in each status, plus a check-in, a pulse and a purchase, so
-/// every read model has something to cache.
+/// every read model has live data before erase/restore.
 Future<void> _seed(AppDatabase db) async {
   final now = DateTime.now();
   final longAgo = now.subtract(const Duration(days: 60));
@@ -74,29 +91,38 @@ Future<void> _seed(AppDatabase db) async {
 bool _isEmpty(Object? v) =>
     v == null || (v is Iterable && v.isEmpty) || (v is Map && v.isEmpty);
 
-Future<Map<String, Object?>> _readAll(ProviderContainer c) async => {
-      for (final p in storedDataReadModels)
-        p.name!: await c.read((p as AsyncProviderListenable<Object?>).future),
-    };
+Future<Map<String, Object?>> _readAll(ProviderContainer c) async {
+  for (final p in _allReadModels) {
+    c.listen(p, (_, _) {});
+  }
+  return {
+    for (final p in _allReadModels)
+      p.name!: await c.read((p as AsyncProviderListenable<Object?>).future),
+  };
+}
 
 void main() {
-  test('every keepAlive read model in providers.dart is reset by both paths',
-      () {
+  test('every adoption read model in providers.dart is a reactive Stream', () {
     final source = File('lib/features/adoption/presentation/providers.dart')
         .readAsStringSync();
-    final declared = RegExp(
-      r'@Riverpod\(keepAlive: true[^)]*\)\s*\n[^\n(]*?\s(\w+)\(Ref ref\)',
-    ).allMatches(source).map((m) => '${m[1]}Provider').toSet();
+    final futureReadModels = RegExp(
+      r'@Riverpod\([^)]*retry: noAutoRetry[^)]*\)\s*\nFuture<',
+    ).allMatches(source);
+    expect(futureReadModels, isEmpty,
+        reason: 'adoption read models must be Drift StreamProviders');
 
-    expect(declared, isNotEmpty, reason: 'the scan must find the providers');
-    expect(storedDataReadModels.map((p) => p.name).toSet(), declared);
+    final streamReadModels = RegExp(
+      r'@Riverpod\([^)]*retry: noAutoRetry[^)]*\)\s*\nStream<[^\n(]+>\s+(\w+)\(Ref ref\)',
+    ).allMatches(source).map((m) => '${m[1]}Provider').toSet();
+    expect(streamReadModels, _allReadModels.map((p) => p.name).toSet());
   });
 
   late AppDatabase db;
   setUp(() => db = memoryDatabase());
   tearDown(() => db.close());
 
-  testWidgets('after an erase every read model is empty', (tester) async {
+  testWidgets('after an erase every read model reactively emits empty',
+      (tester) async {
     await _seed(db);
     await tester.pumpWidget(ProviderScope(
       overrides: adoptionOverrides(db: db),
@@ -111,6 +137,9 @@ void main() {
     ));
     final container =
         ProviderScope.containerOf(tester.element(find.text('erase')));
+    for (final p in _allReadModels) {
+      container.listen(p, (_, _) {});
+    }
 
     final before = (await tester.runAsync(() => _readAll(container)))!;
     expect(before['pausedHabitsProvider'], isNotEmpty);
@@ -118,6 +147,7 @@ void main() {
 
     await tester.tap(find.text('erase'));
     await tester.pumpAndSettle();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
 
     final after = (await tester.runAsync(() => _readAll(container)))!;
     for (final e in after.entries) {
@@ -125,7 +155,8 @@ void main() {
     }
   });
 
-  test('after a restore every read model shows the restored data', () async {
+  test('after a restore every read model reactively shows the restored data',
+      () async {
     await _seed(db);
     final container = ProviderContainer(overrides: adoptionOverrides(db: db));
     addTearDown(container.dispose);
@@ -133,9 +164,12 @@ void main() {
     final before = await _readAll(container);
     expect(before['pausedHabitsProvider'], isNotEmpty);
 
-    // The restored backup was empty: the restore leaves no rows behind.
+    // Direct database wipe + restore hook with zero manual invalidations.
     await db.eraseUserData();
     await afterBackupRestore(container.read(_refProvider));
+    for (var i = 0; i < 5; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
 
     final after = await _readAll(container);
     for (final e in after.entries) {

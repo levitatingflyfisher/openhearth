@@ -111,7 +111,8 @@ void main() {
       final log = (all as Success<List<FeedingLogEntity>>).value.single;
       expect(log.notes, 'fussy, switched sides');
       expect(log.endTime, stoppedAt);
-      expect(log.durationMinutes, 15);
+      expect(log.computedDuration, const Duration(minutes: 15));
+      expect(log.durationMinutes, isNull);
     });
   });
 }

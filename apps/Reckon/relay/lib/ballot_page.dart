@@ -49,17 +49,24 @@ const show = (html) => { app.innerHTML = html; };
 function b64urlToBytes(s){ s=s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4)s+='='; return b64ToBytes(s); }
 function b64ToBytes(s){ const bin=atob(s); const b=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) b[i]=bin.charCodeAt(i); return b; }
 
+function randomToken(){
+  const b = crypto.getRandomValues(new Uint8Array(24));
+  let s = ''; for (let i=0;i<b.length;i++) s += String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
 async function importKey(keyB64url){
   return crypto.subtle.importKey('raw', b64urlToBytes(keyB64url), {name:'AES-GCM'}, false, ['encrypt','decrypt']);
 }
-async function decryptJson(key, blob){
+async function decryptJson(key, blob, aadStr){
   const iv = blob.slice(0,12), ctMac = blob.slice(12);
-  const pt = await crypto.subtle.decrypt({name:'AES-GCM', iv}, key, ctMac);
+  const additionalData = new TextEncoder().encode(aadStr);
+  const pt = await crypto.subtle.decrypt({name:'AES-GCM', iv, additionalData}, key, ctMac);
   return JSON.parse(new TextDecoder().decode(pt));
 }
-async function encryptJson(key, obj){
+async function encryptJson(key, obj, aadStr){
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, key,
+  const additionalData = new TextEncoder().encode(aadStr);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData}, key,
     new TextEncoder().encode(JSON.stringify(obj))));
   const out = new Uint8Array(12 + ct.length); out.set(iv,0); out.set(ct,12); return out;
 }
@@ -78,7 +85,7 @@ async function main(){
     const res = await fetch('/parties/' + encodeURIComponent(id));
     if (!res.ok) throw new Error('Party not found');
     data = await res.json();
-    party = await decryptJson(key, b64ToBytes(data.party));
+    party = await decryptJson(key, b64ToBytes(data.party), 'reckon/v1|party|' + id);
   } catch(e){
     show('<p class="err">Could not open this party. The link may be wrong or expired.</p>'); return;
   }
@@ -117,16 +124,17 @@ async function main(){
       method: ranked ? 'ranked' : 'approval',
       approvals: ranked ? [] : selected.slice(),
       ranking: ranked ? selected.slice() : [],
+      revision: 1,
     };
     try {
-      const body = await encryptJson(key, ballot);
+      const body = await encryptJson(key, ballot, 'reckon/v1|ballot|' + id + '|' + ballot.id);
       const res = await fetch('/parties/'+encodeURIComponent(id)+'/ballots/'+ballot.id,
-        { method:'PUT', body });
+        { method:'PUT', headers: { 'x-reckon-ballot-token': randomToken() }, body });
       if (!res.ok) throw new Error('rejected');
-      show('<h1>'+esc(party.title)+'</h1><p class="sub">Thanks — your vote is in.</p>'+cta);
+      show('<h1>'+esc(party.title)+'</h1><p class="sub">Thanks, your vote is in.</p>'+cta);
     } catch(e){
       btn.disabled = false; btn.textContent = 'Submit vote';
-      const p = document.createElement('p'); p.className='err'; p.textContent='Could not submit — try again.';
+      const p = document.createElement('p'); p.className='err'; p.textContent='Could not submit, try again.';
       app.appendChild(p);
     }
   }

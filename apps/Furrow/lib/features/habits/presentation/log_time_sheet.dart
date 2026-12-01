@@ -7,6 +7,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:furrow/core/providers/core_providers.dart';
 import 'package:furrow/core/storage/app_database.dart';
 import 'package:furrow/features/habits/data/award_service.dart';
+import 'package:furrow/features/habits/domain/habit_logic.dart';
 import 'package:furrow/shared/extensions/datetime_ext.dart';
 import 'package:furrow/shared/extensions/duration_ext.dart';
 import 'package:furrow/shared/theme/app_spacing.dart';
@@ -63,9 +64,10 @@ class _LogTimeSheetState extends ConsumerState<LogTimeSheet> {
   Future<void> _loadToday() async {
     final marks = await ref.read(habitsRepositoryProvider).allMarksOnce();
     final key = clock.now().toDateDay();
-    final secs = marks
-        .where((m) => m.habitId == widget.habit.id && m.dateDay == key)
-        .fold<int>(0, (s, m) => s + (m.durationSecs ?? 0));
+    final secs = dayValue(
+      widget.habit,
+      marks.where((m) => m.dateDay == key),
+    );
     if (mounted) setState(() => _todaySecs = secs);
   }
 

@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/timer/presentation/timer_notifier.dart';
 
 void main() {
@@ -56,6 +57,7 @@ void main() {
           notes: null,
           dateDay: '2000-01-01',
           profileId: null,
+          scope: SessionScope.household,
           locationLabel: null,
           lat: null,
           lng: null,

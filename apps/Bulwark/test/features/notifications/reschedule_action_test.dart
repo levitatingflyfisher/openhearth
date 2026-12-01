@@ -9,11 +9,11 @@ import 'package:bulwark/features/library/data/content_loader.dart';
 import 'package:bulwark/features/library/domain/enums.dart';
 import 'package:bulwark/features/notifications/notification_providers.dart';
 import 'package:bulwark/features/settings/data/local_settings_repository.dart';
-import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/adoption_harness.dart';
 import '../../support/content_builders.dart';
 import '../../support/fake_notification_service.dart';
 
@@ -60,7 +60,7 @@ void main() {
   late FakeNotificationService fake;
 
   setUp(() {
-    db = AppDatabase(NativeDatabase.memory());
+    db = memoryDatabase();
     fake = FakeNotificationService();
   });
   tearDown(() => db.close());

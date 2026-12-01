@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lilt/core/providers/repository_providers.dart';
 import 'package:lilt/domain/models/name.dart';
-import 'package:lilt/features/home/home_screen.dart';
 import 'package:lilt/features/pool_config/veto_screen.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:lilt/app/theme_toggle.dart';
@@ -64,11 +63,9 @@ class _PoolConfigScreenState extends ConsumerState<PoolConfigScreen> {
       return;
     }
 
-    // Persists the pairing on both rows, so Home, a resumed Partner B and
-    // the results guards never have to infer it.
+    // Persists Partner B inside Partner A's shared RankingRound.
     final session = await sessionRepo.createPartnerSession(partnerA.id);
     if (!mounted) return;
-    ref.invalidate(allSessionsProvider);
     context.pushReplacement(
         '/matchup/${session.id}?partnerA=${widget.partnerASessionId}');
   }
@@ -155,7 +152,6 @@ class _PoolConfigScreenState extends ConsumerState<PoolConfigScreen> {
       poolSize: pool.length,
     );
     if (!mounted) return;
-    ref.invalidate(allSessionsProvider);
 
     if (widget.isPartnerB && widget.partnerASessionId != null) {
       context.pushReplacement(

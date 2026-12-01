@@ -94,7 +94,8 @@ class ItemDao extends DatabaseAccessor<AppDatabase> with _$ItemDaoMixin {
     if (hasReceipt == true) {
       query.where(
         (t) => const CustomExpression<bool>(
-          'EXISTS (SELECT 1 FROM receipts WHERE receipts.item_id = items.id AND receipts.is_deleted = 0)',
+          '(EXISTS (SELECT 1 FROM receipts WHERE receipts.id = items.receipt_id AND receipts.is_deleted = 0) '
+          'OR EXISTS (SELECT 1 FROM receipts WHERE receipts.item_id = items.id AND receipts.is_deleted = 0))',
         ),
       );
     }
@@ -255,6 +256,7 @@ class ItemDao extends DatabaseAccessor<AppDatabase> with _$ItemDaoMixin {
           id: Value(photo.id),
           isDeleted: const Value(true),
           modifiedAt: Value(now),
+          deletedWithItemAt: Value(now),
         );
         if (crdt != null) {
           final nodeId = await crdt.getNodeId();
@@ -268,16 +270,16 @@ class ItemDao extends DatabaseAccessor<AppDatabase> with _$ItemDaoMixin {
           photos,
         )..where((t) => t.id.equals(photo.id))).write(entry);
       }
-      // Soft-delete associated appraisals (cache rows tied to this item).
-      // Without this, the per-item appraisal cache survives item deletion and
-      // can resurface stale market values if the item id is reused.
+      // Soft-delete live associated appraisals and tag them with the item's
+      // delete timestamp so restoring the item revives exactly these rows.
       final appraisalRows = await (select(
         appraisals,
-      )..where((t) => t.itemId.equals(id))).get();
+      )..where((t) => t.itemId.equals(id) & t.isDeleted.equals(false))).get();
       for (final appraisal in appraisalRows) {
         var entry = AppraisalsCompanion(
           id: Value(appraisal.id),
           isDeleted: const Value(true),
+          deletedWithItemAt: Value(now),
         );
         if (crdt != null) {
           final nodeId = await crdt.getNodeId();

@@ -11,6 +11,7 @@ import 'package:intl/intl.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/session_undo.dart';
 import 'package:sundial/features/timer/domain/timer_state.dart';
 import 'package:sundial/features/timer/presentation/timer_notifier.dart';
@@ -50,6 +51,7 @@ class SessionEditSheet extends ConsumerStatefulWidget {
           durationSecs: durationSecs,
           notes: null,
           dateDay: dateDay,
+          scope: SessionScope.household,
           locationLabel: null,
           lat: null,
           lng: null,

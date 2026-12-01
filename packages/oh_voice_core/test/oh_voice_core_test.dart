@@ -102,11 +102,23 @@ void main() {
       final cfg = File('${tmp.path}/en_US-lessac-medium.onnx.json')
         ..writeAsStringSync('{"audio":{"sample_rate":22050}}');
 
+      final unlinked = OnnxPiperTtsAdapter(
+        modelPath: model.path,
+        configPath: cfg.path,
+      );
+      expect(unlinked.hasNativeRuntime, isFalse);
+      expect(unlinked.isModelReady, isFalse);
+      await expectLater(
+        () => unlinked.synthesizeStream('Hello.').toList(),
+        throwsA(isA<VoiceEngineUnavailableException>()),
+      );
+
       final adapter = OnnxPiperTtsAdapter(
         modelPath: model.path,
         configPath: cfg.path,
         nativeSynthesizer: (sentence, config) => _sineWave(22050, 0.5, 0.05),
       );
+      expect(adapter.hasNativeRuntime, isTrue);
       expect(adapter.isModelReady, isTrue);
 
       final chunks = await adapter
@@ -139,12 +151,21 @@ void main() {
       final dec = File('${tmp.path}/dec.onnx')..writeAsBytesSync(Uint8List(512));
       final tok = File('${tmp.path}/tok.json')..writeAsStringSync('{}');
 
+      final unlinked = OnnxMoonshineSttAdapter(
+        encoderPath: enc.path,
+        decoderPath: dec.path,
+        tokenizerPath: tok.path,
+      );
+      expect(unlinked.hasNativeRuntime, isFalse);
+      expect(unlinked.isModelReady, isFalse);
+
       final adapter = OnnxMoonshineSttAdapter(
         encoderPath: enc.path,
         decoderPath: dec.path,
         tokenizerPath: tok.path,
         nativeTranscriber: (pcm, sr, cfg) => 'Timer done.',
       );
+      expect(adapter.hasNativeRuntime, isTrue);
       expect(adapter.isModelReady, isTrue);
       final res = await adapter.transcribePcm16(Int16List(16000));
       expect(res.text, 'Timer done.');

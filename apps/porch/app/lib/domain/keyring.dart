@@ -21,6 +21,16 @@ const _writerCtx = 'porch/bulletin-writer/v1'; // keyed BLAKE2b context
 const int groupKeyBytes = 32;
 const int epochGraceSeconds = 7 * 86400; // 7-day decrypt grace
 
+/// A member's per-epoch presence slot capability id on `/v1/ch/{id}/presence`.
+/// Distinct from [BulletinWriterId] so a presence slot cannot be passed to a
+/// bulletin endpoint (which would link presence pings to roster activity).
+extension type const PresenceSlotId(String value) {}
+
+/// A member's per-epoch bulletin writer capability id on `/v1/ch/{id}/bulletin`.
+/// Distinct from [PresenceSlotId] so the relay cannot correlate bulletins with
+/// presence pings.
+extension type const BulletinWriterId(String value) {}
+
 /// channelId_e = base64url(crypto_kdf_derive_from_key(gk_e, 1, "PORCHCHN")).
 /// Knowledge of it IS membership proof; it changes with every rotation.
 String deriveChannelId(Sodium sodium, Uint8List gk) =>
@@ -29,14 +39,15 @@ String deriveChannelId(Sodium sodium, Uint8List gk) =>
 /// slotKey_e = crypto_kdf(gk_e, 1, "PORCHSLT");
 /// slotId_m = base64url(BLAKE2b-128(member_sign_pk, key=slotKey_e)).
 /// The server replaces per-member slots without knowing who a member is.
-String deriveSlotId(Sodium sodium, Uint8List gk, Uint8List memberSignPk) {
+PresenceSlotId deriveSlotId(
+    Sodium sodium, Uint8List gk, Uint8List memberSignPk) {
   final slotKey = SecureKey.fromList(sodium, _kdf(sodium, gk, _sltCtx, 32));
   try {
-    return b64urlNoPad(sodium.crypto.genericHash(
+    return PresenceSlotId(b64urlNoPad(sodium.crypto.genericHash(
       message: memberSignPk,
       outLen: 16,
       key: slotKey,
-    ));
+    )));
   } finally {
     slotKey.dispose();
   }
@@ -47,18 +58,18 @@ String deriveSlotId(Sodium sodium, Uint8List gk, Uint8List memberSignPk) {
 /// so the relay can tell a second writer from the first. It shares nothing
 /// with the member's presence slot id, so the relay cannot tie a member's
 /// bulletins to their presence; it changes with every rotation.
-String deriveBulletinWriterId(
+BulletinWriterId deriveBulletinWriterId(
     Sodium sodium, Uint8List gk, Uint8List memberSignPk) {
   if (gk.length != groupKeyBytes) {
     throw ArgumentError.value(gk.length, 'gk', 'group key must be 32 bytes');
   }
   final key = SecureKey.fromList(sodium, gk);
   try {
-    return b64urlNoPad(sodium.crypto.genericHash(
+    return BulletinWriterId(b64urlNoPad(sodium.crypto.genericHash(
       message: Uint8List.fromList([..._writerCtx.codeUnits, ...memberSignPk]),
       outLen: 16,
       key: key,
-    ));
+    )));
   } finally {
     key.dispose();
   }

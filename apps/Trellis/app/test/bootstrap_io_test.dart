@@ -71,7 +71,7 @@ void main() {
         bytes: 1);
     await bin.save(snap('old', 31), const {});
     await bin.save(snap('new', 29), const {});
-    File(p.join(bin.dir.path, 'junk.json')).writeAsStringSync('[');
+    File(p.join(bin.dir!.path, 'junk.json')).writeAsStringSync('[');
 
     await purgeRecentlyDeleted(s);
 

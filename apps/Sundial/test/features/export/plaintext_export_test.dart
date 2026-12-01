@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/export/data/plaintext_export_impl.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 
 Session _sess(String id, int durationSecs, String day, String? notes) =>
     Session(
@@ -10,6 +11,7 @@ Session _sess(String id, int durationSecs, String day, String? notes) =>
       durationSecs: durationSecs,
       notes: notes,
       dateDay: day,
+      scope: SessionScope.household,
       locationLabel: null, lat: null, lng: null,
       createdAt: 0, updatedAt: 0,
     );

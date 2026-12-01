@@ -13,7 +13,8 @@ import 'dart:convert';
 import 'package:brain_wiring/src/brain_http.dart';
 import 'package:brain_wiring/src/provenance.dart';
 import 'package:brain_wiring/src/tier.dart';
-import 'package:domovoi/domovoi.dart' show AskException, Brain;
+import 'package:domovoi/domovoi.dart'
+    show AskException, Brain, ClearanceZone, FamilyDataAirlock;
 
 class AnthropicBrain implements Brain {
   AnthropicBrain({
@@ -22,13 +23,16 @@ class AnthropicBrain implements Brain {
     this.model = defaultModel,
     this.maxTokens = defaultMaxTokens,
     Uri? endpoint,
+    FamilyDataAirlock? airlock,
+    this.clearanceZone = ClearanceZone.study,
   })  : _http = http,
         _apiKey = apiKey,
-        _endpoint = endpoint ?? Uri.parse(defaultEndpoint);
+        _endpoint = endpoint ?? Uri.parse(defaultEndpoint),
+        _airlock = airlock ?? FamilyDataAirlock();
 
   /// The default model for distillation and discourse. The user may pick
   /// another in Settings; whichever runs is stamped into [provenance].
-  static const String defaultModel = 'claude-sonnet-5';
+  static const String defaultModel = 'claude-sonnet-4-20250514';
 
   /// One completion covers a whole distilled course, so the ceiling is
   /// generous. Non-streaming by design (streaming NOT required here).
@@ -43,6 +47,8 @@ class AnthropicBrain implements Brain {
   final String model;
   final int maxTokens;
   final Uri _endpoint;
+  final FamilyDataAirlock _airlock;
+  final ClearanceZone clearanceZone;
 
   /// What generated artifacts should carry (tier + model id).
   Provenance get provenance =>
@@ -50,6 +56,11 @@ class AnthropicBrain implements Brain {
 
   @override
   Future<String> complete(String prompt) async {
+    final scrubbed = _airlock.scrub(
+      prompt,
+      zone: clearanceZone,
+      providerLabel: 'Anthropic',
+    );
     final BrainHttpResponse response;
     try {
       response = await _http.post(
@@ -63,7 +74,7 @@ class AnthropicBrain implements Brain {
           'model': model,
           'max_tokens': maxTokens,
           'messages': [
-            {'role': 'user', 'content': prompt},
+            {'role': 'user', 'content': scrubbed.scrubbedText},
           ],
         }),
       );
@@ -79,7 +90,17 @@ class AnthropicBrain implements Brain {
     if (!response.ok) {
       throw _errorFor(response);
     }
-    return _textOf(response);
+    var reply = _textOf(response);
+    for (final entry in scrubbed.rehydrationMap.entries) {
+      final rawKey = entry.key.replaceAll('[', '').replaceAll(']', '');
+      final prefix = rawKey.contains('_')
+          ? rawKey.substring(0, rawKey.lastIndexOf('_'))
+          : rawKey;
+      if (_airlock.rehydratableCategories.contains(prefix)) {
+        reply = reply.replaceAll(entry.key, entry.value);
+      }
+    }
+    return reply;
   }
 
   /// Maps the messages API's error statuses to calm, displayable

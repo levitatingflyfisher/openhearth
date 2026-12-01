@@ -3,16 +3,67 @@
 
   const DB_NAME = 'openhearth_folio_v1';
   const DB_VERSION = 1;
-  const FOLDERS = ['All', 'Insurance', 'Medical', 'Tax', 'IDs', 'Home'];
+  const APP_ID = 'folio';
+  const OHBK = globalThis.OpenHearthOhbk;
+  const DOCUMENT_CATEGORIES = Object.freeze([
+    { id: 'identity_passports', label: 'Identity & Passports', shortLabel: 'Identity' },
+    { id: 'tax_finance', label: 'Tax & Finance', shortLabel: 'Tax & Finance' },
+    { id: 'insurance_legal', label: 'Insurance & Legal', shortLabel: 'Insurance' },
+    { id: 'medical_school', label: 'Medical & School', shortLabel: 'Medical' },
+    { id: 'home_warranties', label: 'Home & Warranties', shortLabel: 'Home' },
+    { id: 'signed_forms', label: 'Signed Forms', shortLabel: 'Signed' }
+  ]);
+  const LEGACY_CATEGORY_MAP = Object.freeze({
+    identity_passports: 'identity_passports',
+    identitypassports: 'identity_passports',
+    ids: 'identity_passports',
+    identity: 'identity_passports',
+    'identity & passports': 'identity_passports',
+    tax_finance: 'tax_finance',
+    taxfinance: 'tax_finance',
+    tax: 'tax_finance',
+    'tax & finance': 'tax_finance',
+    insurance_legal: 'insurance_legal',
+    insurancelegal: 'insurance_legal',
+    insurance: 'insurance_legal',
+    'insurance & legal': 'insurance_legal',
+    medical_school: 'medical_school',
+    medicalschool: 'medical_school',
+    medical: 'medical_school',
+    'medical & school': 'medical_school',
+    home_warranties: 'home_warranties',
+    homewarranties: 'home_warranties',
+    home: 'home_warranties',
+    'home & warranties': 'home_warranties',
+    signed_forms: 'signed_forms',
+    signedforms: 'signed_forms',
+    signed: 'signed_forms',
+    'signed forms': 'signed_forms'
+  });
   const PBKDF2_ITERS = 150000;
   const VERIFIER_TEXT = 'openhearth-folio-vault-ok-v1';
+
+  function normalizeCategoryId(raw) {
+    if (!raw || typeof raw !== 'string') return 'identity_passports';
+    const key = raw.trim().toLowerCase();
+    return LEGACY_CATEGORY_MAP[key] || 'identity_passports';
+  }
+
+  function getCategoryMeta(id) {
+    const norm = normalizeCategoryId(id);
+    return DOCUMENT_CATEGORIES.find((c) => c.id === norm) || DOCUMENT_CATEGORIES[0];
+  }
+
+  function docCategoryId(doc) {
+    return normalizeCategoryId(doc && (doc.category || doc.folder));
+  }
 
   let db = null;
   let docs = [];
   let savedSigs = [];
   let settings = { lockEnabled: false, salt: null, verifier: null };
   let vaultKey = null;
-  let activeFolder = 'All';
+  let activeFolder = 'all';
   let searchQuery = '';
   let currentDetailDoc = null;
   let objectUrls = new Set();
@@ -24,7 +75,7 @@
   let activeStroke = null;
   let importedSigImg = null;
   let stageBgImg = null;
-  let stageSourceMeta = { title: 'Signed Document', folder: 'Home', sha256: '' };
+  let stageSourceMeta = { title: 'Signed Document', category: 'signed_forms', sha256: '' };
   let sigPos = { x: 0.56, y: 0.78 };
   let sigScale = 0.32;
   let draggingSig = false;
@@ -260,7 +311,7 @@
   }
 
   async function loadBlankFormPage() {
-    stageSourceMeta = { title: 'Family Permission Slip', folder: 'Home', sha256: '' };
+    stageSourceMeta = { title: 'Family Permission Slip', category: 'signed_forms', sha256: '' };
     $('signed-doc-title').value = 'Family Permission Slip (Signed)';
     stageBgImg = await makeDocumentCardImage(
       'Household Authorization & Form',
@@ -279,10 +330,14 @@
     renderStage();
   }
 
-  async function loadFileIntoStage(blob, title, folder) {
+  async function loadFileIntoStage(blob, title, category) {
     const buf = await blob.arrayBuffer();
     const digest = await sha256Hex(buf);
-    stageSourceMeta = { title: title || 'Document', folder: folder || 'Home', sha256: digest };
+    stageSourceMeta = {
+      title: title || 'Document',
+      category: normalizeCategoryId(category || 'signed_forms'),
+      sha256: digest
+    };
     $('signed-doc-title').value = `${stageSourceMeta.title} (Signed)`;
 
     if (blob.type && blob.type.startsWith('image/')) {
@@ -524,14 +579,18 @@
   function renderFolders() {
     const wrap = $('folder-chips');
     wrap.innerHTML = '';
-    FOLDERS.forEach((f) => {
-      const count = f === 'All' ? docs.length : docs.filter((d) => d.folder === f).length;
+    const allChip = { id: 'all', shortLabel: 'All' };
+    const chips = [allChip, ...DOCUMENT_CATEGORIES];
+    chips.forEach((cat) => {
+      const count = cat.id === 'all'
+        ? docs.length
+        : docs.filter((d) => docCategoryId(d) === cat.id).length;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'chip' + (activeFolder === f ? ' active' : '');
-      btn.textContent = `${f} (${count})`;
+      btn.className = 'chip' + (activeFolder === cat.id ? ' active' : '');
+      btn.textContent = `${cat.shortLabel} (${count})`;
       btn.addEventListener('click', () => {
-        activeFolder = f;
+        activeFolder = cat.id;
         renderFolders();
         renderDocs();
       });
@@ -548,9 +607,11 @@
   function renderDocs() {
     const q = searchQuery.trim().toLowerCase();
     const filtered = docs.filter((d) => {
-      if (activeFolder !== 'All' && d.folder !== activeFolder) return false;
+      const catId = docCategoryId(d);
+      if (activeFolder !== 'all' && catId !== activeFolder) return false;
       if (!q) return true;
-      return [d.title, d.folder, d.notes, d.fileName, d.expiresOn].join(' ').toLowerCase().includes(q);
+      const meta = getCategoryMeta(catId);
+      return [d.title, meta.label, meta.shortLabel, catId, d.notes, d.fileName, d.expiresOn].join(' ').toLowerCase().includes(q);
     });
 
     $('doc-count').textContent = `${filtered.length} of ${docs.length} documents saved locally`;
@@ -598,7 +659,7 @@
 
       const fBadge = document.createElement('span');
       fBadge.className = 'badge';
-      fBadge.textContent = d.folder || 'Home';
+      fBadge.textContent = getCategoryMeta(docCategoryId(d)).shortLabel;
       badges.appendChild(fBadge);
 
       if (d.signed) {
@@ -639,7 +700,7 @@
     docs.forEach((d) => {
       const opt = document.createElement('option');
       opt.value = d.id;
-      opt.textContent = `${d.title} (${d.folder})`;
+      opt.textContent = `${d.title} (${getCategoryMeta(docCategoryId(d)).shortLabel})`;
       sel.appendChild(opt);
     });
   }
@@ -723,7 +784,7 @@
     $('detail-title').textContent = doc.title;
     $('detail-pin-btn').textContent = doc.pinned ? 'Unpin' : 'Pin to Top';
     $('detail-meta').textContent = [
-      doc.folder,
+      getCategoryMeta(docCategoryId(doc)).label,
       doc.fileName,
       formatBytes(doc.size),
       doc.signed ? `Signed ${doc.signedAt || ''}` : null,
@@ -774,12 +835,14 @@
   }
 
   /* Save Document Helper */
-  async function saveDocumentRecord({ title, folder, expiresOn, pinned, notes, blob, fileName, signed }) {
+  async function saveDocumentRecord({ title, category, folder, expiresOn, pinned, notes, blob, fileName, signed }) {
     const thumbDataUrl = await makeImageThumb(blob);
+    const catId = normalizeCategoryId(category || folder);
     const rec = {
       id: makeId(),
       title: title.trim() || 'Untitled Document',
-      folder: folder || 'Home',
+      category: catId,
+      folder: catId,
       expiresOn: expiresOn || '',
       pinned: Boolean(pinned),
       notes: (notes || '').trim(),
@@ -803,12 +866,13 @@
     return rec;
   }
 
-  /* Backup & Restore */
-  async function exportOhbkBackup() {
+  /* Backup & Restore (Encrypted Binary .ohbk + Explicit Unencrypted .json) */
+  async function buildBackupPayload() {
     const outDocs = [];
     for (const d of docs) {
+      const catId = docCategoryId(d);
       const entry = {
-        id: d.id, title: d.title, folder: d.folder, expiresOn: d.expiresOn,
+        id: d.id, title: d.title, category: catId, folder: catId, expiresOn: d.expiresOn,
         pinned: d.pinned, notes: d.notes, mime: d.mime, fileName: d.fileName,
         size: d.size, addedAt: d.addedAt, signed: d.signed, signedAt: d.signedAt,
         thumbDataUrl: d.thumbDataUrl, encrypted: d.encrypted
@@ -820,45 +884,134 @@
       }
       outDocs.push(entry);
     }
-    const payload = {
-      format: 'openhearth-folio-ohbk',
-      version: 1,
-      exportedAt: new Date().toISOString(),
+    return {
       settings,
       signatures: savedSigs,
       docs: outDocs
     };
-    triggerDownload(new Blob([JSON.stringify(payload)], { type: 'application/json' }), `folio-vault-${todayIso()}.ohbk.json`);
-    showToast('Exported Folio .ohbk.json backup');
   }
 
-  async function restoreOhbkBackup(file) {
-    if (!file) return;
+  async function applyRestoredPayload(payload) {
+    if (!payload || !Array.isArray(payload.docs)) {
+      throw new Error('Missing documents list in backup payload.');
+    }
+    if (payload.settings) {
+      for (const [k, v] of Object.entries(payload.settings)) await saveSetting(k, v);
+    }
+    if (Array.isArray(payload.signatures)) {
+      for (const s of payload.signatures) await idbPut('signatures', s);
+    }
+    for (const item of payload.docs) {
+      const catId = normalizeCategoryId(item.category || item.folder);
+      const rec = {
+        ...item,
+        category: catId,
+        folder: catId,
+        blob: item.blobB64 ? new Blob([b64ToBytes(item.blobB64)], { type: item.mime || 'application/octet-stream' }) : null,
+        encBlob: item.encBlob ? { iv: item.encBlob.iv, data: b64ToBytes(item.encBlob.dataB64).buffer } : null
+      };
+      delete rec.blobB64;
+      await idbPut('docs', rec);
+    }
+    await reloadState();
+    return payload.docs.length;
+  }
+
+  async function exportEncryptedOhbk() {
+    const mode = $('backup-mode').value;
+    const secret = ($('backup-secret').value || '').trim();
+    if (!secret) {
+      showToast(mode === 'phrase' ? 'Enter your 12 or 24-word recovery phrase first.' : 'Enter a backup passphrase (min 4 characters) first.');
+      return;
+    }
     try {
-      const parsed = JSON.parse(await file.text());
-      if (parsed.format !== 'openhearth-folio-ohbk' || !Array.isArray(parsed.docs)) {
-        showToast('Not a valid Folio backup file.');
+      const payload = await buildBackupPayload();
+      const { bytes, mime } = await OHBK.encryptBackupBlob({
+        appId: APP_ID,
+        schemaVersion: 1,
+        payload,
+        mode,
+        secret
+      });
+      const filename = OHBK.makeEncryptedBackupFilename('folio-vault', todayIso());
+      triggerDownload(new Blob([bytes], { type: mime }), filename);
+      $('backup-secret').value = '';
+      showToast(`Exported encrypted binary backup (${filename})`);
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Encrypted backup failed.');
+    }
+  }
+
+  async function restoreEncryptedOhbk(file) {
+    if (!file) return;
+    const secret = ($('backup-secret').value || '').trim();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const header = OHBK.inspectOhbkHeader(bytes);
+      if (!header.isOhbk) {
+        showToast('Not an encrypted binary .ohbk file. Use Import Plaintext JSON (.json) for unencrypted exports.');
         return;
       }
-      if (parsed.settings) {
-        for (const [k, v] of Object.entries(parsed.settings)) await saveSetting(k, v);
+      if (!secret) {
+        showToast(
+          header.suite === OHBK.OHBK_SUITE_CHACHA20_POLY1305
+            ? 'Enter your 12 or 24-word recovery phrase above, then select the .ohbk file.'
+            : 'Enter your backup passphrase above, then select the .ohbk file.'
+        );
+        return;
       }
-      if (Array.isArray(parsed.signatures)) {
-        for (const s of parsed.signatures) await idbPut('signatures', s);
+      const { payload } = await OHBK.decryptBackupBlob({
+        bytes,
+        expectedAppId: APP_ID,
+        maxSchemaVersion: 1,
+        secret
+      });
+      const count = await applyRestoredPayload(payload);
+      $('backup-secret').value = '';
+      showToast(`Decrypted and restored ${count} documents from .ohbk`);
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Could not decrypt .ohbk backup.');
+    }
+  }
+
+  async function exportPlaintextJson() {
+    const payload = await buildBackupPayload();
+    const doc = {
+      format: 'openhearth-folio-plaintext-json',
+      encrypted: false,
+      warning: 'UNENCRYPTED PLAINTEXT EXPORT. Do not share or store in untrusted cloud storage.',
+      app: APP_ID,
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      ...payload
+    };
+    const filename = OHBK.makePlaintextExportFilename('folio-vault', todayIso());
+    triggerDownload(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }), filename);
+    showToast(`Exported UNENCRYPTED plaintext JSON (${filename})`);
+  }
+
+  async function importPlaintextJson(file) {
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (OHBK.hasOhbkMagic(bytes)) {
+        showToast('This is an encrypted binary .ohbk file. Use Restore Encrypted Backup (.ohbk) above.');
+        return;
       }
-      for (const item of parsed.docs) {
-        const rec = {
-          ...item,
-          blob: item.blobB64 ? new Blob([b64ToBytes(item.blobB64)], { type: item.mime || 'application/octet-stream' }) : null,
-          encBlob: item.encBlob ? { iv: item.encBlob.iv, data: b64ToBytes(item.encBlob.dataB64).buffer } : null
-        };
-        delete rec.blobB64;
-        await idbPut('docs', rec);
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      const payload = parsed && parsed.app === APP_ID && parsed.payload ? parsed.payload : parsed;
+      const validFormat =
+        (parsed && parsed.app === APP_ID) ||
+        (parsed && parsed.format === 'openhearth-folio-plaintext-json') ||
+        (parsed && parsed.format === 'openhearth-folio-ohbk');
+      if (!validFormat || !Array.isArray(payload.docs)) {
+        showToast('Not a valid Folio plaintext JSON file.');
+        return;
       }
-      await reloadState();
-      showToast(`Restored ${parsed.docs.length} documents`);
+      const count = await applyRestoredPayload(payload);
+      showToast(`Imported ${count} documents from plaintext JSON`);
     } catch (_) {
-      showToast('Could not read backup file.');
+      showToast('Could not read plaintext JSON file.');
     }
   }
 
@@ -946,7 +1099,7 @@
       if (!file) return;
       await saveDocumentRecord({
         title: $('doc-title-input').value,
-        folder: $('doc-folder-input').value,
+        category: $('doc-folder-input').value,
         expiresOn: $('doc-expiry-input').value,
         pinned: $('doc-pin-input').checked,
         notes: $('doc-notes-input').value,
@@ -966,7 +1119,7 @@
       const blob = await getDocBlob(currentDetailDoc);
       $('doc-detail-modal').hidden = true;
       switchTab('sign');
-      if (blob) await loadFileIntoStage(blob, currentDetailDoc.title, currentDetailDoc.folder);
+      if (blob) await loadFileIntoStage(blob, currentDetailDoc.title, docCategoryId(currentDetailDoc));
     });
     $('detail-dl-btn').addEventListener('click', async () => {
       if (!currentDetailDoc) return;
@@ -994,7 +1147,7 @@
     $('sign-file-input').addEventListener('change', async (e) => {
       const f = e.target.files[0];
       if (!f) return;
-      await loadFileIntoStage(f, f.name.replace(/\.[^.]+$/, ''), 'Home');
+      await loadFileIntoStage(f, f.name.replace(/\.[^.]+$/, ''), 'signed_forms');
       e.target.value = '';
     });
     $('load-sample-page-btn').addEventListener('click', loadBlankFormPage);
@@ -1002,7 +1155,7 @@
       const doc = docs.find((d) => d.id === e.target.value);
       if (!doc) return;
       const blob = await getDocBlob(doc);
-      if (blob) await loadFileIntoStage(blob, doc.title, doc.folder);
+      if (blob) await loadFileIntoStage(blob, doc.title, docCategoryId(doc));
     });
 
     $('sig-mode-draw').addEventListener('click', () => {
@@ -1082,7 +1235,7 @@
       const title = $('signed-doc-title').value.trim() || 'Signed Document';
       await saveDocumentRecord({
         title,
-        folder: stageSourceMeta.folder || 'Home',
+        category: 'signed_forms',
         expiresOn: '',
         pinned: false,
         notes: stageSourceMeta.sha256 ? `Signed offline · Source SHA-256 ${stageSourceMeta.sha256.slice(0, 12)}` : 'Signed offline in Folio',
@@ -1181,9 +1334,23 @@
       await requestPersistenceOnce(true);
       showToast('Checked persistent storage');
     });
-    $('export-ohbk-btn').addEventListener('click', exportOhbkBackup);
-    $('restore-input').addEventListener('change', async (e) => {
-      await restoreOhbkBackup(e.target.files[0]);
+    $('backup-mode').addEventListener('change', (e) => {
+      const isPhrase = e.target.value === 'phrase';
+      $('backup-secret-label').textContent = isPhrase
+        ? '12 or 24-Word Recovery Phrase'
+        : 'Backup Passphrase (min 4 characters)';
+      $('backup-secret').placeholder = isPhrase
+        ? 'Enter your 12 or 24-word recovery phrase'
+        : 'Enter a strong backup passphrase';
+    });
+    $('export-ohbk-btn').addEventListener('click', exportEncryptedOhbk);
+    $('restore-ohbk-input').addEventListener('change', async (e) => {
+      await restoreEncryptedOhbk(e.target.files[0]);
+      e.target.value = '';
+    });
+    $('export-json-btn').addEventListener('click', exportPlaintextJson);
+    $('restore-json-input').addEventListener('change', async (e) => {
+      await importPlaintextJson(e.target.files[0]);
       e.target.value = '';
     });
   }

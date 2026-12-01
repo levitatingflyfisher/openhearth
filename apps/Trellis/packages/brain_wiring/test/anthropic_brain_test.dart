@@ -27,15 +27,26 @@ void main() {
       expect(post.headers['content-type'], 'application/json');
 
       final body = post.jsonBody;
-      expect(body['model'], 'claude-sonnet-5');
+      expect(body['model'], AnthropicBrain.defaultModel);
       expect(body['max_tokens'], AnthropicBrain.defaultMaxTokens);
       expect(body['messages'], [
         {'role': 'user', 'content': 'Hello there'},
       ]);
     });
 
-    test('the default model is claude-sonnet-5', () {
-      expect(AnthropicBrain.defaultModel, 'claude-sonnet-5');
+    test('the default model is a real shipped Anthropic model', () {
+      expect(AnthropicBrain.defaultModel, 'claude-sonnet-4-20250514');
+    });
+
+    test('scrubs PII through FamilyDataAirlock before sending to Anthropic',
+        () async {
+      final http = ScriptedHttp.always(200, anthropicOk('Noted.'));
+      await brain(http).complete('Email alice@example.com about SSN 123-45-6789');
+      final sent =
+          (http.posts.single.jsonBody['messages'] as List).single as Map;
+      final content = sent['content'] as String;
+      expect(content, isNot(contains('alice@example.com')));
+      expect(content, isNot(contains('123-45-6789')));
     });
 
     test('a caller-chosen model rides the body and the provenance', () async {

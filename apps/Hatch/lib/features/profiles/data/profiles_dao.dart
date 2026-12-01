@@ -15,7 +15,7 @@ class ProfilesDao {
 
   static final _rng = Random();
 
-  /// Profiles in creation order — the picker's stable grid order, and the
+  /// Profiles in creation order: the picker's stable grid order, and the
   /// order behind the "Hatcher N" default names.
   Stream<List<Profile>> watchAll() => (_db.select(
     _db.profiles,
@@ -48,9 +48,11 @@ class ProfilesDao {
     _db.profiles,
   )..where((t) => t.id.equals(id))).write(ProfilesCompanion(name: Value(name)));
 
-  /// Removes the profile AND everything that references it — its ledger and
-  /// its engine snapshot — in one transaction. Destructive by design; the
-  /// picker confirms before calling this.
+  /// Removes the profile and everything that belongs to it in one transaction.
+  /// Habitats, rush bests, quarantined snapshots, and vignette completions
+  /// cascade via `ON DELETE CASCADE` on `profiles.id`; `answerEvents` and
+  /// `engineSnapshots` are also deleted explicitly to remain safe on databases
+  /// upgraded from schema v1.
   Future<void> remove(int id) => _db.transaction(() async {
     await (_db.delete(
       _db.answerEvents,

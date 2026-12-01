@@ -162,7 +162,7 @@ void main() {
   );
 
   test(
-    'a keystore failure never blocks a save: the write goes unstamped',
+    'a keystore failure never blocks a save and writes remain stamped via SQLite',
     () async {
       final storage = _MockStorage();
       when(
@@ -177,13 +177,17 @@ void main() {
       final repo = ItemRepositoryImpl(
         dbA,
         _MockPhotoStorage(),
-        stamp: SyncStamp(CrdtManager(storage)),
+        stamp: SyncStamp(CrdtManager(storage, db: dbA)),
       );
 
       final r = await repo.deleteItem('i1');
 
       expect(r.isSuccess, isTrue);
-      expect((await row(dbA)).isDeleted, isTrue);
+      final deleted = await row(dbA);
+      expect(deleted.isDeleted, isTrue);
+      expect(deleted.hlc, isNotEmpty,
+          reason: 'SQLite-backed HLC stamps writes even when keystore fails');
+      expect(deleted.nodeId, isNotEmpty);
     },
   );
 

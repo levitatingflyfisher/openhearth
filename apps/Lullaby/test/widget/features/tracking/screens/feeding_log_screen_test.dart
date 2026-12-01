@@ -9,18 +9,11 @@ import 'package:lullaby/features/tracking/domain/entities/feeding_log.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/feeding_controller.dart';
 import 'package:lullaby/features/tracking/presentation/screens/feeding_log_screen.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/timer_controller.dart';
-
-// The screen shows the running timers. On riverpod 3 the real timers left a
-// Drift stream open to the end of the test, and its close timer failed the
-// test ("A Timer is still pending"). These tests keep the timers off the
-// real database.
-class _NoTimers extends ActiveTimersNotifier {
-  @override
-  List<ActiveTimer> build() => const [];
-}
+import 'package:lullaby/features/tracking/presentation/widgets/timer_display.dart';
 
 class _FakeFeedingController extends FeedingController {
   final notesSaves = <(String, String?)>[];
+  final stopped = <(String, String?)>[];
 
   @override
   AsyncValue<void> build() => const AsyncData(null);
@@ -38,6 +31,12 @@ class _FakeFeedingController extends FeedingController {
         createdAt: DateTime(2025, 6, 15),
         modifiedAt: DateTime(2025, 6, 15),
       );
+
+  @override
+  Future<Result<void>> stopBreastFeeding(String logId, {String? notes}) async {
+    stopped.add((logId, notes));
+    return const Success(null);
+  }
 
   @override
   Future<Result<void>> saveFeedNotes(String logId, String notes) async {
@@ -72,7 +71,7 @@ void main() {
     );
     return ProviderScope(
       overrides: [
-        activeTimersProvider.overrideWith(() => _NoTimers()),
+        activeTimersProvider.overrideWithValue(const []),
         feedingControllerProvider.overrideWith(() => _FakeFeedingController()),
       ],
       child: MaterialApp.router(routerConfig: router),
@@ -101,7 +100,7 @@ void main() {
     );
     return ProviderScope(
       overrides: [
-        activeTimersProvider.overrideWith(() => _NoTimers()),
+        activeTimersProvider.overrideWithValue(const []),
         feedingControllerProvider.overrideWith(() => _FakeFeedingController()),
       ],
       child: MaterialApp.router(routerConfig: router),
@@ -130,7 +129,7 @@ void main() {
     );
     return ProviderScope(
       overrides: [
-        activeTimersProvider.overrideWith(() => _NoTimers()),
+        activeTimersProvider.overrideWithValue(const []),
         feedingControllerProvider.overrideWith(() => _FakeFeedingController()),
       ],
       child: MaterialApp.router(routerConfig: router),
@@ -184,15 +183,15 @@ void main() {
     });
   });
 
-  // Concern from item 34: a note typed AFTER Start was lost when the feed
-  // was stopped from the Home timer card, which passes no notes. The form
-  // now saves notes onto the open feed as they are typed.
-  testWidgets('notes typed after Start are saved onto the open feed',
+  // Concern from item 34 + LB-1: a note typed AFTER Start is persisted onto the
+  // open feed with debouncing so rapid keystrokes coalesce into one write
+  // rather than firing on every character.
+  testWidgets('notes typed after Start are debounced and saved onto the open feed',
       (tester) async {
     final fake = _FakeFeedingController();
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        activeTimersProvider.overrideWith(() => _NoTimers()),
+        activeTimersProvider.overrideWithValue(const []),
         feedingControllerProvider.overrideWith(() => fake)],
       child: MaterialApp.router(
         routerConfig: GoRouter(
@@ -210,16 +209,71 @@ void main() {
     // Nothing is open yet: typing before Start saves nothing on its own.
     await tester.enterText(
         find.widgetWithText(TextField, 'Notes (optional)'), 'before');
-    await tester.pump();
+    await tester.pump(FeedingLogScreen.notesDebounceDuration);
     expect(fake.notesSaves, isEmpty);
 
     await tester.tap(find.text('Start'));
     await tester.pump();
 
+    // Rapid keystrokes coalesce into one debounced write.
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Notes (optional)'), 'left');
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Notes (optional)'), 'left side');
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.enterText(
         find.widgetWithText(TextField, 'Notes (optional)'), 'left side, 10 min');
     await tester.pump();
-    expect(fake.notesSaves.last, ('live', 'left side, 10 min'));
+    expect(fake.notesSaves, isEmpty, reason: 'debounce has not elapsed yet');
+
+    await tester.pump(FeedingLogScreen.notesDebounceDuration);
+    expect(fake.notesSaves, [('live', 'left side, 10 min')]);
+  });
+
+  // LB-1: reopening FeedingLogScreen while a breast feeding timer is already
+  // running must show the active timer and Stop button immediately.
+  testWidgets('reopening FeedingLogScreen shows active breast timer and Stop',
+      (tester) async {
+    final fake = _FakeFeedingController();
+    final runningTimer = ActiveTimer(
+      id: 'running-feed',
+      type: TimerType.feeding,
+      startTime: DateTime(2025, 6, 15, 10, 0),
+      label: 'Breast (left)',
+      elapsed: const Duration(minutes: 4, seconds: 12),
+      logId: 'running-feed',
+    );
+    final router = GoRouter(
+      initialLocation: '/',
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (ctx, _) => const Scaffold(body: Text('home')),
+        ),
+        GoRoute(
+          path: '/feeding',
+          builder: (ctx, _) => const FeedingLogScreen(),
+        ),
+      ],
+    );
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        activeTimersProvider.overrideWithValue([runningTimer]),
+        feedingControllerProvider.overrideWith(() => fake),
+      ],
+      child: MaterialApp.router(routerConfig: router),
+    ));
+    router.push('/feeding');
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TimerDisplay), findsOneWidget);
+    expect(find.text('Stop'), findsOneWidget);
+    expect(find.text('Start'), findsNothing);
+
+    await tester.tap(find.text('Stop'));
+    await tester.pumpAndSettle();
+    expect(fake.stopped, [('running-feed', null)]);
   });
 
   group('FeedingLogScreen', () {
@@ -272,7 +326,7 @@ void main() {
       ]);
       await tester.pumpWidget(ProviderScope(
         overrides: [
-        activeTimersProvider.overrideWith(() => _NoTimers()),
+          activeTimersProvider.overrideWithValue(const []),
           feedingControllerProvider
               .overrideWith(() => _FakeFeedingController()),
         ],

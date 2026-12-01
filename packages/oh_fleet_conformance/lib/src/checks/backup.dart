@@ -1,31 +1,28 @@
 import 'dart:io';
 
-import '../dart_source.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+
+import '../dart_ast.dart';
 import '../findings.dart';
 import '../package_resolution.dart';
 
-/// C2 — the app's backup adoption, as a failing-able test.
+/// C2: the app's backup adoption and secret-storage hygiene, evaluated over
+/// real Dart ASTs (`package:analyzer`) instead of lexical text scanning.
 ///
-/// Enforcement layer for BACKUP_RETENTION_SPEC.md: the fleet once carried
-/// nine hand-rolled divergent envelopes, and one shipped merge-restore app
-/// (StillLife) whose confirm dialog claimed a destructive replace. Each
-/// sub-check pins one of those regressions shut:
-///
-/// 1. pubspec.yaml depends on `sanctuary_backup_ui` (no hand-rolled backup).
-/// 2. pubspec.lock, if present, pins it at >= [minimumPackageVersion] —
-///    a lock still at 0.1.0 means the app never relocked after the
-///    retention release. A missing lock is a fresh checkout, not a finding.
-/// 3. Some serializer under lib/ implements `BackupSerializer`, uses the
-///    shared `BackupEnvelope`, and offers `PreviewableBackupSerializer`
-///    (preview-before-restore).
-/// 4. If [mergeSemanticsRestore], the backup config overrides BOTH
-///    `confirmTitle:` and `confirmActionLabel:` — the shared package's
-///    destructive-default copy ('Replace all data?' / 'Replace everything')
-///    lies for a merge restore.
-/// 5. If [expectStartupMaintenance], some file calls
-///    `runStartupMaintenance` (the vault freshness/prune hook). The flag
-///    exists because PunctumTemporis drives the vault from its own service
-///    in its own idiom.
+/// Sub-checks:
+/// 1. `pubspec.yaml` depends on `sanctuary_backup_ui` (no hand-rolled backup).
+/// 2. `pubspec.lock` (or workspace member `pubspec.yaml`) pins it at
+///    `>= minimumPackageVersion`.
+/// 3. An actual AST `ClassDeclaration` under `lib/` implements/extends/mixes
+///    `BackupSerializer` (or `*BackupSerializer`), references
+///    `BackupEnvelope` in executable AST code, and offers
+///    `PreviewableBackupSerializer`.
+/// 4. If [mergeSemanticsRestore], executable AST code sets BOTH named
+///    arguments `confirmTitle:` and `confirmActionLabel:`.
+/// 5. If [expectStartupMaintenance], executable AST code invokes
+///    `runStartupMaintenance(...)`.
+/// 6. No executable `SharedPreferences.setString` call writes vault/master
+///    encryption keys or recovery phrases into plaintext preferences.
 List<ConformanceFinding> checkBackupConformance({
   required Directory root,
   required bool mergeSemanticsRestore,
@@ -41,7 +38,7 @@ List<ConformanceFinding> checkBackupConformance({
       !_dependencyPattern.hasMatch(pubspec.readAsStringSync())) {
     findings.add(const ConformanceFinding(
       check,
-      'pubspec.yaml does not depend on sanctuary_backup_ui — backup must go '
+      'pubspec.yaml does not depend on sanctuary_backup_ui: backup must go '
       'through the shared package, not a hand-rolled envelope',
     ));
   }
@@ -71,7 +68,7 @@ List<ConformanceFinding> checkBackupConformance({
     if (locked == null) {
       findings.add(ConformanceFinding(
         check,
-        'pubspec.lock does not record a sanctuary_backup_ui version — '
+        'pubspec.lock does not record a sanctuary_backup_ui version: '
         'run pub get so the lock pins >= $minimumPackageVersion',
       ));
     } else if (_parseVersion(locked) == null ||
@@ -79,41 +76,54 @@ List<ConformanceFinding> checkBackupConformance({
       findings.add(ConformanceFinding(
         check,
         'pubspec.lock pins sanctuary_backup_ui at $locked, below '
-        '$minimumPackageVersion — the app never relocked after the '
+        '$minimumPackageVersion: the app never relocked after the '
         'retention release',
       ));
     }
   }
 
-  // 3. Serializer conformance, scanned over lib/. Every scan below runs on
-  // COMMENT-STRIPPED source (string contents blanked too): a
-  // `// BackupEnvelope.unwrap` comment or a doc string is not conformance.
+  // 3. Parse every Dart file under lib/ into a real analyzer AST.
   final libSources = _dartSources(Directory('${root.path}/lib'));
-  final stripped = {
-    for (final e in libSources.entries) e.key: strippedDartSource(e.value),
+  final units = <String, CompilationUnit>{
+    for (final e in libSources.entries)
+      e.key: parseDartUnit(e.value, path: e.key),
   };
-  final serializers = stripped.entries
-      .where((e) => _serializerDeclarationPattern.hasMatch(e.value))
-      .toList();
-  if (serializers.isEmpty) {
+
+  final serializerClasses = <ClassDeclaration>[];
+  for (final unit in units.values) {
+    serializerClasses.addAll(
+      findClassesWithSupertype(
+        unit,
+        (name) => name.endsWith('BackupSerializer'),
+      ),
+    );
+  }
+
+  if (serializerClasses.isEmpty) {
     findings.add(const ConformanceFinding(
       check,
-      'no class under lib/ implements BackupSerializer — the app has no '
+      'no class under lib/ implements BackupSerializer: the app has no '
       'conformant serializer',
     ));
   } else {
-    if (!serializers.any((e) => e.value.contains('BackupEnvelope.'))) {
+    if (!serializerClasses
+        .any((cls) => astReferencesStaticTarget(cls, 'BackupEnvelope'))) {
       findings.add(const ConformanceFinding(
         check,
-        'no serializer references BackupEnvelope — the payload must be '
+        'no serializer references BackupEnvelope: the payload must be '
         'wrapped in the shared envelope, not a hand-rolled one',
       ));
     }
-    if (!serializers
-        .any((e) => _previewableDeclarationPattern.hasMatch(e.value))) {
+    final hasPreviewable = serializerClasses.any(
+      (cls) => findClassesWithSupertype(
+        cls.root as CompilationUnit,
+        (name) => name == 'PreviewableBackupSerializer',
+      ).contains(cls),
+    );
+    if (!hasPreviewable) {
       findings.add(const ConformanceFinding(
         check,
-        'no serializer offers PreviewableBackupSerializer — restores must '
+        'no serializer offers PreviewableBackupSerializer: restores must '
         'be previewable before they run',
       ));
     }
@@ -121,11 +131,11 @@ List<ConformanceFinding> checkBackupConformance({
 
   // 4. Merge-restore apps must override the destructive-default dialog copy.
   if (mergeSemanticsRestore) {
-    for (final override in const ['confirmTitle:', 'confirmActionLabel:']) {
-      if (!stripped.values.any((s) => s.contains(override))) {
+    for (final argName in const ['confirmTitle', 'confirmActionLabel']) {
+      if (!units.values.any((u) => astHasNamedArgument(u, argName))) {
         findings.add(ConformanceFinding(
           check,
-          'merge-restore app never sets $override — the shared package\'s '
+          'merge-restore app never sets $argName: the shared package '
           "default copy ('Replace all data?' / 'Replace everything') lies "
           'about what the restore does',
         ));
@@ -133,47 +143,30 @@ List<ConformanceFinding> checkBackupConformance({
     }
   }
 
-  // 5. The vault freshness/prune hook — a CALL SITE, not a mere mention.
+  // 5. The vault freshness/prune hook: an actual AST method invocation.
   if (expectStartupMaintenance &&
-      !stripped.values.any((s) => s.contains('runStartupMaintenance('))) {
+      !units.values
+          .any((u) => astCallsFunctionOrMethod(u, 'runStartupMaintenance'))) {
     findings.add(const ConformanceFinding(
       check,
-      'no call to runStartupMaintenance under lib/ — the vault is never '
+      'no call to runStartupMaintenance under lib/: the vault is never '
       'refreshed/pruned post-first-frame',
     ));
+  }
+
+  // 6. Never persist plaintext vault/master keys in SharedPreferences.
+  for (final entry in units.entries) {
+    for (final offender in findPlaintextSecretsInSharedPrefs(entry.value)) {
+      findings.add(ConformanceFinding(check, '${entry.key}: $offender'));
+    }
   }
 
   return findings;
 }
 
-/// A `sanctuary_backup_ui:` dependency key in pubspec.yaml, any form
-/// (path / hosted / git all start the same line).
 final _dependencyPattern =
     RegExp(r'^\s+sanctuary_backup_ui\s*:', multiLine: true);
 
-/// A class DECLARATION whose `implements`/`extends`/`with` clause names
-/// `BackupSerializer` (the leading `\w*` also accepts the
-/// `PreviewableBackupSerializer` spelling), anchored to one LOGICAL line:
-/// `[^{;]*` keeps the match inside a single declaration header (a header
-/// always ends at its body's `{` or a `;`), while still crossing the
-/// newline `dart format` inserts when it wraps the fleet's >80-col
-/// declarations (`class FooBackupSerializer\n    implements ...`). The
-/// trailing word boundary rejects superstring names like
-/// `BackupSerializerRegistry`. Runs on comment-stripped source, so a
-/// commented-out declaration never counts.
-final _serializerDeclarationPattern = RegExp(
-  r'class\s+\w+[^{;]*\b(?:implements|extends|with)\b'
-  r'[^{;]*\b\w*BackupSerializer\b',
-);
-
-/// Same anchoring, requiring `PreviewableBackupSerializer` specifically in
-/// the declaration clause.
-final _previewableDeclarationPattern = RegExp(
-  r'class\s+\w+[^{;]*\b(?:implements|extends|with)\b'
-  r'[^{;]*\bPreviewableBackupSerializer\b',
-);
-
-/// Contents of every .dart file under [lib], keyed by path.
 Map<String, String> _dartSources(Directory lib) {
   if (!lib.existsSync()) return const {};
   return {
@@ -182,9 +175,6 @@ Map<String, String> _dartSources(Directory lib) {
   };
 }
 
-/// The `version: "x.y.z"` line inside the lock's `sanctuary_backup_ui:`
-/// block — found by indentation so a neighbouring package's version can
-/// never be picked up.
 String? _lockedVersion(String lockYaml) {
   final lines = lockYaml.split('\n');
   final start = lines
@@ -195,15 +185,13 @@ String? _lockedVersion(String lockYaml) {
     final line = lines[i];
     if (line.trim().isEmpty) continue;
     final indent = line.length - line.trimLeft().length;
-    if (indent <= blockIndent) break; // left the block
+    if (indent <= blockIndent) break;
     final version = RegExp(r'^version:\s*"([^"]+)"').firstMatch(line.trim());
     if (version != null) return version.group(1);
   }
   return null;
 }
 
-/// Numeric version components ("0.10.0" -> [0, 10, 0]); null if a
-/// component isn't an integer. Pre-release/build suffixes are ignored.
 List<int>? _parseVersion(String version) {
   final parts = version.split(RegExp(r'[-+]')).first.split('.');
   final components = <int>[];
@@ -215,8 +203,6 @@ List<int>? _parseVersion(String version) {
   return components;
 }
 
-/// Component-wise numeric compare (NOT lexical: 0.10.0 > 0.2.0); missing
-/// components count as 0.
 int _compareVersions(List<int> a, List<int> b) {
   final length = a.length > b.length ? a.length : b.length;
   for (var i = 0; i < length; i++) {

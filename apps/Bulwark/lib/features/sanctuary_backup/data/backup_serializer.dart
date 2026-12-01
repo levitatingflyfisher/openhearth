@@ -1,6 +1,6 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
 import '../../../core/storage/app_database.dart';
@@ -14,21 +14,13 @@ import '../../settings/data/export_serializer.dart';
 /// Serializes Bulwark's user data to/from a JSON [Uint8List] for encrypted
 /// backup via `sanctuary_backup_ui`.
 ///
-/// Wraps the existing plaintext-export machinery ([BulwarkExport]) rather
-/// than inventing a second envelope (SANCTUARY-BRIEF §4.W2: "reuse the app's
-/// existing export machinery where it exists"). Reads/writes go through the
-/// [AppDatabase] handle the caller passes in — the same one the rest of the
-/// app uses, never a second connection.
+/// Wraps [BulwarkExport] and reads/writes through the caller's shared
+/// [AppDatabase] handle.
 ///
-/// [UserPrefs] (shell prefs: theme, the reminders master switch)
-/// intentionally stays OUT of the backup, matching both the existing
-/// plaintext export's scope and `AppDatabase.eraseUserData()`'s erase
-/// boundary — a restored backup should not silently flip the current
-/// device's theme or reminder switch out from under it. Shell prefs are a
-/// device preference, not user *data*. The forgot-nudge answers in that
-/// table are the household's data but are not carried either, so
-/// [restoreAll]'s destructive replace, through `eraseUserData()`, clears them
-/// along with the five domain tables.
+/// [UserPrefs] (shell prefs: theme, the reminders master switch) stays out of
+/// the backup, matching both plaintext export scope and
+/// [AppDatabase.eraseUserData]. Per-habit `forgotNudgeAckAt` lives on
+/// `HabitStates` and rides cleanly inside backups and erases.
 class BulwarkBackupSerializer
     implements BackupSerializer, PreviewableBackupSerializer {
   final AppDatabase _db;
@@ -51,91 +43,43 @@ class BulwarkBackupSerializer
       checkins: checkins,
       pulses: pulses,
       shopping: shopping,
-      // Stamps createdAt/exportedAt (ADDITIVE keys — the shipped restore
-      // path ignores them) so preview-before-restore shows the backup's
-      // real age instead of "unknown".
       createdAt: DateTime.now(),
     );
     return Uint8List.fromList(utf8.encode(export.toPrettyJson()));
   }
 
-  /// The dry-run parse behind preview-before-restore and export
-  /// verify-by-read-back: validates exactly like [restoreAll] (wrong app,
-  /// future schema, malformed section shape) and reports the stamp plus
-  /// per-section row counts — but never writes.
+  /// Dry-run parse behind preview-before-restore and export verify-by-read-back:
+  /// runs the exact same strict validation gate as [restoreAll] (wrong app,
+  /// future schema, malformed section shape, or malformed row) without writing.
   @override
   Future<BackupManifest> describeBackup(Uint8List plaintext) async {
-    _requireExportShape(_unwrap(plaintext).payload);
+    _parseStrict(plaintext);
     return BackupEnvelope.describe(plaintext);
   }
 
-  /// Envelope validation via the shared fleet helper: rejects a blob from
-  /// a different app or a future schema — defense in depth behind the AEAD
-  /// context (SANCTUARY-BRIEF §2.8). Bulwark's shipped envelopes have
-  /// always carried the `app` key, so the default `requireAppKey: true`
-  /// stands.
-  UnwrappedBackup _unwrap(Uint8List data) => BackupEnvelope.unwrap(
-        data,
-        expectedAppId: _appId,
-        currentSchemaVersion: BulwarkExport.schemaVersion,
-      );
-
-  /// The payload-shape gate [restoreAll] applies — shared with
-  /// [describeBackup] so preview and restore can never drift apart.
-  ///
-  /// Deliberately no stricter than restoreAll's own lenient row-skip
-  /// parse ([BulwarkExport.fromJsonLenient]): each section, WHEN present,
-  /// must have the right container type (lists of rows; a map or null for
-  /// profile) — an absent section is fine, and malformed individual rows
-  /// stay skip-and-report, not a rejection.
-  static void _requireExportShape(Map<String, Object?> payload) {
-    for (final key in const ['habits', 'checkins', 'pulses', 'shopping']) {
-      final section = payload[key];
-      if (section != null && section is! List) {
-        throw FormatException("Backup section '$key' is not a list");
-      }
-    }
-    final profile = payload['profile'];
-    if (profile != null && profile is! Map<String, dynamic>) {
-      throw const FormatException("Backup section 'profile' is not an object");
-    }
+  /// Envelope + strict row validation shared by [describeBackup] and
+  /// [restoreAll]. Fails closed before any database transaction opens.
+  BulwarkExport _parseStrict(Uint8List data) {
+    final payload = BackupEnvelope.unwrap(
+      data,
+      expectedAppId: _appId,
+      currentSchemaVersion: BulwarkExport.schemaVersion,
+    ).payload;
+    return BulwarkExport.fromJson(jsonEncode(payload));
   }
 
-  /// **Destructive** — wipes the five domain tables and the forgot-nudge
-  /// answers ([AppDatabase.eraseUserData]'s exact set) and re-inserts inside a single transaction,
-  /// so a failure partway through leaves the original data intact rather
-  /// than a half-restored mix (SANCTUARY-BRIEF §2.5).
+  /// Destructive replace: validates the full payload strictly via
+  /// [BulwarkExport.fromJson] BEFORE opening the wipe-and-replace transaction.
   ///
-  /// Throws [FormatException] for a payload from a different app, a payload
-  /// missing the `app`/`schemaVersion` envelope fields, invalid JSON, or a
-  /// section with the wrong container type. Throws [BackupSchemaException]
-  /// when the payload's schema is newer than this app understands.
-  /// Individual malformed rows within an otherwise valid payload are
-  /// skipped and logged rather than aborting the restore (see
-  /// [BulwarkExport.fromJsonLenient]).
+  /// Throws [FormatException] for a wrong app, missing envelope fields, invalid
+  /// JSON, wrong section container type, or any malformed row. Throws
+  /// [BackupSchemaException] when the payload's schema is newer than supported.
+  /// Any validation failure leaves live database rows untouched.
   @override
   Future<void> restoreAll(Uint8List data) async {
-    final payload = _unwrap(data).payload;
-    _requireExportShape(payload);
-
-    final (export, skippedRows) =
-        BulwarkExport.fromJsonLenient(jsonEncode(payload));
-    if (skippedRows.isNotEmpty) {
-      // Best-effort reporting: the restore stays atomic and only the rows
-      // that parsed cleanly are written (skip-and-report, per
-      // export_serializer.dart's fromJsonLenient — SANCTUARY-BRIEF §4.W2). A
-      // user-facing summary is future work; this is a developer-visible
-      // trail in the meantime.
-      debugPrint(
-        'Bulwark restore: skipped ${skippedRows.length} malformed row(s): '
-        '${skippedRows.join('; ')}',
-      );
-    }
+    final export = _parseStrict(data);
 
     await _db.transaction(() async {
-      // Reuses the well-tested erase path; drift nests this as a savepoint
-      // inside the outer transaction, so a later failure still rolls back
-      // the wipe too.
       await _db.eraseUserData();
 
       if (export.profile != null) {

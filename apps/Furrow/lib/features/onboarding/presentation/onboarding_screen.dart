@@ -48,8 +48,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       case _Template.blank:
         break;
     }
-    // The router sends a device with an empty UserPrefs table here; this row
-    // is what lets the user out.
+    // The router gates `/today` on the explicit `'onboarded' == 'true'` key.
     await ref.read(settingsRepositoryProvider).markOnboarded();
     if (mounted) context.go('/today');
   }

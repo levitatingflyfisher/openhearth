@@ -477,4 +477,19 @@ void main() { runStartupMaintenance(); }
       expect(findings.single.message, allOf(contains('0.1.0'), contains('0.2.0')));
     });
   });
+
+  test('flags plaintext vault/master encryption key writes to SharedPreferences', () {
+    writeConformantFixture();
+    writeFile('lib/vault_keys.dart', '''
+void store(dynamic prefs) {
+  prefs.setString('folio.local_vault_key.v1', 'base64-secret');
+}
+''');
+    final findings = checkBackupConformance(
+      root: root,
+      mergeSemanticsRestore: true,
+    );
+    expect(findings, hasLength(1));
+    expect(findings.single.message, contains('SecureKeyStore'));
+  });
 }

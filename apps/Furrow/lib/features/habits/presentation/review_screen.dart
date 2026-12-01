@@ -6,6 +6,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:furrow/core/providers/core_providers.dart';
 import 'package:furrow/core/storage/app_database.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/domain/habit_logic.dart';
 import 'package:furrow/features/habits/presentation/award_recheck.dart';
@@ -65,7 +66,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             final day = DateTime.parse(_dateDay);
             final scheduled =
                 habits.where((h) => isScheduledOn(h, day)).toList();
-            final marks = marksAsync.value ?? const <HabitMark>[];
+            final marks = marksAsync.value ?? const <HabitEntry>[];
             // A failed read of the day's marks is said, never drawn as
             // every habit unmarked. The day chips stay above it.
             final marksFailed = marksAsync.hasError && !marksAsync.hasValue;
@@ -188,7 +189,7 @@ class _ReviewCard extends ConsumerWidget {
 
   final Habit habit;
   final String dateDay;
-  final List<HabitMark> marks;
+  final List<HabitEntry> marks;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -222,7 +223,7 @@ class _ReviewCard extends ConsumerWidget {
                 ),
         );
       case Cadence.count:
-        final count = marks.fold<int>(0, (sum, m) => sum + m.value);
+        final count = dayValue(habit, marks);
         control = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -257,8 +258,7 @@ class _ReviewCard extends ConsumerWidget {
           ],
         );
       case Cadence.duration:
-        final minutes =
-            marks.fold<int>(0, (sum, m) => sum + m.value) ~/ 60;
+        final minutes = dayValue(habit, marks) ~/ 60;
         control = Wrap(
           spacing: AppSpacing.xs,
           children: [

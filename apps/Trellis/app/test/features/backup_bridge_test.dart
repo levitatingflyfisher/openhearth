@@ -194,43 +194,38 @@ void main() {
   tearDown(() => db.close());
 
   group('exportTables', () {
-    test('emits exactly the canonical table set', () async {
+    test('emits exactly the canonical v2 top-level table set (no riders)',
+        () async {
       await seedRichly(db);
       final tables = await bridge.exportTables();
-      expect(tables.keys.toSet(), espalierBackupTables.toSet(),
-          reason: 'RowPayload.encode refuses anything else — and consents '
-              'cannot travel because no consents table exists to read');
+      expect(tables.keys.toSet(), trellisBackupTables.toSet(),
+          reason: 'RowPayload.encode refuses unknown tables and consents '
+              'cannot travel because no consents table exists');
     });
 
-    test('river metadata rides on the work row, the ledger on the profile row',
+    test('episodes and wordLedger travel as first-class top-level tables',
         () async {
       await seedRichly(db);
       final tables = await bridge.exportTables();
 
-      final episodeWork = tables['works']!
-          .singleWhere((w) => w['kind'] == 'episode');
-      final episode = episodeWork['episode'] as Map<String, Object?>;
+      final episode = tables['episodes']!.single;
       expect(episode['guid'], 'guid-1');
       expect(episode['durationMs'], 60000);
 
       final book = tables['works']!.singleWhere((w) => w['kind'] == 'book');
-      expect(book.containsKey('episode'), isFalse,
-          reason: 'a work without river metadata carries no rider');
+      expect(book.containsKey('episode'), isFalse);
 
-      final ada =
-          tables['profiles']!.singleWhere((p) => p['name'] == 'Ada');
-      final ledger = ada['wordLedger'] as List;
-      expect((ledger.single as Map)['word'], 'woods');
+      final ledger = tables['wordLedger']!.single;
+      expect(ledger['word'], 'woods');
     });
 
-    test('a card’s picture rides on the course row that names it, as '
-        'base64', () async {
+    test('card pictures travel deduplicated in top-level cardImages as base64',
+        () async {
       await seedRichly(db);
       final tables = await bridge.exportTables();
-      final course = tables['courses']!.single;
-      expect(course['images'], {'sky.png': base64.encode(skyPicture)});
-      expect(jsonDecode(jsonEncode(course['images'])),
-          {'sky.png': base64.encode(skyPicture)});
+      final img = tables['cardImages']!.single;
+      expect(img['name'], 'sky.png');
+      expect(img['bytesB64'], base64.encode(skyPicture));
     });
 
     test('a blob column survives as a JSON-safe list', () async {
@@ -411,11 +406,11 @@ void main() {
     });
 
     test(
-        'restores cleanly onto a fully populated DB covering all 28 tables '
+        'restores cleanly onto a fully populated DB covering all 31 tables '
         'without FOREIGN KEY constraint failures', () async {
-      // Schema guard: if a schema v38 adds a 29th table, update DbBridge
-      // export/wipe/restore and bump this count deliberately.
-      expect(db.allTables.length, 28);
+      // Schema guard: v38 carries 31 tables (added knowledgeCaptures,
+      // listeningBuckets, and deletedSnapshots).
+      expect(db.allTables.length, 31);
 
       Future<void> seedAllExtraTables(AppDatabase target, String tag) async {
         final profileId = await target.profilesDao.create('Reader-$tag');
@@ -517,8 +512,11 @@ void main() {
       expect((await db2.select(db2.versions).get()).single.lang, 'es');
       expect((await db2.select(db2.audiobooks).get()).single.speedOverride,
           1.25);
-      expect((await db2.select(db2.audiobookFiles).get()).single.path,
-          '/books/src-01.mp3');
+      final restoredAudioPath =
+          (await db2.select(db2.audiobookFiles).get()).single.path;
+      expect(restoredAudioPath, endsWith('/src-01.mp3'));
+      expect(restoredAudioPath, startsWith('audiobooks/'));
+      expect(restoredAudioPath, isNot(startsWith('/')));
       expect((await db2.select(db2.householdPin).get()).single.hash, 'hash-src');
     });
   });

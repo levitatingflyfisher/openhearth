@@ -24,6 +24,7 @@ import 'package:furrow/features/habits/data/habits_repository.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/sanctuary_backup/backup_config.dart';
 import 'package:furrow/features/sanctuary_backup/data/backup_serializer.dart';
+import 'package:furrow/features/settings/data/local_settings_repository.dart';
 
 /// Hands the container's own Ref to the hook, the way the backup controller
 /// calls it, outside any provider's build.
@@ -136,6 +137,7 @@ void main() {
     // The backup: one virtue habit and this week's focus set to Order.
     final backup = await tester.runAsync(() async {
       final other = AppDatabase(NativeDatabase.memory());
+      await LocalSettingsRepository(other).markOnboarded();
       await _repo(other).createHabit(
           name: 'Walk', cadence: Cadence.binary, virtueKey: 'temperance');
       await FocusOverrideStore(other).setOverride(today, 'order');
@@ -145,6 +147,7 @@ void main() {
     });
     // This device: the same kind of field, focused on Humility.
     await tester.runAsync(() async {
+      await LocalSettingsRepository(db).markOnboarded();
       await _repo(db).createHabit(
           name: 'Walk', cadence: Cadence.binary, virtueKey: 'temperance');
       await FocusOverrideStore(db).setOverride(today, 'humility');

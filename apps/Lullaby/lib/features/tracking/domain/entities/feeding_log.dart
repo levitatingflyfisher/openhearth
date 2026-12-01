@@ -55,8 +55,11 @@ class FeedingLogEntity extends Equatable {
   bool get isActive => endTime == null && type == FeedingType.breast;
 
   Duration? get computedDuration {
+    if (endTime != null) {
+      final diff = endTime!.difference(startTime);
+      return diff.isNegative ? Duration.zero : diff;
+    }
     if (durationMinutes != null) return Duration(minutes: durationMinutes!);
-    if (endTime != null) return endTime!.difference(startTime);
     return null;
   }
 

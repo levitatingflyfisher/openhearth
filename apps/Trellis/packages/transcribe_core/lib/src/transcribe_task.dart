@@ -175,6 +175,8 @@ class TranscribeEpisodeTask implements ChunkedTask {
   final int maxSegmentChars;
 
   final List<TranscriptChunk> _chunks = [];
+  final List<String> _encodedChunkCache = [];
+  List<TranscriptChunk> _lastUnitChunks = const [];
   int _nextWindowStartMs = 0;
 
   /// Without a [lang] hint, the language the engine detected on the first
@@ -222,6 +224,7 @@ class TranscribeEpisodeTask implements ChunkedTask {
     final lenMs = plan.lenMsOf(unit, source.totalMs);
     final window = await source.readWindow(startMs, lenMs);
 
+    _lastUnitChunks = const [];
     final speech = vad == null || await vad!.hasSpeech(window);
     if (speech) {
       // Buffer the whole window first: a mid-stream engine failure must
@@ -238,7 +241,12 @@ class TranscribeEpisodeTask implements ChunkedTask {
       }
       // Engine times are relative to the window it was handed; the
       // transcript lives in episode time.
-      _chunks.addAll(collected.map((c) => _shift(c, startMs)));
+      final shifted = [for (final c in collected) _shift(c, startMs)];
+      _lastUnitChunks = shifted;
+      _chunks.addAll(shifted);
+      for (final c in shifted) {
+        _encodedChunkCache.add(jsonEncode(_encodeChunk(c)));
+      }
       if (effectiveLang == null && _hasEnoughWords(collected)) {
         _lockedLang = whisperLanguageOf(switch (transcriber) {
           final ReportsLanguage engine => engine.lastLanguage,
@@ -249,22 +257,67 @@ class TranscribeEpisodeTask implements ChunkedTask {
     _nextWindowStartMs = startMs + plan.strideMs;
   }
 
-  @override
-  String checkpoint() => jsonEncode({
+  /// Incremental per-unit checkpoint payload (O(1) per window) for callers
+  /// storing append-only unit records instead of rewriting the entire transcript.
+  String checkpointDelta() => jsonEncode({
         'nextWindowStartMs': _nextWindowStartMs,
-        'chunks': [for (final c in _chunks) _encodeChunk(c)],
+        'chunks': [for (final c in _lastUnitChunks) _encodeChunk(c)],
         if (_lockedLang != null) 'lang': _lockedLang,
       });
+
+  /// Restores state from a sequence of incremental [checkpointDelta] records.
+  void restoreFromDeltas(Iterable<String> deltas) {
+    _chunks.clear();
+    _encodedChunkCache.clear();
+    _lastUnitChunks = const [];
+    _nextWindowStartMs = 0;
+    _lockedLang = null;
+    for (final raw in deltas) {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      _nextWindowStartMs = (decoded['nextWindowStartMs'] as num).toInt();
+      if (decoded['lang'] is String) {
+        _lockedLang = decoded['lang'] as String;
+      }
+      for (final c in decoded['chunks'] as List) {
+        final chunk = _decodeChunk(c as Map<String, dynamic>);
+        _chunks.add(chunk);
+        _encodedChunkCache.add(jsonEncode(_encodeChunk(chunk)));
+      }
+    }
+  }
+
+  @override
+  String checkpoint() {
+    final buf = StringBuffer('{"nextWindowStartMs":')
+      ..write(_nextWindowStartMs)
+      ..write(',"chunks":[');
+    for (var i = 0; i < _encodedChunkCache.length; i++) {
+      if (i > 0) buf.write(',');
+      buf.write(_encodedChunkCache[i]);
+    }
+    buf.write(']');
+    if (_lockedLang != null) {
+      buf
+        ..write(',"lang":')
+        ..write(jsonEncode(_lockedLang));
+    }
+    buf.write('}');
+    return buf.toString();
+  }
 
   @override
   void restore(String checkpoint) {
     final decoded = jsonDecode(checkpoint) as Map<String, dynamic>;
     _nextWindowStartMs = (decoded['nextWindowStartMs'] as num).toInt();
     _lockedLang = decoded['lang'] as String?;
-    _chunks
-      ..clear()
-      ..addAll((decoded['chunks'] as List)
-          .map((c) => _decodeChunk(c as Map<String, dynamic>)));
+    _lastUnitChunks = const [];
+    _chunks.clear();
+    _encodedChunkCache.clear();
+    for (final c in decoded['chunks'] as List) {
+      final chunk = _decodeChunk(c as Map<String, dynamic>);
+      _chunks.add(chunk);
+      _encodedChunkCache.add(jsonEncode(_encodeChunk(chunk)));
+    }
   }
 
   /// Assemble the spine rows. Only valid once every unit has committed —

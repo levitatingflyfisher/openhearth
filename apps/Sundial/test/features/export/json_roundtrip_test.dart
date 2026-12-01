@@ -26,12 +26,14 @@ import 'package:sundial/features/profiles/data/local_profiles_repository.dart';
 import 'package:sundial/features/profiles/data/profiles_dao.dart';
 import 'package:sundial/features/sessions/data/local_sessions_repository.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 
 Session _sess({
   required String id,
   required String day,
   required int durationSecs,
   String? profileId,
+  String? scope,
   String? notes,
   int startMs = 0,
 }) =>
@@ -42,6 +44,7 @@ Session _sess({
       durationSecs: durationSecs,
       dateDay: day,
       profileId: profileId,
+      scope: scope ?? SessionScope.inferFromProfileId(profileId),
       notes: notes,
       locationLabel: null,
       lat: null,

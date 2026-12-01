@@ -36,7 +36,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? openConnection());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -65,12 +65,15 @@ class AppDatabase extends _$AppDatabase {
             await m.createTable(groupMembers);
             if (from >= 3) {
               // Databases older than v3 get parties/party_ballots freshly
-              // created above (from < 3) already in their v5 shape — only
+              // created above (from < 3) already in their latest shape; only
               // the v3/v4 shape needs the new columns added.
               await m.addColumn(parties, parties.groupId);
               await m.addColumn(parties, parties.considered);
               await m.addColumn(partyBallots, partyBallots.memberId);
             }
+          }
+          if (from < 6 && from >= 3) {
+            await m.addColumn(partyBallots, partyBallots.revision);
           }
         },
         beforeOpen: (details) async {

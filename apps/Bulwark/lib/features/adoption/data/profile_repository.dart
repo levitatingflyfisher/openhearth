@@ -21,6 +21,11 @@ class ProfileRepository {
     return row == null ? null : _fromRow(row);
   }
 
+  Stream<Profile?> watch() => (_db.select(_db.profiles)
+        ..where((t) => t.id.equals(_rowId)))
+      .watchSingleOrNull()
+      .map((row) => row == null ? null : _fromRow(row));
+
   ProfilesCompanion _toCompanion(Profile p) => ProfilesCompanion.insert(
         id: const Value(_rowId),
         wakeMinutes: p.wakeMinutes,

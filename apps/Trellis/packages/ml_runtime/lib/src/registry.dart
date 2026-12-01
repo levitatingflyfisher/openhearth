@@ -207,6 +207,41 @@ class DictionaryArchiveLayout {
   });
 }
 
+/// Sealed layout descriptor union for [ModelSpec]: replaces five nullable
+/// engine-specific layout fields with one typed variant per model family.
+sealed class ModelPayload {
+  const ModelPayload();
+}
+
+final class SingleFilePayload extends ModelPayload {
+  const SingleFilePayload();
+}
+
+final class KokoroPayload extends ModelPayload {
+  const KokoroPayload(this.layout);
+  final KokoroVoiceLayout layout;
+}
+
+final class PocketPayload extends ModelPayload {
+  const PocketPayload(this.layout);
+  final PocketVoiceLayout layout;
+}
+
+final class PiperPayload extends ModelPayload {
+  const PiperPayload(this.layout);
+  final PiperVoiceLayout layout;
+}
+
+final class MarianPayload extends ModelPayload {
+  const MarianPayload(this.layout);
+  final MarianModelLayout layout;
+}
+
+final class DictionaryArchivePayload extends ModelPayload {
+  const DictionaryArchivePayload(this.layout);
+  final DictionaryArchiveLayout layout;
+}
+
 /// [tag]'s base language, lower case: `zh-CN` and `ZH_tw` are `zh`.
 String baseLangTag(String tag) =>
     tag.trim().toLowerCase().split(RegExp('[-_]')).first;
@@ -223,53 +258,49 @@ class ModelSpec {
   /// The lowest [DeviceTier] this model is the right pick for.
   final DeviceTier minTier;
 
+  /// Whether [ModelRegistry.pickModel] may auto-select this spec by default.
+  /// Heavy opt-in models (e.g. `whisper-small-ggml`) set `autoSelect: false`
+  /// while keeping their honest [minTier].
+  final bool autoSelect;
+
   /// Languages this model serves, or `null` for language-agnostic /
   /// multilingual models. For [ModelTask.translation] this names the
-  /// TARGET language a pair PRODUCES (ADR-0008) — [sourceLang] is the
+  /// TARGET language a pair PRODUCES (ADR-0008). [sourceLang] is the
   /// other half.
   final Set<String>? langs;
 
   /// [ModelTask.translation] ONLY: the language a pair translates FROM.
-  /// `null` for every other task (meaningless there) and for a
-  /// translation spec that hasn't named one — [ModelRegistry
-  /// .pickTranslationPair] treats an unset [sourceLang] as never
-  /// matching a real source language (fails closed on half-populated
-  /// data, never guesses). Exists because [langs] alone cannot
-  /// disambiguate multiple pairs that share a target language — `de-en`,
-  /// `ru-en`, and `zh-en` all produce `en` (Campaign 8 "Babel widens";
-  /// see docs/reference/mt-models.md). Deliberately NOT read by
-  /// [pickModel]/[supportsLang] — those stay exactly as ASR/TTS need
-  /// them; only [pickTranslationPair] looks at this field.
   final String? sourceLang;
 
-  /// Non-null for a Kokoro voice (board-0211).
-  final KokoroVoiceLayout? kokoroLayout;
+  /// Typed payload layout union for this model family.
+  final ModelPayload payload;
 
-  /// Non-null for a Pocket TTS voice (board-0211).
-  final PocketVoiceLayout? pocketLayout;
+  /// Backward-compatible typed layout getters derived from [payload].
+  KokoroVoiceLayout? get kokoroLayout => switch (payload) {
+        KokoroPayload(:final layout) => layout,
+        _ => null,
+      };
+  PocketVoiceLayout? get pocketLayout => switch (payload) {
+        PocketPayload(:final layout) => layout,
+        _ => null,
+      };
+  PiperVoiceLayout? get piperLayout => switch (payload) {
+        PiperPayload(:final layout) => layout,
+        _ => null,
+      };
+  MarianModelLayout? get marianLayout => switch (payload) {
+        MarianPayload(:final layout) => layout,
+        _ => null,
+      };
+  DictionaryArchiveLayout? get dictionaryArchiveLayout => switch (payload) {
+        DictionaryArchivePayload(:final layout) => layout,
+        _ => null,
+      };
 
-  /// Non-null for a Piper voice (the Russian one).
-  final PiperVoiceLayout? piperLayout;
-
-  /// Non-null for a Marian translation pair (ADR-0008) — see
-  /// [MarianModelLayout].
-  final MarianModelLayout? marianLayout;
-
-  /// Non-null for a StarDict dictionary archive (Campaign 4 Phase 3) —
-  /// see [DictionaryArchiveLayout]. The model store's completeness law
-  /// for it is "the extracted directory exists" (an atomic rename, so
-  /// existence IS completeness), not the pinned byte length.
-  final DictionaryArchiveLayout? dictionaryArchiveLayout;
-
-  /// Set only for a model Trellis converted itself (ADR-0014's amendment
-  /// of 2026-11-11): the upstream model it was made from, by name and
-  /// where it lives, for the Models screen's “Converted by Trellis from”
-  /// line. Null for a model taken as its maker published it.
+  /// Set only for a model Trellis converted itself.
   final String? convertedFrom;
 
-  /// A voice shipped before it passes its gate, at the owner's word: the
-  /// screens that list it say "preview" beside it (the Russian voice, 20
-  /// Nov, while its stress table is closed to 1 word in 50).
+  /// A voice shipped in preview status.
   final bool preview;
 
   ModelSpec({
@@ -278,18 +309,28 @@ class ModelSpec {
     required List<ModelFile> files,
     required List<String> licenses,
     required this.minTier,
+    this.autoSelect = true,
     Set<String>? langs,
     this.sourceLang,
-    this.kokoroLayout,
-    this.pocketLayout,
-    this.piperLayout,
-    this.marianLayout,
-    this.dictionaryArchiveLayout,
+    ModelPayload? payload,
+    KokoroVoiceLayout? kokoroLayout,
+    PocketVoiceLayout? pocketLayout,
+    PiperVoiceLayout? piperLayout,
+    MarianModelLayout? marianLayout,
+    DictionaryArchiveLayout? dictionaryArchiveLayout,
     this.convertedFrom,
     this.preview = false,
   })  : files = List.unmodifiable(files),
         licenses = List.unmodifiable(licenses),
-        langs = langs == null ? null : Set.unmodifiable(langs) {
+        langs = langs == null ? null : Set.unmodifiable(langs),
+        payload = _resolvePayload(
+          payload: payload,
+          kokoroLayout: kokoroLayout,
+          pocketLayout: pocketLayout,
+          piperLayout: piperLayout,
+          marianLayout: marianLayout,
+          dictionaryArchiveLayout: dictionaryArchiveLayout,
+        ) {
     if (id.isEmpty) throw ArgumentError('ModelSpec: id must not be empty');
     if (this.files.isEmpty) {
       throw ArgumentError('ModelSpec $id: at least one file required');
@@ -297,6 +338,29 @@ class ModelSpec {
     if (this.licenses.isEmpty) {
       throw ArgumentError('ModelSpec $id: licenses must be named');
     }
+  }
+
+  static ModelPayload _resolvePayload({
+    ModelPayload? payload,
+    KokoroVoiceLayout? kokoroLayout,
+    PocketVoiceLayout? pocketLayout,
+    PiperVoiceLayout? piperLayout,
+    MarianModelLayout? marianLayout,
+    DictionaryArchiveLayout? dictionaryArchiveLayout,
+  }) {
+    if (payload != null) return payload;
+    final layouts = <ModelPayload>[
+      if (kokoroLayout != null) KokoroPayload(kokoroLayout),
+      if (pocketLayout != null) PocketPayload(pocketLayout),
+      if (piperLayout != null) PiperPayload(piperLayout),
+      if (marianLayout != null) MarianPayload(marianLayout),
+      if (dictionaryArchiveLayout != null)
+        DictionaryArchivePayload(dictionaryArchiveLayout),
+    ];
+    if (layouts.length > 1) {
+      throw ArgumentError('ModelSpec: at most one layout payload may be set');
+    }
+    return layouts.isEmpty ? const SingleFilePayload() : layouts.first;
   }
 
   /// Total download size — derived from the files, never a second copy.
@@ -337,6 +401,7 @@ class ModelRegistry {
     ModelSpec? best;
     for (final s in specs) {
       if (s.task != task) continue;
+      if (!s.autoSelect) continue;
       if (!tier.atLeast(s.minTier)) continue;
       if (!s.supportsLang(langHint)) continue;
       if (best == null) {
@@ -465,10 +530,8 @@ class ModelRegistry {
           minTier: DeviceTier.t2,
         ),
         // By choice only (1.6.0): whisper small, for a phone that can
-        // carry it. Registered at t3 so that no phone tier ever picks it
-        // by itself; the app's "Transcription quality" choice reaches it
-        // by id. Hash computed from a download on 2026-11-10 and equal to
-        // the one Hugging Face publishes.
+        // carry it. Honest minTier t2 with autoSelect: false so no phone
+        // picks it automatically; "Transcription quality" reaches it by id.
         ModelSpec(
           id: 'whisper-small-ggml',
           task: ModelTask.asr,
@@ -482,24 +545,8 @@ class ModelRegistry {
             ),
           ],
           licenses: const ['MIT'],
-          minTier: DeviceTier.t3,
-        ),
-        // T1 VAD — gates silent windows ahead of whisper (the "Careless
-        // Whisper" hallucination mitigation). Language-agnostic.
-        ModelSpec(
-          id: 'silero-vad',
-          task: ModelTask.vad,
-          files: [
-            ModelFile(
-              url:
-                  'https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx',
-              sha256:
-                  '1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3',
-              bytes: 2327524,
-            ),
-          ],
-          licenses: const ['MIT'],
-          minTier: DeviceTier.t1,
+          minTier: DeviceTier.t2,
+          autoSelect: false,
         ),
         // Trellis's own voices, one per language (board-0211;
         // voice_catalog.dart holds the pins and the provenance).

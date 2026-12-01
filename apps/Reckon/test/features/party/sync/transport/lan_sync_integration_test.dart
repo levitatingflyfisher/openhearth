@@ -36,7 +36,8 @@ void main() {
     final gen = await PartyCrypto.generate();
     final host = await LanPartyHost.start(
       partyId: party.id,
-      partyBlob: await gen.crypto.encryptJson(PartyCodec.partyToJson(party)),
+      partyBlob:
+          await gen.crypto.encryptParty(party.id, PartyCodec.partyToJson(party)),
       address: '127.0.0.1',
     );
     addTearDown(host.stop);
@@ -82,17 +83,38 @@ void main() {
         title: 'Movie?', options: options, votingMethod: VotingMethod.approval);
 
     final gen = await PartyCrypto.generate();
+    final adminToken = PartyCrypto.generateToken();
     final host = await LanPartyHost.start(
       partyId: party.id,
-      partyBlob: await gen.crypto.encryptJson(PartyCodec.partyToJson(party)),
+      partyBlob:
+          await gen.crypto.encryptParty(party.id, PartyCodec.partyToJson(party)),
+      adminToken: adminToken,
       address: '127.0.0.1',
     );
     addTearDown(host.stop);
+    final baseUrl = 'lan://127.0.0.1:${host.port}';
     final link = PartyJoinLink(
-      relayBaseUrl: 'lan://127.0.0.1:${host.port}',
+      relayBaseUrl: baseUrl,
       partyId: party.id,
       keyString: gen.keyString,
     ).toUrl();
+
+    final hostKeys = InMemoryPartyKeyStore();
+    await hostKeys.put(
+      party.id,
+      PartySyncInfo(
+        baseUrl: baseUrl,
+        keyString: gen.keyString,
+        adminToken: adminToken,
+      ),
+    );
+    final hostSync = PartySyncService(
+      local: hostRepo,
+      keys: hostKeys,
+      relayFor: lanAndCloudResolver(),
+      groups: GroupRepositoryImpl(hostDb),
+    );
+    addTearDown(hostSync.dispose);
 
     final voter = _device();
     addTearDown(voter.sync.dispose);
@@ -112,8 +134,13 @@ void main() {
     final tally = await watcher.repo.computeResult(party.id) as ApprovalResult;
     expect(tally.ballotCount, 1);
 
-    // Close-voting path: the voter closes; the watcher's next pull mirrors it.
-    await voter.sync.closeSynced(party.id);
+    // Non-host voter cannot close the party (lacks host adminToken).
+    await expectLater(voter.sync.closeSynced(party.id), throwsStateError);
+    await watcher.sync.pull(party.id);
+    expect((await watcher.repo.getParty(party.id))!.closed, isFalse);
+
+    // Host closes with its adminToken; the watcher's next pull mirrors it.
+    await hostSync.closeSynced(party.id);
     await watcher.sync.pull(party.id);
     expect((await watcher.repo.getParty(party.id))!.closed, isTrue);
   });

@@ -3,10 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/weather/data/models.dart';
 import 'package:glass/features/weather/presentation/forecast_view.dart';
 import 'package:glass/shared/theme/app_theme.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 const _loc = SavedLocation(
   id: 'b',
@@ -20,10 +21,11 @@ const _loc = SavedLocation(
 );
 
 Forecast _forecast() {
-  final base = DateTime(2026, 6, 25);
+  const baseDate = WallDate(2026, 6, 25);
+  const baseTime = WallDateTime(2026, 6, 25);
   return Forecast(
-    current: CurrentConditions(
-        time: DateTime(2026, 6, 25, 14),
+    current: const CurrentConditions(
+        time: WallDateTime(2026, 6, 25, 14),
         temperatureC: 20,
         apparentC: 20,
         weatherCode: 0,
@@ -34,7 +36,7 @@ Forecast _forecast() {
     hourly: [
       for (var i = 0; i < 48; i++)
         HourlyPoint(
-            time: base.add(Duration(hours: i)),
+            time: baseTime.addHours(i),
             temperatureC: 18.0 + i % 5,
             precipProbability: 40,
             weatherCode: 0),
@@ -42,7 +44,7 @@ Forecast _forecast() {
     daily: [
       for (var i = 0; i < 7; i++)
         DailyPoint(
-            date: base.add(Duration(days: i)),
+            date: baseDate.addDays(i),
             weatherCode: 0,
             highC: 22,
             lowC: 12,
@@ -53,12 +55,10 @@ Forecast _forecast() {
 }
 
 Future<HourlyPainter> _painterAt(WidgetTester tester, double scale) async {
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
   await tester.pumpWidget(ProviderScope(
     overrides: [
-      sharedPreferencesProvider.overrideWithValue(prefs),
-      forecastProvider(_loc.id).overrideWith((ref) => _forecast()),
+      settingsProvider.overrideWithBuild((ref, _) => GlassSettings.initial),
+      forecastProvider(_loc.id).overrideWithBuild((ref, _) => _forecast()),
     ],
     child: MaterialApp(
       theme: AppTheme.light,

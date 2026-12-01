@@ -2,64 +2,92 @@ import 'dart:typed_data';
 
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 
-/// The app's HKDF `appDomain` — ONE line, renames with the app.
-/// (App-level naming is provisional per AGENTS.md; every derived key changes
-/// if this changes, so it must be settled before first public release.)
-const String espalierAppDomain = 'espalier';
+import 'trellis_import.dart' show trellisAppDomain;
 
-/// AAD context label bound into the AEAD tag of every backup this app writes.
-/// A blob made for any other context (another app, a sync dump) fails closed.
-const String espalierAadContext = '$espalierAppDomain-backup/v1';
+/// Legacy provisional HKDF `appDomain` kept strictly for read-only decryption
+/// of v1 backups written before Trellis retired the `espalier` codename.
+const String legacyEspalierAppDomain = 'espalier';
 
-/// Encrypt/decrypt this app's backup payload with the real sanctuary crypto:
-/// BIP39 phrase -> PBKDF2 seed -> HKDF (appDomain-separated) master key ->
-/// ChaCha20-Poly1305 OHBK envelope with [espalierAadContext] as AAD.
-abstract final class EspalierBackup {
-  /// Mints a fresh 12-word BIP39 recovery phrase — the fleet's one
-  /// generator (`OpenHearthMnemonic.generate`, secure random entropy), so a
-  /// phrase this app issues derives keys exactly as [encrypt] does.
+/// Legacy v1 AAD context label (read-only decrypt fallback).
+const String legacyEspalierAadContext = '$legacyEspalierAppDomain-backup/v1';
+
+/// Canonical v2 AAD context label for Trellis backups. Distinct from donor
+/// `trellis-backup/v1` so a donor backup can never be mistaken for a
+/// full-replace Trellis v2 backup.
+const String trellisBackupV2AadContext = '$trellisAppDomain-backup/v2';
+
+/// Backward-compatible aliases pointing to canonical Trellis v2 identifiers.
+const String espalierAppDomain = trellisAppDomain;
+const String espalierAadContext = trellisBackupV2AadContext;
+
+/// Encrypt/decrypt Trellis's backup payload with sanctuary crypto:
+/// BIP39 phrase -> PBKDF2 seed -> HKDF (`trellis` appDomain) master key ->
+/// ChaCha20-Poly1305 OHBK envelope with [trellisBackupV2AadContext] as AAD.
+///
+/// [decrypt] also supports read-only fallback decryption of legacy v1
+/// `espalier` backups so existing user backups remain restorable.
+abstract final class TrellisBackup {
+  /// Mints a fresh 12-word BIP39 recovery phrase via the fleet generator.
   static String newPhrase() => OpenHearthMnemonic.generate();
 
-  /// Whether [phrase] is a valid BIP39 phrase (real words + checksum) —
-  /// the same verdict [encrypt] would reach, without the key derivation.
+  /// Whether [phrase] is a valid BIP39 phrase (real words + checksum).
   static bool isValidPhrase(String phrase) =>
       OpenHearthMnemonic.validate(phrase);
 
-  /// Encrypts [payload] (see `RowPayload.encode`) under [phrase].
+  /// Encrypts [payload] (see `RowPayload.encode`) under [phrase] using the
+  /// canonical Trellis v2 domain and AAD context.
   ///
   /// Throws [ArgumentError] for an invalid BIP39 phrase.
   static Future<Uint8List> encrypt(Uint8List payload,
       {required String phrase}) async {
-    final key = await _masterKey(phrase);
+    final key = await _masterKey(phrase, appDomain: trellisAppDomain);
     return GhostBackup.export(
       payload,
       key,
       EnvelopeCipher(),
-      context: espalierAadContext,
+      context: trellisBackupV2AadContext,
     );
   }
 
-  /// Decrypts an OHBK [blob] made by [encrypt] under the same [phrase].
+  /// Decrypts an OHBK [blob] made by [encrypt] under [phrase], falling back
+  /// read-only to the legacy v1 `espalier` domain/AAD when needed.
   ///
   /// Fails closed: a wrong phrase, a tampered byte, or a blob made under any
-  /// other appDomain/AAD context throws `CryptoException` — no partial
-  /// plaintext ever escapes. A structurally invalid blob throws
-  /// `BackupFormatException`.
+  /// other appDomain/AAD context throws `CryptoException`. A structurally
+  /// invalid blob throws `BackupFormatException`.
   static Future<Uint8List> decrypt(Uint8List blob,
       {required String phrase}) async {
-    final key = await _masterKey(phrase);
-    return GhostBackup.import(
-      blob,
-      key,
-      EnvelopeCipher(),
-      context: espalierAadContext,
-    );
+    final seed = await OpenHearthMnemonic.deriveSeed(phrase);
+    final v2Keys =
+        await KeyDerivation.fromSeed(seed, appDomain: trellisAppDomain);
+    try {
+      return await GhostBackup.import(
+        blob,
+        v2Keys.masterEncryptionKey,
+        EnvelopeCipher(),
+        context: trellisBackupV2AadContext,
+      );
+    } on CryptoException {
+      final legacyKeys = await KeyDerivation.fromSeed(
+        seed,
+        appDomain: legacyEspalierAppDomain,
+      );
+      return GhostBackup.import(
+        blob,
+        legacyKeys.masterEncryptionKey,
+        EnvelopeCipher(),
+        context: legacyEspalierAadContext,
+      );
+    }
   }
 
-  static Future<Uint8List> _masterKey(String phrase) async {
+  static Future<Uint8List> _masterKey(String phrase,
+      {required String appDomain}) async {
     final seed = await OpenHearthMnemonic.deriveSeed(phrase);
-    final keys =
-        await KeyDerivation.fromSeed(seed, appDomain: espalierAppDomain);
+    final keys = await KeyDerivation.fromSeed(seed, appDomain: appDomain);
     return keys.masterEncryptionKey;
   }
 }
+
+/// Backward-compatible alias for [TrellisBackup].
+typedef EspalierBackup = TrellisBackup;

@@ -5,9 +5,8 @@ import 'dart:typed_data';
 import 'package:crdt/crdt.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:still_life/services/export/import_service.dart';
-import 'package:still_life/services/export/json_export_service.dart';
 import 'package:still_life/services/sync/crdt_manager.dart';
+import 'package:still_life/services/sync/database_snapshot_codec.dart';
 import 'package:still_life/services/sync/lan_sync_server.dart';
 import 'package:still_life/services/sync/sync_codec.dart';
 
@@ -15,9 +14,7 @@ import '../../../test_setup.dart';
 
 class _MockCrdtManager extends Mock implements CrdtManager {}
 
-class _MockExportService extends Mock implements JsonExportService {}
-
-class _MockImportService extends Mock implements ImportService {}
+class _MockSnapshotCodec extends Mock implements DatabaseSnapshotCodec {}
 
 /// Finds a free TCP port so two-server tests never collide on 8420.
 Future<int> findFreePort() async {
@@ -31,26 +28,21 @@ void main() {
   ensureSqlite3();
 
   late _MockCrdtManager crdtManager;
-  late _MockExportService exportService;
-  late _MockImportService importService;
+  late _MockSnapshotCodec snapshotCodec;
   late LanSyncServer server;
   late int port;
 
   setUp(() async {
-    // flutter_test installs a mock HttpClient that 400s every request; these
-    // tests drive a real loopback socket, so restore the platform client.
     HttpOverrides.global = null;
 
     crdtManager = _MockCrdtManager();
-    exportService = _MockExportService();
-    importService = _MockImportService();
+    snapshotCodec = _MockSnapshotCodec();
 
     port = await findFreePort();
 
     server = LanSyncServer(
       crdtManager: crdtManager,
-      importService: importService,
-      exportService: exportService,
+      snapshotCodec: snapshotCodec,
       port: port,
     );
   });
@@ -140,7 +132,10 @@ void main() {
       expect(resp.statusCode, 400);
       // The import engine was never invoked — no DB mutation path reached.
       verifyNever(
-        () => importService.importFromJson(any(), lww: any(named: 'lww')),
+        () => snapshotCodec.applyLwwChangeset(
+          any(),
+          mediaBlobs: any(named: 'mediaBlobs'),
+        ),
       );
     });
 
@@ -205,7 +200,10 @@ void main() {
 
       expect(resp.statusCode, 401);
       verifyNever(
-        () => importService.importFromJson(any(), lww: any(named: 'lww')),
+        () => snapshotCodec.applyLwwChangeset(
+          any(),
+          mediaBlobs: any(named: 'mediaBlobs'),
+        ),
       );
     });
   });

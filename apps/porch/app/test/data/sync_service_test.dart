@@ -3,8 +3,16 @@
 // signed mailbox drain, rotation adoption before the next poll, snapshots
 // that cannot exist without fetchedAt, widget mirroring, the wiped-store
 // self-heal, and escrow fulfillment by the successor admin.
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:test/test.dart';
 
+import 'package:porch_app/data/env.dart';
+import 'package:porch_app/data/group_repo.dart';
+import 'package:porch_app/data/presence_repo.dart';
+import 'package:porch_app/data/relay_api.dart';
+import 'package:porch_app/data/sync_service.dart';
 import 'package:porch_app/domain/domain.dart';
 
 import 'support/harness.dart';
@@ -242,4 +250,259 @@ void main() {
     expect(written.top3.single.tag, '🚶');
     expect(written.fetchedAt, world.clock.nowSec);
   });
+
+  group('PR-2 persisted self-heal and mailbox-only admin departure', () {
+    late TestDevice carol;
+
+    setUp(() async {
+      carol = await TestDevice.onboard(world, name: 'Carol', seed: 3);
+      await join(carol);
+      await bob.sync.refreshFeed();
+    });
+
+    test('selfHealPending survives app restart (fresh SyncService) and '
+        'answeredRekeys prevents duplicate re-grants after restart', () async {
+      await bob.groups.leaveGroup(uuid);
+      await alice.sync.refreshFeed(); // rotates to epoch 2
+
+      world.relay.wipeAll(); // Carol loses rotation bundle
+      await carol.sync.requestSelfHeal(uuid);
+      expect((await carol.state()).groupByUuid(uuid)!.selfHealPending, isTrue);
+
+      // Simulate app restart on both Alice and Carol with brand-new SyncService
+      // instances backed by the same persisted StateStore.
+      final aliceRestarted = SyncService(alice.env);
+      final carolRestarted = SyncService(carol.env);
+
+      await aliceRestarted.refreshFeed();
+      expect(world.relay.mailboxDepth(carol.identity.mailboxId), 1);
+
+      // Another restart + refresh on Alice must not answer the same request twice.
+      final aliceRestartedAgain = SyncService(alice.env);
+      await aliceRestartedAgain.refreshFeed();
+      expect(world.relay.mailboxDepth(carol.identity.mailboxId), 1,
+          reason: 'answeredRekeys persisted across restart');
+
+      await carolRestarted.refreshFeed();
+      final carolGroup = (await carol.state()).groupByUuid(uuid)!;
+      expect(carolGroup.epoch, 2);
+      expect(carolGroup.selfHealPending, isFalse);
+    });
+
+    test('mailbox-only admin-departure rotation validates without seeing '
+        'admin LEAVE on bulletin', () async {
+      // Alice (admin) leaves; Bob (oldest remaining) folds LEAVE and rotates
+      // to epoch 2, delivering Carol's rotation bundle to Carol's mailbox.
+      await alice.groups.leaveGroup(uuid);
+      await bob.sync.refreshFeed();
+      expect((await bob.state()).groupByUuid(uuid)!.epoch, 2);
+
+      // Overflow epoch 1's bulletin ring of 8 with unrelated entries so Alice's
+      // LEAVE and Bob's ROTATION dup are evicted before Carol refreshes.
+      final oldGk =
+          (await carol.state()).groupByUuid(uuid)!.keyring().current.gk;
+      final oldChannel = deriveChannelId(world.sodium, oldGk);
+      for (var i = 0; i < 10; i++) {
+        await world.relay.bulletinPost(
+            channelId: oldChannel, blob: Uint8List.fromList([i]));
+      }
+
+      // Carol still thinks Alice is admin locally, and receives Bob's bundle
+      // ONLY via mailbox.
+      await carol.sync.refreshFeed();
+      final carolGroup = (await carol.state()).groupByUuid(uuid)!;
+      expect(carolGroup.epoch, 2,
+          reason: 'mailbox-only admin-departure rotation must be adopted');
+      expect(carolGroup.roster.isAdminPk(bob.identity.sign.publicKey), isTrue);
+      expect(carolGroup.roster.isMember(alice.identity.sign.publicKey), isFalse);
+    });
+  });
+
+  group('PR-1 concurrent refresh and local mutations', () {
+    test('local tapAvailable, createGroup, and updateProfile during an '
+        'in-flight refresh are never lost', () async {
+      final bulletinEntered = Completer<void>();
+      final bulletinRelease = Completer<void>();
+      final presenceEntered = Completer<void>();
+      final presenceRelease = Completer<void>();
+
+      final gatedRelay = _GatedRelay(
+        world.relay,
+        onBulletinGet: () async {
+          if (!bulletinEntered.isCompleted) bulletinEntered.complete();
+          await bulletinRelease.future;
+        },
+        onPresenceGet: () async {
+          if (!presenceEntered.isCompleted) presenceEntered.complete();
+          await presenceRelease.future;
+        },
+      );
+      final gatedEnv = PorchEnv(
+        sodium: world.sodium,
+        relay: gatedRelay,
+        stateStore: alice.store,
+        identity: alice.identity,
+        now: () => world.clock.nowSec,
+        rotationJitter: () => 0,
+      );
+      final gatedSync = SyncService(gatedEnv);
+      final gatedGroups = GroupRepo(alice.env);
+      final gatedPresence = PresenceRepo(alice.env);
+
+      // Start refreshFeed; it pauses mid-bulletinGet.
+      final refreshFuture = gatedSync.refreshFeed();
+      await bulletinEntered.future;
+
+      // While refresh is paused on bulletinGet, create a group and update profile.
+      final created = await gatedGroups.createGroup('Hiking');
+      await gatedGroups.updateProfile(displayName: 'Alice New');
+
+      bulletinRelease.complete();
+      await presenceEntered.future;
+
+      // While refresh is paused on presenceGet, tap Available concurrently.
+      world.advance(5);
+      final expiresAt = world.clock.nowSec + 3600;
+      await gatedPresence.publishAvailable(
+          groupUuids: [uuid], tag: '☕', expiresAt: expiresAt);
+
+      presenceRelease.complete();
+      await refreshFuture;
+
+      final finalState = await alice.state();
+      expect(finalState.groupByUuid(created.groupUuid), isNotNull,
+          reason: 'group created mid-refresh must survive');
+      expect(finalState.profile.displayName, 'Alice New',
+          reason: 'profile update mid-refresh must survive');
+      final myEntry = finalState.presence[uuid]!.entries.singleWhere(
+          (e) => bytesEqual(e.memberSignPk, alice.identity.sign.publicKey));
+      expect(myEntry.tag, '☕',
+          reason: 'presence flip mid-presenceGet must not be clobbered');
+      expect(myEntry.expiresAt, expiresAt);
+    });
+
+    test('local publishOff during an in-flight presenceGet is not overwritten '
+        'by stale relay presence', () async {
+      await alice.presence.publishAvailable(
+          groupUuids: [uuid], tag: '🚶', expiresAt: world.clock.nowSec + 3600);
+
+      final presenceEntered = Completer<void>();
+      final presenceRelease = Completer<void>();
+      final gatedRelay = _GatedRelay(
+        world.relay,
+        onPresenceGet: () async {
+          if (!presenceEntered.isCompleted) presenceEntered.complete();
+          await presenceRelease.future;
+        },
+      );
+      final gatedSync = SyncService(PorchEnv(
+        sodium: world.sodium,
+        relay: gatedRelay,
+        stateStore: alice.store,
+        identity: alice.identity,
+        now: () => world.clock.nowSec,
+        rotationJitter: () => 0,
+      ));
+
+      final refreshFuture = gatedSync.refreshFeed();
+      await presenceEntered.future;
+
+      // User taps Off while refresh is waiting for presenceGet (which fetched
+      // the pre-tap ON blob from the relay).
+      world.advance(1);
+      await alice.presence.publishOff(groupUuids: [uuid]);
+
+      presenceRelease.complete();
+      await refreshFuture;
+
+      final finalSnap = (await alice.state()).presence[uuid]!;
+      expect(
+          finalSnap.entries.any(
+              (e) => bytesEqual(e.memberSignPk, alice.identity.sign.publicKey)),
+          isFalse,
+          reason: 'concurrent publishOff must not be reverted by stale fetch');
+    });
+  });
+}
+
+class _GatedRelay implements RelayApi {
+  final RelayApi inner;
+  final Future<void> Function()? onBulletinGet;
+  final Future<void> Function()? onPresenceGet;
+  _GatedRelay(this.inner, {this.onBulletinGet, this.onPresenceGet});
+
+  @override
+  Future<int> createInvite({required String inviteId, required int ttlHours}) =>
+      inner.createInvite(inviteId: inviteId, ttlHours: ttlHours);
+
+  @override
+  Future<void> joinInvite({required String inviteId, required Uint8List blob}) =>
+      inner.joinInvite(inviteId: inviteId, blob: blob);
+
+  @override
+  Future<Uint8List> fetchJoin({required String inviteId, required String proof}) =>
+      inner.fetchJoin(inviteId: inviteId, proof: proof);
+
+  @override
+  Future<void> putGrant(
+          {required String inviteId,
+          required String proof,
+          required Uint8List blob}) =>
+      inner.putGrant(inviteId: inviteId, proof: proof, blob: blob);
+
+  @override
+  Future<Uint8List> takeGrant({required String inviteId, required String proof}) =>
+      inner.takeGrant(inviteId: inviteId, proof: proof);
+
+  @override
+  Future<void> mailboxPost({required String mailboxId, required Uint8List blob}) =>
+      inner.mailboxPost(mailboxId: mailboxId, blob: blob);
+
+  @override
+  Future<List<Uint8List>> mailboxDrain(
+          {required String mailboxId, required DrainAuth auth}) =>
+      inner.mailboxDrain(mailboxId: mailboxId, auth: auth);
+
+  @override
+  Future<void> presencePost(
+          {required String channelId,
+          required PresenceSlotId slotId,
+          required Uint8List blob,
+          required int ttlSec}) =>
+      inner.presencePost(
+          channelId: channelId, slotId: slotId, blob: blob, ttlSec: ttlSec);
+
+  @override
+  Future<List<PresenceSlot>> presenceGet(String channelId) async {
+    // Capture the pre-tap relay snapshot first, then pause before returning
+    // to simulate an in-flight HTTP response crossing a concurrent local tap.
+    final result = await inner.presenceGet(channelId);
+    if (onPresenceGet != null) await onPresenceGet!();
+    return result;
+  }
+
+  @override
+  Future<int> bulletinPost(
+          {required String channelId,
+          required Uint8List blob,
+          bool pinned = false,
+          int ttlSec = 0,
+          BulletinWriterId? writerId}) =>
+      inner.bulletinPost(
+          channelId: channelId,
+          blob: blob,
+          pinned: pinned,
+          ttlSec: ttlSec,
+          writerId: writerId);
+
+  @override
+  Future<List<BulletinEntry>> bulletinGet(String channelId,
+      {int afterSeq = 0}) async {
+    final result = await inner.bulletinGet(channelId, afterSeq: afterSeq);
+    if (onBulletinGet != null) await onBulletinGet!();
+    return result;
+  }
+
+  @override
+  Future<bool> healthz() => inner.healthz();
 }

@@ -77,7 +77,31 @@ void main() {
       addTearDown(after.dispose);
       expect(after.userVersion, greaterThanOrEqualTo(37));
       for (final MapEntry(key: t, value: was) in keep.entries) {
-        expect(rows(after, t), was, reason: '$t is untouched');
+        final now = rows(after, t);
+        if (t == 'profiles' || t == 'alignments') {
+          // v38 adds new nullable/default columns to these tables; every v36
+          // column value must remain identical.
+          final projected = [
+            for (var i = 0; i < now.length; i++)
+              {for (final k in was[i].keys) k: now[i][k]},
+          ];
+          expect(projected, was, reason: '$t v36 columns are untouched');
+        } else if (t == 'positions') {
+          // v38 adds audio_ms/audio_file_idx and backfills player_positions
+          // into positions; every v36 row must remain intact.
+          final byKey = {
+            for (final r in now) (r['profile_id'], r['work_id']): r,
+          };
+          for (final prev in was) {
+            final cur = byKey[(prev['profile_id'], prev['work_id'])];
+            expect(cur, isNotNull, reason: 'v36 position preserved');
+            for (final k in prev.keys) {
+              expect(cur![k], prev[k], reason: 'positions.$k untouched');
+            }
+          }
+        } else {
+          expect(now, was, reason: '$t is untouched');
+        }
       }
       final works = {for (final w in rows(after, 'works')) w['id']: w};
       expect(works.keys, worksBefore.keys, reason: 'no work is lost');

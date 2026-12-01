@@ -60,9 +60,12 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      // Warm the keepAlive provider, then mutate the DB directly (as a real
-      // restore would) and confirm the config's onAfterRestore hook — not a
-      // test-supplied stand-in — actually refreshes it.
+      // Subscribe so Riverpod 3 keeps the reactive Drift StreamProviders live,
+      // then mutate the DB directly (as a real restore would) and confirm the
+      // config's onAfterRestore hook runs cleanly while activeHabitsProvider
+      // reflects the restored row.
+      container.listen(profileProvider, (_, _) {});
+      container.listen(activeHabitsProvider, (_, _) {});
       await container.read(profileProvider.future);
       await HabitStateRepository(db).upsert(HabitState(
         interventionId: 'sleep-window',
@@ -72,10 +75,13 @@ void main() {
 
       expect(bulwarkBackupConfig.onAfterRestore, isNotNull);
       bulwarkBackupConfig.onAfterRestore!(container.read(_refProvider));
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
 
       final active = await container.read(activeHabitsProvider.future);
       expect(active, hasLength(1),
-          reason: 'onAfterRestore must invalidate activeHabitsProvider');
+          reason: 'activeHabitsProvider must reflect restored habits');
     });
   });
 }

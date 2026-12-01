@@ -4,41 +4,52 @@ import android.content.Intent
 import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    companion object {
-        /** Accessible from [TimerForegroundService] to push timer actions to Dart. */
-        @Volatile
-        var sharedMethodChannel: MethodChannel? = null
-    }
-
     private val channelName = "com.openhearth.sundial/media_session"
+    private val eventsChannelName = "com.openhearth.sundial/timer_events"
     private var methodChannel: MethodChannel? = null
+    private var eventChannel: EventChannel? = null
+
+    // Buffers a cold-start launch_source extra until Dart installs its handler
+    // and explicitly calls consumeLaunchSource, eliminating the race between
+    // configureFlutterEngine() and SundialApp.initState().
+    private var pendingLaunchSource: String? = null
+    private var dartReadyForLaunchSource: Boolean = false
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // An already-running MainActivity gets re-delivered here when the
-        // widget tap launches the app via SINGLE_TOP|CLEAR_TOP. Re-check the
-        // extra so Dart can flip into Flow mode.
         setIntent(intent)
-        dispatchLaunchSource(intent)
-    }
-
-    private fun dispatchLaunchSource(intent: Intent?) {
-        val source = intent?.getStringExtra("launch_source") ?: return
-        methodChannel?.invokeMethod("launchSource", mapOf("source" to source))
+        val source = intent.getStringExtra("launch_source") ?: return
+        if (dartReadyForLaunchSource) {
+            methodChannel?.invokeMethod("launchSource", mapOf("source" to source))
+        } else {
+            pendingLaunchSource = source
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pendingLaunchSource = intent?.getStringExtra("launch_source")
+        dartReadyForLaunchSource = false
 
-        methodChannel =
-            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-        sharedMethodChannel = methodChannel
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        eventChannel = EventChannel(messenger, eventsChannelName).apply {
+            setStreamHandler(TimerChannelBridge.streamHandler)
+        }
+
+        methodChannel = MethodChannel(messenger, channelName)
         methodChannel!!
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "consumeLaunchSource" -> {
+                        dartReadyForLaunchSource = true
+                        val source = pendingLaunchSource
+                        pendingLaunchSource = null
+                        result.success(source)
+                    }
                     "requestPermission" -> {
                         if (Build.VERSION.SDK_INT >= 33) {
                             requestPermissions(
@@ -83,26 +94,29 @@ class MainActivity : FlutterActivity() {
                             action = TimerForegroundService.ACTION_DISMISS
                             putExtra(TimerForegroundService.EXTRA_PROFILE_ID, profileId)
                         }
-                        // Use regular startService for dismiss — the service
-                        // is expected to call stopForeground+stopSelf, and
-                        // startForegroundService would require another
-                        // startForeground() call before timeout.
                         startService(intent)
                         result.success(null)
                     }
                     else -> result.notImplemented()
                 }
             }
+    }
 
-        // Cold-start widget tap: the extra is already on the activity's
-        // intent. Fire the dispatch once the channel is wired so Dart sees
-        // it on the first frame.
-        dispatchLaunchSource(intent)
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        dartReadyForLaunchSource = false
+        eventChannel?.setStreamHandler(null)
+        eventChannel = null
+        TimerChannelBridge.detach()
+        methodChannel?.setMethodCallHandler(null)
+        methodChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
-        sharedMethodChannel = null
+        dartReadyForLaunchSource = false
+        TimerChannelBridge.detach()
         methodChannel = null
+        eventChannel = null
         super.onDestroy()
     }
 

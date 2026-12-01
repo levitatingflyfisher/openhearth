@@ -38,7 +38,7 @@ void main() {
     final pair = inMemoryChannelPair();
     ChannelRelayHost(pair.a).seed(
       party.id,
-      await gen.crypto.encryptJson(PartyCodec.partyToJson(party)),
+      await gen.crypto.encryptParty(party.id, PartyCodec.partyToJson(party)),
     );
 
     final container = ProviderContainer(overrides: [

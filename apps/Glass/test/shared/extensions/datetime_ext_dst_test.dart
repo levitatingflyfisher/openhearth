@@ -8,6 +8,22 @@ import 'package:glass/shared/extensions/datetime_ext.dart';
 /// A transition inside the week (an extra or missing hour between Monday
 /// midnight and the queried day's midnight) makes a 24h-per-day walk land
 /// beside Monday midnight instead of on it.
+String _resolveDartExecutable() {
+  // Under `flutter test`, Platform.resolvedExecutable points to flutter_tester
+  // inside `<flutter>/bin/cache/artifacts/engine/<platform>/flutter_tester`.
+  // Walk up to `<flutter>/bin/cache` to locate `<cache>/dart-sdk/bin/dart` so
+  // the probe runs even when `dart` is not on the shell PATH.
+  var dir = File(Platform.resolvedExecutable).parent;
+  for (var i = 0; i < 6; i++) {
+    final candidate = File('${dir.path}/dart-sdk/bin/dart');
+    if (candidate.existsSync()) return candidate.path;
+    final parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  return 'dart';
+}
+
 void main() {
   test(
       'startOfWeek returns Monday MIDNIGHT across a mid-week DST fall-back '
@@ -19,7 +35,7 @@ void main() {
     // whose transition falls at midnight mid-week: America/Santiago, where
     // Saturday 2026-04-04 has 25 hours.
     final result = await Process.run(
-      'dart',
+      _resolveDartExecutable(),
       ['run', 'test/shared/extensions/start_of_week_dst_probe.dart'],
       environment: {'TZ': 'America/Santiago'},
     );

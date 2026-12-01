@@ -274,6 +274,11 @@ void main() {
   testWidgets(
       'tapping "Make our Charter" twice reuses the charter (no duplicate row)',
       (tester) async {
+    await db.roundsDao.create(
+      id: 'static-round',
+      deckVersion: 1,
+      createdAt: DateTime(2026, 1, 1),
+    );
     const revealState = RevealState(
       status: RevealStatus.ready,
       spineItems: [

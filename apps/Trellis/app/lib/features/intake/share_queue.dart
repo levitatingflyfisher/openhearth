@@ -122,7 +122,15 @@ class ShareQueue extends ChangeNotifier {
   /// The waiting list, keeping every entry that still reads. A value of
   /// the wrong shape altogether is set aside and the list starts empty.
   Future<List<PendingShare>> _read() async {
-    final raw = await db.deviceSettingsDao.read(_key);
+    var raw = await db.jobsDao.readQueueState(_key);
+    if (raw == null) {
+      final legacy = await db.deviceSettingsDao.read(_key);
+      if (legacy != null) {
+        raw = legacy;
+        await db.jobsDao.writeQueueState(_key, legacy);
+        await db.deviceSettingsDao.clear(_key);
+      }
+    }
     if (raw == null) return [];
     Object? decoded;
     try {
@@ -131,17 +139,19 @@ class ShareQueue extends ChangeNotifier {
       decoded = null;
     }
     if (decoded is! List) {
-      await db.deviceSettingsDao.write(_unreadableKey, raw);
-      await db.deviceSettingsDao.clear(_key);
+      await db.jobsDao.writeQueueState(_unreadableKey, raw);
+      await db.jobsDao.clearQueueState(_key);
       return [];
     }
     return [for (final m in decoded) ?PendingShare.fromJson(m)];
   }
 
   Future<void> _write(List<PendingShare> all) => all.isEmpty
-      ? db.deviceSettingsDao.clear(_key)
-      : db.deviceSettingsDao
-          .write(_key, jsonEncode([for (final p in all) p.toJson()]));
+      ? db.jobsDao.clearQueueState(_key)
+      : db.jobsDao.writeQueueState(
+          _key,
+          jsonEncode([for (final p in all) p.toJson()]),
+        );
 
   /// Takes what waits on the platform side, then clears share copies no
   /// waiting share still needs. Started with no screen (see

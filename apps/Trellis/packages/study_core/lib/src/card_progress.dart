@@ -26,6 +26,7 @@ import 'dart:math' as math;
 
 import 'package:study_core/src/fsrs_scheduler.dart';
 import 'package:study_core/src/models.dart';
+import 'package:study_core/src/sm2_scheduler.dart';
 
 /// The two schedulers a profile can pick. The names are the stored setting.
 enum Scheduler { classic, fsrs }
@@ -153,4 +154,46 @@ CardState seedClassicFromFsrs(FsrsCardState f) {
     reps: f.reps == 0 ? 0 : math.max(2, f.reps),
     lapses: f.lapses,
   );
+}
+
+/// One historical review record used to deterministically fold scheduler state
+/// from the canonical append-only review log.
+class RevlogEvent {
+  const RevlogEvent({required this.grade, required this.epochDay});
+
+  final Grade grade;
+  final int epochDay;
+}
+
+/// Replays [history] in chronological order through SM-2 to reconstruct
+/// authoritative classic [CardState] without heuristic conversion.
+CardState replayRevlogForClassic(
+  String itemId,
+  List<RevlogEvent> history, {
+  SrsDefaults defaults = const SrsDefaults(),
+}) {
+  CardState? state;
+  for (final event in history) {
+    state = scheduleSm2(
+      state ?? CardState.initial(itemId, defaults, event.epochDay),
+      event.grade,
+      event.epochDay,
+      firstIntervalDays: defaults.firstIntervalDays,
+    );
+  }
+  return state ?? CardState.initial(itemId, defaults, 0);
+}
+
+/// Replays [history] in chronological order through FSRS-5 to reconstruct
+/// authoritative [FsrsCardState] without heuristic conversion.
+FsrsCardState replayRevlogForFsrs(String itemId, List<RevlogEvent> history) {
+  FsrsCardState? state;
+  for (final event in history) {
+    state = scheduleFsrs(
+      state ?? FsrsCardState.initial(itemId, event.epochDay),
+      event.grade,
+      event.epochDay,
+    );
+  }
+  return state ?? FsrsCardState.initial(itemId, 0);
 }

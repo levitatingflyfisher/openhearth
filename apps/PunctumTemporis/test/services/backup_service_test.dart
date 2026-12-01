@@ -26,10 +26,13 @@ void main() {
         compiledDir: '/app/compiled',
       );
       final clip = ((out['clips'] as Map)['2026-01-05'] as List).first as Map;
-      expect(clip['filePath'], '/app/clips/secret.db',
-          reason: 'a foreign clip path must be pinned under clipsDir by basename');
-      expect(clip['thumbnailPath'], '/app/thumbnails/passwd',
+      expect(clip['mediaAsset'], 'secret.db',
+          reason: 'a foreign clip path must be normalized to a safe basename');
+      expect(clip['thumbnailAsset'], 'passwd',
           reason: 'traversal segments must be stripped');
+      expect(clip.containsKey('filePath'), isFalse,
+          reason: 'raw OS filePath must not survive sanitization');
+      expect(clip.containsKey('thumbnailPath'), isFalse);
     });
 
     test('drops a knownPeople key containing path traversal', () {

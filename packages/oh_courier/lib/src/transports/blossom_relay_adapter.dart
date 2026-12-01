@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,7 +6,6 @@ import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 
 import '../canonical_json.dart';
-import '../range_reconciler.dart';
 import 'courier_transport.dart';
 
 /// BUD-02 Blossom blob descriptor returned by `PUT /upload` and `GET /list/<pubkey>`.
@@ -44,18 +42,17 @@ class BlossomBlobDescriptor {
       );
 }
 
-/// Lightweight in-process BUD-01/BUD-02 Blossom server with Negentropy range
-/// listing support for deterministic local integration tests and home LAN mirrors.
+/// Lightweight in-process strict BUD-01/BUD-02 Blossom server for integration
+/// tests. Implements only standard Blossom endpoints (`PUT /upload`,
+/// `GET /<sha256>`, `GET /list/<pubkey>`), with zero proprietary Courier
+/// headers or custom range routes.
 class BlossomTestServer {
   HttpServer? _server;
   static final _sha256 = Sha256();
 
-  // sha256 -> raw encrypted bytes
   final Map<String, Uint8List> _blobs = {};
-  // namespace (pubkey) -> {key -> sha256}
-  final Map<String, Map<String, String>> _namespaceKeys = {};
-  // sha256 -> descriptor
   final Map<String, BlossomBlobDescriptor> _descriptors = {};
+  final Map<String, Set<String>> _pubkeyBlobs = {};
 
   int get port => _server?.port ?? 0;
   String get baseUrl => 'http://127.0.0.1:$port';
@@ -93,15 +90,15 @@ class BlossomTestServer {
           await req.response.close();
           return;
         }
-        final ns = req.headers.value('x-courier-namespace') ?? 'default';
-        final key = req.headers.value('x-courier-key') ?? sha;
         final contentType =
             req.headers.value(HttpHeaders.contentTypeHeader) ??
             'application/octet-stream';
+        final authHeader = req.headers.value(HttpHeaders.authorizationHeader);
+        final pubkey = _extractPubkeyFromAuth(authHeader) ?? 'anonymous';
 
         final existed = _blobs.containsKey(sha);
         _blobs[sha] = bytes;
-        _namespaceKeys.putIfAbsent(ns, () => {})[key] = sha;
+        _pubkeyBlobs.putIfAbsent(pubkey, () => <String>{}).add(sha);
         final desc = BlossomBlobDescriptor(
           url: '$baseUrl/$sha',
           sha256: sha,
@@ -120,17 +117,14 @@ class BlossomTestServer {
         return;
       }
 
-      // BUD-02 GET /list/<namespace>
+      // BUD-02 GET /list/<pubkey>
       if (req.method == 'GET' && path.startsWith('/list/')) {
-        final ns = Uri.decodeComponent(path.substring('/list/'.length));
-        final map = _namespaceKeys[ns] ?? const <String, String>{};
-        final list = map.entries.map((e) {
-          final desc = _descriptors[e.value];
-          return {
-            ...(desc?.toJson() ?? {'sha256': e.value, 'size': 0}),
-            'key': e.key,
-          };
-        }).toList();
+        final pubkey = Uri.decodeComponent(path.substring('/list/'.length));
+        final hashes = _pubkeyBlobs[pubkey] ?? const <String>{};
+        final list = hashes
+            .map((sha) => _descriptors[sha]?.toJson())
+            .whereType<Map<String, Object?>>()
+            .toList();
         req.response
           ..statusCode = HttpStatus.ok
           ..headers.contentType = ContentType.json
@@ -139,62 +133,11 @@ class BlossomTestServer {
         return;
       }
 
-      // Negentropy range framing POST /negentropy/<namespace>
-      if (req.method == 'POST' && path.startsWith('/negentropy/')) {
-        final ns = Uri.decodeComponent(path.substring('/negentropy/'.length));
-        final body =
-            jsonDecode(await utf8.decoder.bind(req).join())
-                as Map<String, dynamic>;
-        final lower = body['lower'] as String? ?? '';
-        final upper = body['upper'] as String? ?? '~';
-        final map = _namespaceKeys[ns] ?? const <String, String>{};
-        final keys =
-            map.keys
-                .where(
-                  (k) => k.compareTo(lower) >= 0 && k.compareTo(upper) <= 0,
-                )
-                .toList()
-              ..sort();
-        final xorHex = await RangeReconciler.xorFingerprint(keys);
-        req.response
-          ..statusCode = HttpStatus.ok
-          ..headers.contentType = ContentType.json
-          ..write(
-            jsonEncode({
-              'keys': keys,
-              'count': keys.length,
-              'xor_hex': xorHex,
-            }),
-          );
-        await req.response.close();
-        return;
-      }
-
-      // BUD-01 GET /<sha256> or GET /key/<namespace>/<key>
-      if (req.method == 'GET' && path.startsWith('/key/')) {
-        final rest = path.substring('/key/'.length);
-        final slash = rest.indexOf('/');
-        if (slash > 0) {
-          final ns = Uri.decodeComponent(rest.substring(0, slash));
-          final key = Uri.decodeComponent(rest.substring(slash + 1));
-          final sha = _namespaceKeys[ns]?[key];
-          final blob = sha != null ? _blobs[sha] : null;
-          if (blob != null) {
-            req.response
-              ..statusCode = HttpStatus.ok
-              ..headers.contentType = ContentType.binary
-              ..headers.set('x-sha-256', sha!)
-              ..add(blob);
-            await req.response.close();
-            return;
-          }
-        }
-        req.response.statusCode = HttpStatus.notFound;
-        await req.response.close();
-        return;
-      }
-
-      if (req.method == 'GET' && path.length == 65 && path.startsWith('/')) {
+      // BUD-01 GET /<sha256>
+      if (req.method == 'GET' &&
+          path.length == 65 &&
+          path.startsWith('/') &&
+          RegExp(r'^/[0-9a-f]{64}$').hasMatch(path)) {
         final sha = path.substring(1);
         final blob = _blobs[sha];
         if (blob == null) {
@@ -220,11 +163,30 @@ class BlossomTestServer {
       await req.response.close();
     }
   }
+
+  static String? _extractPubkeyFromAuth(String? authHeader) {
+    if (authHeader == null || !authHeader.startsWith('Nostr ')) return null;
+    final token = authHeader.substring('Nostr '.length).trim();
+    if (token.isEmpty) return null;
+    try {
+      final padded = token + '=' * ((4 - token.length % 4) % 4);
+      final decoded = jsonDecode(utf8.decode(base64Url.decode(padded)));
+      if (decoded is Map<String, dynamic> && decoded['pubkey'] is String) {
+        return decoded['pubkey'] as String;
+      }
+    } catch (_) {
+      // Non-JSON test auth token falls back to raw token tag.
+    }
+    return token;
+  }
 }
 
-/// Universal 4-method [CourierTransport] adapter for Blossom (BUD-01/BUD-02)
-/// content-addressed encrypted blob HTTP servers with Negentropy range framing.
-class BlossomRelayAdapter implements CourierTransport {
+/// Strict BUD-01/BUD-02 Blossom [ContentBlobStore] client.
+///
+/// Speaks only standard content-addressed Blossom HTTP (`PUT /upload`,
+/// `GET /<sha256>`, `GET /list/<pubkey>`) and verifies SHA-256 integrity on
+/// every upload response and download.
+class BlossomRelayAdapter implements ContentBlobStore {
   BlossomRelayAdapter({
     required String baseUrl,
     this.authHeaderBuilder,
@@ -242,27 +204,23 @@ class BlossomRelayAdapter implements CourierTransport {
   final bool _ownsClient;
 
   static final _sha256 = Sha256();
-  final Map<String, Map<String, String>> _localKeyToSha = {};
-  final StreamController<CourierWatchEvent> _events =
-      StreamController<CourierWatchEvent>.broadcast();
+  static final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
   @override
   String get id => 'blossom-bud01';
 
   @override
-  String get displayName => 'Blossom Relay ($baseUrl)';
+  String get displayName => 'Blossom Content Store ($baseUrl)';
 
   @override
-  bool get supportsOfflineGhostMode => false;
-
-  @override
-  Future<CourierPutResult> put(String namespace, CourierObject object) async {
-    final digest = bytesToHex((await _sha256.hash(object.bytes)).bytes);
+  Future<ContentBlobPutResult> putBlob(
+    Uint8List bytes, {
+    String contentType = 'application/octet-stream',
+  }) async {
+    final digest = bytesToHex((await _sha256.hash(bytes)).bytes);
     final headers = <String, String>{
-      'Content-Type': object.contentType,
+      'Content-Type': contentType,
       'X-SHA-256': digest,
-      'X-Courier-Namespace': namespace,
-      'X-Courier-Key': object.key,
     };
     final auth = authHeaderBuilder?.call('upload', digest);
     if (auth != null && auth.isNotEmpty) {
@@ -272,7 +230,7 @@ class BlossomRelayAdapter implements CourierTransport {
     final resp = await _client.put(
       Uri.parse('$baseUrl/upload'),
       headers: headers,
-      body: object.bytes,
+      body: bytes,
     );
     if (resp.statusCode != 200 && resp.statusCode != 201) {
       throw StateError('Blossom PUT /upload failed: HTTP ${resp.statusCode}');
@@ -286,117 +244,61 @@ class BlossomRelayAdapter implements CourierTransport {
       );
     }
 
-    _localKeyToSha.putIfAbsent(namespace, () => {})[object.key] = digest;
-    final dedupHit = resp.headers['x-blossom-dedup'] == '1';
-    if (!_events.isClosed) {
-      _events.add(
-        CourierWatchEvent(
-          kind: CourierWatchEventKind.put,
-          namespace: namespace,
-          key: object.key,
-          timestampMs: DateTime.now().millisecondsSinceEpoch,
-          sha256Hex: digest,
-        ),
-      );
-    }
-
-    return CourierPutResult(
-      key: object.key,
+    return ContentBlobPutResult(
       sha256Hex: digest,
-      bytesWritten: object.bytes.length,
-      dedupHit: dedupHit,
-      transportId: id,
+      bytesWritten: bytes.length,
+      dedupHit: resp.headers['x-blossom-dedup'] == '1',
+      url: desc.url.isNotEmpty ? desc.url : '$baseUrl/$digest',
+      storeId: id,
     );
   }
 
   @override
-  Future<CourierObject?> get(String namespace, String key) async {
-    // Support both direct SHA-256 BUD-01 lookup (`GET /<sha256>`) and
-    // namespace/key lookup (`GET /key/<namespace>/<key>`).
-    final mappedSha = _localKeyToSha[namespace]?[key];
-    final isShaKey = RegExp(r'^[0-9a-f]{64}$').hasMatch(key);
-    final targetSha = mappedSha ?? (isShaKey ? key : null);
-
-    final uri = targetSha != null
-        ? Uri.parse('$baseUrl/$targetSha')
-        : Uri.parse(
-            '$baseUrl/key/${Uri.encodeComponent(namespace)}/${Uri.encodeComponent(key)}',
-          );
-    final resp = await _client.get(uri);
+  Future<Uint8List?> getBlob(String sha256Hex) async {
+    final normalized = sha256Hex.toLowerCase();
+    if (!_sha256Pattern.hasMatch(normalized)) {
+      throw ArgumentError.value(
+        sha256Hex,
+        'sha256Hex',
+        'Blossom BUD-01 lookup requires a 64-character lowercase SHA-256 hex digest',
+      );
+    }
+    final resp = await _client.get(Uri.parse('$baseUrl/$normalized'));
     if (resp.statusCode == 404) return null;
     if (resp.statusCode != 200) {
-      throw StateError('Blossom GET failed: HTTP ${resp.statusCode}');
+      throw StateError('Blossom GET /$normalized failed: HTTP ${resp.statusCode}');
     }
     final bytes = Uint8List.fromList(resp.bodyBytes);
     final actualSha = bytesToHex((await _sha256.hash(bytes)).bytes);
-    if (targetSha != null && actualSha != targetSha) {
+    if (actualSha != normalized) {
       throw StateError(
-        'Blossom content-addressed integrity check failed: $actualSha != $targetSha',
+        'Blossom content-addressed integrity check failed: $actualSha != $normalized',
       );
     }
-    return CourierObject(key: key, bytes: bytes, sha256Hex: actualSha);
+    return bytes;
   }
 
-  @override
-  Future<CourierRangeListing> listRange(
-    String namespace, {
-    String lower = '',
-    String upper = '~',
-    int? limit,
-  }) async {
-    // Prefer Negentropy range framing when the Blossom relay supports it,
-    // falling back to BUD-02 `GET /list/<namespace>`.
-    final negResp = await _client.post(
-      Uri.parse('$baseUrl/negentropy/${Uri.encodeComponent(namespace)}'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'lower': lower, 'upper': upper}),
-    );
-
-    List<String> keys;
-    if (negResp.statusCode == 200) {
-      final data = jsonDecode(negResp.body) as Map<String, dynamic>;
-      keys = (data['keys'] as List<dynamic>).cast<String>();
-    } else {
-      final listResp = await _client.get(
-        Uri.parse('$baseUrl/list/${Uri.encodeComponent(namespace)}'),
-      );
-      if (listResp.statusCode != 200) {
-        throw StateError(
-          'Blossom listRange failed: HTTP ${listResp.statusCode}',
-        );
-      }
-      final items = (jsonDecode(listResp.body) as List<dynamic>)
-          .cast<Map<String, dynamic>>();
-      keys = items
-          .map((item) => (item['key'] as String?) ?? (item['sha256'] as String))
-          .where((k) => k.compareTo(lower) >= 0 && k.compareTo(upper) <= 0)
-          .toList();
+  /// Queries BUD-02 `GET /list/<pubkey>` for descriptors published by [pubkeyHex].
+  Future<List<BlossomBlobDescriptor>> listBlobs(String pubkeyHex) async {
+    final headers = <String, String>{};
+    final auth = authHeaderBuilder?.call('list', pubkeyHex);
+    if (auth != null && auth.isNotEmpty) {
+      headers['Authorization'] = auth;
     }
-
-    keys.sort();
-    var truncated = false;
-    var slice = keys;
-    if (limit != null && keys.length > limit) {
-      slice = keys.sublist(0, limit);
-      truncated = true;
-    }
-    final xorHex = await RangeReconciler.xorFingerprint(slice);
-    return CourierRangeListing(
-      lower: lower,
-      upper: upper,
-      keys: slice,
-      xorFingerprintHex: xorHex,
-      truncated: truncated,
+    final resp = await _client.get(
+      Uri.parse('$baseUrl/list/${Uri.encodeComponent(pubkeyHex)}'),
+      headers: headers,
     );
+    if (resp.statusCode != 200) {
+      throw StateError('Blossom GET /list failed: HTTP ${resp.statusCode}');
+    }
+    final items = (jsonDecode(resp.body) as List<dynamic>)
+        .cast<Map<String, dynamic>>();
+    return items.map(BlossomBlobDescriptor.fromJson).toList();
   }
-
-  @override
-  Stream<CourierWatchEvent> watch(String namespace) =>
-      _events.stream.where((e) => e.namespace == namespace);
 
   @override
   Future<void> close() async {
-    await _events.close();
     if (_ownsClient) {
       _client.close();
     }

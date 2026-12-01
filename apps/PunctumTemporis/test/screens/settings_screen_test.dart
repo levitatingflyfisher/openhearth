@@ -26,7 +26,7 @@ void main() {
       theme: AppTheme.buildTheme(Brightness.dark, const Color(0xFF00FF00)),
       home: SettingsScreen(
         storageService: storage,
-        onThemeChanged: (_, __) {},
+        onThemeChanged: (_, _) {},
       ),
     );
   }

@@ -1,6 +1,31 @@
 import 'dart:convert';
 
-import 'package:domovoi/domovoi.dart';
+import 'package:flutter/services.dart';
+
+/// Concrete downloadable weight file inside a [ModelZooEntry].
+class ModelArtifactSpec {
+  const ModelArtifactSpec({
+    required this.file,
+    required this.url,
+    this.sha256,
+    this.sizeBytes,
+  });
+
+  final String file;
+  final String url;
+  final String? sha256;
+  final int? sizeBytes;
+
+  factory ModelArtifactSpec.fromJson(Map<String, Object?> json) {
+    final sha = json['sha256'] as String?;
+    return ModelArtifactSpec(
+      file: json['file'] as String? ?? '',
+      url: json['url'] as String? ?? '',
+      sha256: (sha != null && sha.isNotEmpty) ? sha : null,
+      sizeBytes: (json['size_bytes'] as num?)?.toInt(),
+    );
+  }
+}
 
 /// Immutable catalog entry for one verified local model in the OpenHearth Model Zoo.
 class ModelZooEntry {
@@ -21,6 +46,7 @@ class ModelZooEntry {
     required this.defaultInstalled,
     this.sha256,
     this.sizeBytes,
+    this.artifacts = const <ModelArtifactSpec>[],
   });
 
   final String id;
@@ -43,6 +69,32 @@ class ModelZooEntry {
   final bool defaultInstalled;
   final String? sha256;
   final int? sizeBytes;
+  final List<ModelArtifactSpec> artifacts;
+
+  /// Direct weight files required on disk for this model to be considered
+  /// installed. Returns an empty list if the manifest entry points to a
+  /// release index page rather than direct downloadable weight files.
+  List<ModelArtifactSpec> get resolvedArtifacts {
+    if (artifacts.isNotEmpty) return artifacts;
+    final uri = Uri.tryParse(downloadUrl);
+    if (uri == null || uri.pathSegments.isEmpty) {
+      return const <ModelArtifactSpec>[];
+    }
+    final last = uri.pathSegments.last;
+    const weightExtensions = ['.onnx', '.task', '.bin', '.gguf', '.tflite'];
+    final hasWeightExt = weightExtensions.any(
+      (ext) => last.toLowerCase().endsWith(ext),
+    );
+    if (!hasWeightExt) return const <ModelArtifactSpec>[];
+    return <ModelArtifactSpec>[
+      ModelArtifactSpec(
+        file: last,
+        url: downloadUrl,
+        sha256: sha256,
+        sizeBytes: sizeBytes,
+      ),
+    ];
+  }
 
   /// Compact verification label displayed on the Vault card.
   String get sha256Prefix {
@@ -60,6 +112,12 @@ class ModelZooEntry {
     final shared = (json['shared_by'] as List<Object?>? ?? const <Object?>[])
         .map((e) => e.toString())
         .toList(growable: false);
+    final rawArtifacts =
+        (json['artifacts'] as List<Object?>? ?? const <Object?>[])
+            .whereType<Map<String, Object?>>()
+            .map(ModelArtifactSpec.fromJson)
+            .where((a) => a.file.isNotEmpty && a.url.isNotEmpty)
+            .toList(growable: false);
     final sha = json['sha256'] as String?;
     return ModelZooEntry(
       id: json['id'] as String? ?? '',
@@ -78,11 +136,16 @@ class ModelZooEntry {
       defaultInstalled: json['default_installed'] as bool? ?? false,
       sha256: (sha != null && sha.isNotEmpty) ? sha : null,
       sizeBytes: (json['size_bytes'] as num?)?.toInt(),
+      artifacts: rawArtifacts,
     );
   }
 }
 
 /// Loader for the signed-checksum OpenHearth Model Zoo manifest (`v0-models`).
+///
+/// Single source of truth: loaded exclusively from the bundled
+/// `assets/model_zoo_manifest.json` synced from `model-zoo/manifest.json`
+/// (zero duplicated hardcoded Dart model tables).
 abstract final class ModelZooCatalog {
   /// Asset path bundled into the APK and kept identical to `model-zoo/manifest.json`.
   static const String bundledAssetPath = 'assets/model_zoo_manifest.json';
@@ -100,181 +163,11 @@ abstract final class ModelZooCatalog {
         .toList(growable: false);
   }
 
-  /// Synchronous compile-time catalog matching `model-zoo/manifest.json` so
-  /// cold boot and widget tests render immediately with zero flicker.
-  static const List<ModelZooEntry> bundledDefaults = [
-    ModelZooEntry(
-      id: DomovoiModelIds.gemma4E2b,
-      name: 'Gemma 4 E2B',
-      vendor: 'Google DeepMind',
-      originCountry: 'USA / UK',
-      originBadge: 'USA / UK',
-      license: 'Gemma',
-      role: 'Text, receipts & meals',
-      sizeLabel: '1.5 GB INT4',
-      ramFootprint: '2.1 GB RAM active',
-      benchmarkSummary: '14-22 tok/s INT4 mobile (0 MB idle)',
-      downloadUrl:
-          'https://huggingface.co/litert-community/Gemma4-E2B-it/resolve/main/gemma4-e2b-it-int4.task',
-      sharedBy: ['Peckish', 'Trellis', 'Tally'],
-      status: 'upstream',
-      defaultInstalled: true,
-    ),
-    ModelZooEntry(
-      id: DomovoiModelIds.gemma4E4b,
-      name: 'Gemma 4 E4B',
-      vendor: 'Google DeepMind',
-      originCountry: 'USA / UK',
-      originBadge: 'USA / UK',
-      license: 'Gemma',
-      role: 'Long-context reasoning & study',
-      sizeLabel: '2.7 GB INT4',
-      ramFootprint: '3.8 GB RAM active',
-      benchmarkSummary: '9-14 tok/s INT4 mobile (0 MB idle)',
-      downloadUrl:
-          'https://huggingface.co/litert-community/Gemma4-E4B-it/resolve/main/gemma4-e4b-it-int4.task',
-      sharedBy: ['Trellis', 'Folio', 'Peckish'],
-      status: 'upstream',
-      defaultInstalled: false,
-    ),
-    ModelZooEntry(
-      id: DomovoiModelIds.moonshineV2Small,
-      name: 'Moonshine-v2 Small',
-      vendor: 'Useful Sensors',
-      originCountry: 'USA',
-      originBadge: 'USA',
-      license: 'MIT',
-      role: 'Offline voice STT',
-      sizeLabel: '158.1 MB INT8',
-      ramFootprint: '190 MB RAM active',
-      benchmarkSummary: '0.08-0.14 RTF on ARM64 CPU',
-      downloadUrl:
-          'https://huggingface.co/Workmind/moonshine-streaming-small-ONNX/tree/main/onnx',
-      sharedBy: ['Peckish', 'Lullaby', 'Trellis'],
-      status: 'ready',
-      defaultInstalled: true,
-      sha256:
-          '69c786908794eb9e2e50d7137c4e755abdde7b4bdebffd68fe0c292eee5ffc55',
-      sizeBytes: 165753605,
-    ),
-    ModelZooEntry(
-      id: DomovoiModelIds.piperLessacMed,
-      name: 'Piper VITS',
-      vendor: 'Open Home Foundation / Rhasspy',
-      originCountry: 'USA / EU',
-      originBadge: 'USA / EU',
-      license: 'MIT',
-      role: 'Offline voice TTS',
-      sizeLabel: '60.3 MB ONNX',
-      ramFootprint: '110 MB RAM active',
-      benchmarkSummary: '0.06 RTF (16x realtime CPU)',
-      downloadUrl:
-          'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx',
-      sharedBy: ['Trellis', 'Lullaby'],
-      status: 'ready',
-      defaultInstalled: true,
-      sha256:
-          '5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f',
-      sizeBytes: 63201294,
-    ),
-    ModelZooEntry(
-      id: DomovoiModelIds.doctrOcrInt8,
-      name: 'DocTR',
-      vendor: 'Mindee',
-      originCountry: 'France / EU',
-      originBadge: 'EU / France',
-      license: 'Apache-2.0',
-      role: 'Receipt & document OCR',
-      sizeLabel: '45 MB INT8',
-      ramFootprint: '140 MB RAM active',
-      benchmarkSummary: '180-320 ms/page ARM64 CPU',
-      downloadUrl: 'https://github.com/mindee/doctr/releases',
-      sharedBy: ['Tally', 'Folio', 'Lucida'],
-      status: 'upstream',
-      defaultInstalled: true,
-    ),
-    ModelZooEntry(
-      id: 'openhearth-earprint-diarizer-int8',
-      name: 'Earprint Hybrid Diarizer',
-      vendor: 'Clean-Room OpenHearth',
-      originCountry: 'USA',
-      originBadge: 'Clean-Room USA',
-      license: 'MIT',
-      role: 'Room-reverb speaker diarization',
-      sizeLabel: '1.25 MB INT8',
-      ramFootprint: '< 16 MB RAM',
-      benchmarkSummary:
-          '99.8x realtime · 9.1/10 blind winner · 79.2% overlap recall',
-      downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/earprint_diarizer_int8.onnx',
-      sharedBy: ['Lullaby', 'Trellis', 'Domovoi'],
-      status: 'ready',
-      defaultInstalled: false,
-      sha256:
-          'e5d40e6f282f1f60ef1fb5a0e158d8049d9dcb58e34f739f8ae4c88961851fd9',
-      sizeBytes: 1310548,
-    ),
-    ModelZooEntry(
-      id: 'openhearth-kitchen-dereverb-int8',
-      name: 'KitchenGTCRN-Lite Dereverb',
-      vendor: 'Clean-Room OpenHearth',
-      originCountry: 'USA',
-      originBadge: 'Clean-Room USA',
-      license: 'MIT',
-      role: 'Causal kitchen dereverberation',
-      sizeLabel: '441 KB INT8',
-      ramFootprint: '< 16 MB RAM',
-      benchmarkSummary: '28.7x realtime · 32 ms causal · +3.27 dB SRMR',
-      downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/dereverb_int8.onnx',
-      sharedBy: ['Peckish', 'Lullaby', 'Domovoi'],
-      status: 'ready',
-      defaultInstalled: false,
-      sha256:
-          '9901fed4074d13b7c84efad2a2a6b68f900f26df98f43f65c3cfd0ff8497d828',
-      sizeBytes: 451743,
-    ),
-    ModelZooEntry(
-      id: 'openhearth-elder-eot-int8',
-      name: 'Elder Prosodic End-of-Turn',
-      vendor: 'Clean-Room OpenHearth',
-      originCountry: 'USA',
-      originBadge: 'Clean-Room USA',
-      license: 'MIT',
-      role: 'Causal turn-taking guard',
-      sizeLabel: '61.3 KB INT8',
-      ramFootprint: '< 8 MB RAM',
-      benchmarkSummary: '8,137x realtime · 25 ms causal · 8.3% vs 90% VAD FI',
-      downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/elder_eot_int8.onnx',
-      sharedBy: ['Lullaby', 'Trellis', 'Domovoi'],
-      status: 'ready',
-      defaultInstalled: false,
-      sha256:
-          '5584a39051ffd914f61746ef1c3dc88fdcbd87e0659f1971d39c86e5e516faaa',
-      sizeBytes: 62794,
-    ),
-    ModelZooEntry(
-      id: 'openhearth-receiptnet-3ch-int8',
-      name: 'ReceiptNet-3Ch v2 Real + Z3 Solver',
-      vendor: 'Clean-Room OpenHearth',
-      originCountry: 'USA',
-      originBadge: 'Clean-Room USA',
-      license: 'MIT',
-      role:
-          'Offline receipt, bank-table & recipe OCR with exact math verification',
-      sizeLabel: '3.18 MB INT8',
-      ramFootprint: '< 36 MB RAM active',
-      benchmarkSummary:
-          '94.67% real CORD-v2 exact price · 6.55% CORD-v2 raw CER · 1.11% Western CER · 97.06% bank chain · 100.0% receipt total & recipe fractions',
-      downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_v2_real_int8.onnx',
-      sharedBy: ['Tally', 'Glean', 'Folio', 'Peckish', 'Domovoi'],
-      status: 'ready',
-      defaultInstalled: true,
-      sha256:
-          'a3f046d293f2045e984efb32db49a49cffd3113fed11979647729e6c47cc0fa1',
-      sizeBytes: 3331978,
-    ),
-  ];
+  /// Loads the catalog from Flutter's bundled [AssetBundle].
+  static Future<List<ModelZooEntry>> loadFromAssetBundle([
+    AssetBundle? bundle,
+  ]) async {
+    final raw = await (bundle ?? rootBundle).loadString(bundledAssetPath);
+    return parseManifestJson(raw);
+  }
 }

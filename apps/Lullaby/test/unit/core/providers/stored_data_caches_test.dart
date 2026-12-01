@@ -39,9 +39,8 @@ const _holdNoStoredData = <String, String>{
   'syncSettingsStorageProvider':
       'the store for this phone\'s sync choices, which no backup holds',
   'householdSyncProvider':
-      'sync. A restore is refused while this phone holds a household log '
-          '(ADR-0007); without one there is no loop, no listener and no '
-          'queued write to replay',
+      'sync coordinator; sync-aware restores write through its RecordWriter '
+          'and refresh its snapshot',
   'babyListProvider': _driftWatch,
   'activeBabyProvider': _driftWatch,
   '_activeBabyForCalendarProvider': _driftWatch,
@@ -53,6 +52,7 @@ const _holdNoStoredData = <String, String>{
   'timelineProvider': _driftWatch,
   'allEventsProvider': _driftWatch,
   'activeSleepProvider': _driftWatch,
+  'activeBreastFeedingProvider': _driftWatch,
   'recentFeedingsProvider': _driftWatch,
   'lastFeedingProvider': _driftWatch,
   'recentDiapersProvider': _driftWatch,

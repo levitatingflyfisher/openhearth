@@ -8,7 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/stored_data_caches.dart';
 import 'package:lilt/app/router.dart';
 import 'package:lilt/core/providers/database_provider.dart';
+import 'package:lilt/core/providers/repository_providers.dart';
 import 'package:lilt/core/providers/settings_providers.dart';
+import 'package:lilt/domain/models/name.dart';
 import 'package:lilt/domain/models/ranking.dart';
 import 'package:lilt/domain/repositories/names_repository.dart';
 import 'package:lilt/domain/repositories/session_repository.dart';
@@ -28,25 +30,28 @@ final _refProbe = Provider<Ref>((ref) => ref);
 class NavHarness {
   final AppDatabase db;
   final ProviderContainer container;
+  final NamesRepository namesRepo;
   final SessionRepository sessions;
-  NavHarness._(this.db, this.container, this.sessions);
+  NavHarness._(this.db, this.container, this.namesRepo, this.sessions);
 
   static const names = ['Alexander', 'Beatrice', 'Cyrus', 'Delphine'];
   static String idOf(String display) => '${display.toLowerCase()}-n';
   static List<String> get poolIds => names.map(idOf).toList();
+  static List<Name> get bundledCatalog => [
+        for (final n in names)
+          Name(id: idOf(n), display: n, gender: NameGender.neutral),
+      ];
 
   static Future<NavHarness> create(
       {List<Override> extraOverrides = const []}) async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
-    await db.namesDao.insertNames([
-      for (final n in names)
-        NameEntriesCompanion.insert(
-            id: idOf(n), display: n, gender: 'n', variants: '[]'),
-    ]);
+    final namesRepo =
+        NamesRepository(db.namesDao, initialCatalog: bundledCatalog);
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
+      namesRepositoryProvider.overrideWithValue(namesRepo),
       sharedPreferencesProvider.overrideWithValue(prefs),
       // Backup wiring faked in memory, so Settings (and Home's Finish
       // setup line) settle without a platform channel.
@@ -63,9 +68,9 @@ class NavHarness {
           .overrideWithValue(InMemoryBackupReminderStore()),
       ...extraOverrides,
     ]);
-    final sessions = SessionRepository(
-        db.sessionDao, db.eloMatchesDao, NamesRepository(db.namesDao));
-    return NavHarness._(db, container, sessions);
+    final sessions =
+        SessionRepository(db.sessionDao, db.eloMatchesDao, namesRepo);
+    return NavHarness._(db, container, namesRepo, sessions);
   }
 
   /// A session over [poolIds] where earlier names beat later ones.
@@ -95,8 +100,9 @@ class NavHarness {
   }
 
   /// A couple as the app's hand-off builds it: Partner A ranks, then a
-  /// persisted Partner B session is created from A's. [bRanked] leaves B's
-  /// comparisons recorded (so B is at the "done" screen) but unmarked.
+  /// persisted Partner B session is created in A's shared RankingRound.
+  /// [bRanked] leaves B's comparisons recorded (so B is at the "done" screen)
+  /// but unmarked.
   Future<(String, String)> couple(
       {bool bRanked = true, bool bComplete = true}) async {
     final a = await rankedSession(label: 'Partner A');
@@ -105,6 +111,10 @@ class NavHarness {
     if (bComplete) await sessions.markComplete(b.id);
     return (a, b.id);
   }
+
+  /// Returns the shared [roundId] for [sessionId].
+  Future<String> roundIdOf(String sessionId) async =>
+      (await sessions.getSession(sessionId))!.roundId;
 
   /// The data now, as the plaintext an export writes.
   Future<Uint8List> backup() => LiltBackupSerializer(db).dumpAll();

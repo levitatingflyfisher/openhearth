@@ -491,8 +491,8 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
         ),
       const Divider(height: 32),
       Text(
-        'While sync is on, restoring a backup file is turned off: it would '
-        'replace both phones’ records at once.',
+        'Restoring a backup file while sync is on updates the household log '
+        'so every synced phone receives the restored records.',
         style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
       ),
       const SizedBox(height: 16),

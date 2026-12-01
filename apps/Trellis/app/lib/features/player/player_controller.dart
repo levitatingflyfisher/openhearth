@@ -1380,6 +1380,7 @@ class PlayerController extends ChangeNotifier {
         segmentIdx: pos.segmentIdx,
         wordIdx: 0,
         lastModality: 'listen',
+        audioMs: tMs,
         readAtMs: readAtMs,
       );
     } else {

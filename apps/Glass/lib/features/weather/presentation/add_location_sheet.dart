@@ -64,8 +64,8 @@ class _AddLocationSheetState extends ConsumerState<AddLocationSheet> {
   }
 
   Future<void> _addPlace(GeoPlace p) async {
-    final precision = ref.read(settingsProvider).precision;
-    // Round at the boundary — only the coarse cell is ever stored or queried.
+    final precision = (await ref.read(settingsProvider.future)).precision;
+    // Round at the boundary so only the coarse cell is ever stored or queried.
     final (lat, lon) = roundForPrecision(p.latitude, p.longitude, precision);
     await ref.read(locationsRepositoryProvider).add(
           label: p.name,
@@ -90,7 +90,7 @@ class _AddLocationSheetState extends ConsumerState<AddLocationSheet> {
         }
         return;
       }
-      final precision = ref.read(settingsProvider).precision;
+      final precision = (await ref.read(settingsProvider.future)).precision;
       final (lat, lon) = roundForPrecision(fix.lat, fix.lon, precision);
       await ref.read(locationsRepositoryProvider).upsertCurrent(
             label: 'My location',
@@ -109,7 +109,7 @@ class _AddLocationSheetState extends ConsumerState<AddLocationSheet> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final cs = Theme.of(context).colorScheme;
-    final precision = ref.watch(settingsProvider).precision;
+    final precision = ref.watch(currentSettingsProvider).precision;
     return Padding(
       padding: EdgeInsets.fromLTRB(
           16, 0, 16, 16 + MediaQuery.of(context).viewInsets.bottom),

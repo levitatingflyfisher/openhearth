@@ -2,24 +2,26 @@ package com.openhearth.domovoi.service
 
 import android.app.Service
 import android.content.ComponentCallbacks2
-import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SharedMemory
-import com.openhearth.domovoi.MainActivity
 import com.openhearth.domovoi.ipc.IDomovoi
 import com.openhearth.domovoi.ipc.IDomovoiStreamCallback
+import com.openhearth.domovoi.state.DomovoiStateStore
+import com.openhearth.domovoi.vault.ModelVaultInspector
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Local-only inference service running in the isolated `:inference` process.
  *
- * Manages shared non-Chinese models (Gemma 4 E2B, Moonshine-v2 Small, Piper VITS,
- * DocTR) with a 60-second LRU idle unload timer and onTrimMemory immediate release
- * so idle memory stays at 0 MB.
+ * Inspects real SHA-256-verified weight files in `filesDir/models/` and honest
+ * native runtime availability. Never returns placeholder "ready" completions
+ * when weights or native ONNX/LiteRT runtimes are absent.
  */
 class DomovoiLocalService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -34,8 +36,20 @@ class DomovoiLocalService : Service() {
         override fun getProtocolVersion(): Int = 1
 
         override fun getStatusJson(): String {
-            val models = residentModels.keys.joinToString(",") { "\"$it\"" }
-            return """{"installed":true,"process":":inference","mode":"LOCAL_ONLY","rssMb":${residentMb.get()},"idleUnloadSec":60,"residentModels":[$models]}"""
+            val artifacts = ModelVaultInspector.listInstalledArtifacts(applicationContext)
+            val payload = JSONObject().apply {
+                put("installed", true)
+                put("process", ":inference")
+                put("mode", "LOCAL_ONLY")
+                put("rssMb", residentMb.get())
+                put("idleUnloadSec", 60)
+                put("lastTrimLevel", DomovoiStateStore.getLastTrimLevel(applicationContext))
+                put("onnxRuntimeAvailable", ModelVaultInspector.isOnnxRuntimeAvailable())
+                put("litertRuntimeAvailable", ModelVaultInspector.isLiteRtRuntimeAvailable())
+                put("residentModels", JSONArray(residentModels.keys.toList()))
+                put("installedFiles", JSONArray(artifacts.map { it.fileName }))
+            }
+            return payload.toString()
         }
 
         override fun completeText(
@@ -48,20 +62,37 @@ class DomovoiLocalService : Service() {
             approvalToken: String?,
             callback: IDomovoiStreamCallback?,
         ) {
+            val req = requestId ?: ""
             if (routePolicy != 0) {
                 callback?.onError(
-                    requestId ?: "",
+                    req,
                     "LOCAL_ONLY_PROCESS",
                     "Local inference process refuses non-local route policies.",
                 )
                 return
             }
-            val chosenModel = modelId ?: "gemma4-e2b-it-int4"
-            touchModel(chosenModel, 0)
-            callback?.onComplete(
-                requestId ?: "",
-                "Local model $chosenModel ready (${prompt?.length ?: 0} chars).",
-                """{"modelId":"$chosenModel","routeUsed":"LOCAL_ONLY","rssMb":${residentMb.get()}}""",
+            val chosenModel = modelId?.takeIf { it.isNotBlank() } ?: "gemma4-e2b-it-int4"
+            val check = ModelVaultInspector.checkModelInstalled(applicationContext, chosenModel)
+            if (!check.installed) {
+                callback?.onError(
+                    req,
+                    "MODEL_NOT_INSTALLED",
+                    buildMissingModelMessage(check),
+                )
+                return
+            }
+            if (!ModelVaultInspector.isLiteRtRuntimeAvailable()) {
+                callback?.onError(
+                    req,
+                    "RUNTIME_UNAVAILABLE",
+                    "Verified weights for '$chosenModel' are on disk, but the native LiteRT LLM runtime is not linked in this build.",
+                )
+                return
+            }
+            callback?.onError(
+                req,
+                "RUNTIME_UNINITIALIZED",
+                "Native LiteRT session runner is not configured for '$chosenModel'.",
             )
         }
 
@@ -74,14 +105,32 @@ class DomovoiLocalService : Service() {
             pixelFormat: String?,
             clearanceZone: Int,
         ): String {
-            if (imageShm == null) return ""
-            touchModel("doctr-crnn-mobilenet-v3-int8", 0)
-            val buffer = imageShm.mapReadOnly()
+            if (imageShm == null || byteLength <= 0) {
+                throw IllegalArgumentException("INVALID_ARGS: imageShm must contain non-empty image bytes.")
+            }
             try {
-                val safeBytes = minOf(byteLength, buffer.remaining())
-                return "DocTR local OCR ready ($safeBytes bytes, ${width}x$height ${pixelFormat ?: "jpeg"})."
+                val receiptNetCheck = ModelVaultInspector.checkModelInstalled(
+                    applicationContext,
+                    "openhearth-receiptnet-3ch-int8",
+                )
+                val doctrCheck = ModelVaultInspector.checkModelInstalled(
+                    applicationContext,
+                    "doctr-crnn-mobilenet-v3-int8",
+                )
+                if (!receiptNetCheck.installed && !doctrCheck.installed) {
+                    throw IllegalStateException(
+                        "MODEL_NOT_INSTALLED: No verified local OCR weights found in filesDir/models/.",
+                    )
+                }
+                if (!ModelVaultInspector.isOnnxRuntimeAvailable()) {
+                    throw UnsupportedOperationException(
+                        "RUNTIME_UNAVAILABLE: OCR weights are present on disk, but native ONNX Runtime is not linked in this build.",
+                    )
+                }
+                throw UnsupportedOperationException(
+                    "RUNTIME_UNINITIALIZED: Native ONNX OCR session runner is not configured in this build.",
+                )
             } finally {
-                SharedMemory.unmap(buffer)
                 imageShm.close()
             }
         }
@@ -93,9 +142,25 @@ class DomovoiLocalService : Service() {
             optionalTextQuery: String?,
             clearanceZone: Int,
         ): FloatArray {
-            imageShm?.close()
-            touchModel("siglip2-base-patch16-int8", 0)
-            return FloatArray(0)
+            try {
+                val check = ModelVaultInspector.checkModelInstalled(
+                    applicationContext,
+                    "siglip2-base-patch16-int8",
+                )
+                if (!check.installed) {
+                    throw IllegalStateException("MODEL_NOT_INSTALLED: ${buildMissingModelMessage(check)}")
+                }
+                if (!ModelVaultInspector.isOnnxRuntimeAvailable()) {
+                    throw UnsupportedOperationException(
+                        "RUNTIME_UNAVAILABLE: Embedding weights are present, but native ONNX Runtime is not linked in this build.",
+                    )
+                }
+                throw UnsupportedOperationException(
+                    "RUNTIME_UNINITIALIZED: Native ONNX embedding session runner is not configured in this build.",
+                )
+            } finally {
+                imageShm?.close()
+            }
         }
 
         override fun transcribeLocalPcm16(
@@ -105,13 +170,26 @@ class DomovoiLocalService : Service() {
             sampleRateHz: Int,
             languageHint: String?,
         ): String {
-            if (pcmShm == null) return ""
-            touchModel("moonshine-v2-small-int8", 0)
-            val buffer = pcmShm.mapReadOnly()
+            if (pcmShm == null || sampleCount <= 0) {
+                throw IllegalArgumentException("INVALID_ARGS: pcmShm must contain non-empty audio samples.")
+            }
             try {
-                return "Moonshine-v2 local STT ready ($sampleCount samples @ ${sampleRateHz}Hz)."
+                val check = ModelVaultInspector.checkModelInstalled(
+                    applicationContext,
+                    "moonshine-v2-small-int8",
+                )
+                if (!check.installed) {
+                    throw IllegalStateException("MODEL_NOT_INSTALLED: ${buildMissingModelMessage(check)}")
+                }
+                if (!ModelVaultInspector.isOnnxRuntimeAvailable()) {
+                    throw UnsupportedOperationException(
+                        "RUNTIME_UNAVAILABLE: Moonshine STT weights are present, but native ONNX Runtime is not linked in this build.",
+                    )
+                }
+                throw UnsupportedOperationException(
+                    "RUNTIME_UNINITIALIZED: Native ONNX STT session runner is not configured in this build.",
+                )
             } finally {
-                SharedMemory.unmap(buffer)
                 pcmShm.close()
             }
         }
@@ -122,11 +200,27 @@ class DomovoiLocalService : Service() {
             speakingRate: Float,
             callback: IDomovoiStreamCallback?,
         ) {
-            touchModel("piper-lessac-medium-onnx", 0)
-            callback?.onComplete(
-                requestId ?: "",
-                "Piper VITS TTS ready.",
-                """{"modelId":"piper-lessac-medium-onnx","routeUsed":"LOCAL_ONLY"}""",
+            val req = requestId ?: ""
+            val check = ModelVaultInspector.checkModelInstalled(
+                applicationContext,
+                "piper-lessac-medium-onnx",
+            )
+            if (!check.installed) {
+                callback?.onError(req, "MODEL_NOT_INSTALLED", buildMissingModelMessage(check))
+                return
+            }
+            if (!ModelVaultInspector.isOnnxRuntimeAvailable()) {
+                callback?.onError(
+                    req,
+                    "RUNTIME_UNAVAILABLE",
+                    "Piper VITS weights are present, but native ONNX Runtime is not linked in this build.",
+                )
+                return
+            }
+            callback?.onError(
+                req,
+                "RUNTIME_UNINITIALIZED",
+                "Native ONNX TTS session runner is not configured in this build.",
             )
         }
 
@@ -149,10 +243,7 @@ class DomovoiLocalService : Service() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             unloadAllModels()
         }
-        getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt(MainActivity.KEY_LAST_TRIM, level)
-            .apply()
+        DomovoiStateStore.setLastTrimLevel(applicationContext, level)
     }
 
     override fun onDestroy() {
@@ -160,12 +251,11 @@ class DomovoiLocalService : Service() {
         super.onDestroy()
     }
 
-    private fun touchModel(modelId: String, estimatedMb: Int) {
-        residentModels[modelId] = estimatedMb
-        val total = residentModels.values.sum()
-        residentMb.set(total)
-        persistResidentMb(total)
-        scheduleIdleUnload()
+    private fun buildMissingModelMessage(check: ModelVaultInspector.ModelInstallCheck): String {
+        if (check.mismatchedFiles.isNotEmpty()) {
+            return "Model '${check.modelId}' failed SHA-256 integrity verification for: ${check.mismatchedFiles.joinToString(", ")}."
+        }
+        return "Model '${check.modelId}' is not installed in filesDir/models/ (missing: ${check.missingFiles.joinToString(", ")})."
     }
 
     private fun scheduleIdleUnload() {
@@ -177,14 +267,7 @@ class DomovoiLocalService : Service() {
         mainHandler.removeCallbacks(idleUnloadRunnable)
         residentModels.clear()
         residentMb.set(0)
-        persistResidentMb(0)
-    }
-
-    private fun persistResidentMb(mb: Int) {
-        getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt(MainActivity.KEY_RESIDENT_MB, mb)
-            .apply()
+        DomovoiStateStore.setResidentMb(applicationContext, 0)
     }
 
     companion object {

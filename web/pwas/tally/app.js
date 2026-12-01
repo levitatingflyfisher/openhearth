@@ -3,6 +3,8 @@
 
   const DB_NAME = 'openhearth_tally_v1';
   const DB_VERSION = 1;
+  const APP_ID = 'tally';
+  const OHBK = globalThis.OpenHearthOhbk;
   const CATEGORIES = [
     { id: 'groceries', label: 'Groceries', account: 'expenses:groceries' },
     { id: 'dining', label: 'Dining', account: 'expenses:dining' },
@@ -592,7 +594,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
-  async function exportOhbkBackup() {
+  async function buildBackupPayload() {
     const out = [];
     for (const r of receipts) {
       const copy = { ...r, photoBlob: undefined };
@@ -602,37 +604,123 @@
       }
       out.push(copy);
     }
-    const payload = {
-      format: 'openhearth-tally-ohbk',
-      version: 1,
-      exportedAt: new Date().toISOString(),
+    return {
       receipts: out
     };
-    triggerDownload(new Blob([JSON.stringify(payload)], { type: 'application/json' }), `tally-receipts-${todayIso()}.ohbk.json`);
-    showToast('Exported Tally .ohbk.json backup');
   }
 
-  async function restoreOhbkBackup(file) {
-    if (!file) return;
+  async function applyRestoredPayload(payload) {
+    if (!payload || !Array.isArray(payload.receipts)) {
+      throw new Error('Missing receipts list in backup payload.');
+    }
+    for (const item of payload.receipts) {
+      const rec = { ...item };
+      if (item.photoB64) {
+        rec.photoBlob = new Blob([b64ToBytes(item.photoB64)], { type: item.photoMime || 'image/jpeg' });
+      }
+      delete rec.photoB64;
+      delete rec.photoMime;
+      await idbPut('receipts', rec);
+    }
+    await reloadState();
+    return payload.receipts.length;
+  }
+
+  async function exportEncryptedOhbk() {
+    const mode = $('backup-mode').value;
+    const secret = ($('backup-secret').value || '').trim();
+    if (!secret) {
+      showToast(mode === 'phrase' ? 'Enter your 12 or 24-word recovery phrase first.' : 'Enter a backup passphrase (min 4 characters) first.');
+      return;
+    }
     try {
-      const parsed = JSON.parse(await file.text());
-      if (parsed.format !== 'openhearth-tally-ohbk' || !Array.isArray(parsed.receipts)) {
-        showToast('Not a valid Tally backup file.');
+      const payload = await buildBackupPayload();
+      const { bytes, mime } = await OHBK.encryptBackupBlob({
+        appId: APP_ID,
+        schemaVersion: 1,
+        payload,
+        mode,
+        secret
+      });
+      const filename = OHBK.makeEncryptedBackupFilename('tally-receipts', todayIso());
+      triggerDownload(new Blob([bytes], { type: mime }), filename);
+      $('backup-secret').value = '';
+      showToast(`Exported encrypted binary backup (${filename})`);
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Encrypted backup failed.');
+    }
+  }
+
+  async function restoreEncryptedOhbk(file) {
+    if (!file) return;
+    const secret = ($('backup-secret').value || '').trim();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const header = OHBK.inspectOhbkHeader(bytes);
+      if (!header.isOhbk) {
+        showToast('Not an encrypted binary .ohbk file. Use Import Plaintext JSON (.json) for unencrypted exports.');
         return;
       }
-      for (const item of parsed.receipts) {
-        const rec = { ...item };
-        if (item.photoB64) {
-          rec.photoBlob = new Blob([b64ToBytes(item.photoB64)], { type: item.photoMime || 'image/jpeg' });
-        }
-        delete rec.photoB64;
-        delete rec.photoMime;
-        await idbPut('receipts', rec);
+      if (!secret) {
+        showToast(
+          header.suite === OHBK.OHBK_SUITE_CHACHA20_POLY1305
+            ? 'Enter your 12 or 24-word recovery phrase above, then select the .ohbk file.'
+            : 'Enter your backup passphrase above, then select the .ohbk file.'
+        );
+        return;
       }
-      await reloadState();
-      showToast(`Restored ${parsed.receipts.length} receipts`);
+      const { payload } = await OHBK.decryptBackupBlob({
+        bytes,
+        expectedAppId: APP_ID,
+        maxSchemaVersion: 1,
+        secret
+      });
+      const count = await applyRestoredPayload(payload);
+      $('backup-secret').value = '';
+      showToast(`Decrypted and restored ${count} receipts from .ohbk`);
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Could not decrypt .ohbk backup.');
+    }
+  }
+
+  async function exportPlaintextJson() {
+    const payload = await buildBackupPayload();
+    const doc = {
+      format: 'openhearth-tally-plaintext-json',
+      encrypted: false,
+      warning: 'UNENCRYPTED PLAINTEXT EXPORT. Do not share or store in untrusted cloud storage.',
+      app: APP_ID,
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      ...payload
+    };
+    const filename = OHBK.makePlaintextExportFilename('tally-receipts', todayIso());
+    triggerDownload(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }), filename);
+    showToast(`Exported UNENCRYPTED plaintext JSON (${filename})`);
+  }
+
+  async function importPlaintextJson(file) {
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (OHBK.hasOhbkMagic(bytes)) {
+        showToast('This is an encrypted binary .ohbk file. Use Restore Encrypted Backup (.ohbk) above.');
+        return;
+      }
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      const payload = parsed && parsed.app === APP_ID && parsed.payload ? parsed.payload : parsed;
+      const validFormat =
+        (parsed && parsed.app === APP_ID) ||
+        (parsed && parsed.format === 'openhearth-tally-plaintext-json') ||
+        (parsed && parsed.format === 'openhearth-tally-ohbk');
+      if (!validFormat || !Array.isArray(payload.receipts)) {
+        showToast('Not a valid Tally plaintext JSON file.');
+        return;
+      }
+      const count = await applyRestoredPayload(payload);
+      showToast(`Imported ${count} receipts from plaintext JSON`);
     } catch (_) {
-      showToast('Could not read backup file.');
+      showToast('Could not read plaintext JSON file.');
     }
   }
 
@@ -764,9 +852,23 @@
       await requestPersistenceOnce(true);
       showToast('Checked persistent storage');
     });
-    $('export-ohbk-btn').addEventListener('click', exportOhbkBackup);
-    $('restore-input').addEventListener('change', async (e) => {
-      await restoreOhbkBackup(e.target.files[0]);
+    $('backup-mode').addEventListener('change', (e) => {
+      const isPhrase = e.target.value === 'phrase';
+      $('backup-secret-label').textContent = isPhrase
+        ? '12 or 24-Word Recovery Phrase'
+        : 'Backup Passphrase (min 4 characters)';
+      $('backup-secret').placeholder = isPhrase
+        ? 'Enter your 12 or 24-word recovery phrase'
+        : 'Enter a strong backup passphrase';
+    });
+    $('export-ohbk-btn').addEventListener('click', exportEncryptedOhbk);
+    $('restore-ohbk-input').addEventListener('change', async (e) => {
+      await restoreEncryptedOhbk(e.target.files[0]);
+      e.target.value = '';
+    });
+    $('export-json-btn').addEventListener('click', exportPlaintextJson);
+    $('restore-json-input').addEventListener('change', async (e) => {
+      await importPlaintextJson(e.target.files[0]);
       e.target.value = '';
     });
   }

@@ -14,6 +14,7 @@ import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/sanctuary_backup/backup_config.dart';
 import 'package:sundial/features/sanctuary_backup/data/backup_serializer.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/session_undo.dart';
 import 'package:sundial/features/timer/domain/timer_state.dart';
 import 'package:sundial/features/timer/presentation/timer_notifier.dart';
@@ -52,6 +53,7 @@ Session _session(String id, String? profileId) => Session(
       notes: null,
       dateDay: '2026-04-01',
       profileId: profileId,
+      scope: SessionScope.inferFromProfileId(profileId),
       locationLabel: null,
       lat: null,
       lng: null,

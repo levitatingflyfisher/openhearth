@@ -1,6 +1,7 @@
 // lib/features/sessions/data/sessions_dao.dart
 import 'package:drift/drift.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 
 part 'sessions_dao.drift.dart';
 
@@ -14,8 +15,16 @@ class SessionsDao extends DatabaseAccessor<AppDatabase>
             ..orderBy([(t) => OrderingTerm.desc(t.startTime)]))
           .watch();
 
-  Future<void> upsert(SessionsCompanion companion) =>
-      into(sessions).insertOnConflictUpdate(companion);
+  Future<void> upsert(SessionsCompanion companion) {
+    // Keep scope consistent when callers insert via companion without an
+    // explicit scope (for example profileId set -> 'profile').
+    final normalized = !companion.scope.present &&
+            companion.profileId.present &&
+            companion.profileId.value != null
+        ? companion.copyWith(scope: const Value(SessionScope.profile))
+        : companion;
+    return into(sessions).insertOnConflictUpdate(normalized);
+  }
 
   Future<int> deleteById(String id) =>
       (delete(sessions)..where((t) => t.id.equals(id))).go();
@@ -57,30 +66,34 @@ class SessionsDao extends DatabaseAccessor<AppDatabase>
   Stream<List<Session>> watchForDay(String dateDay) =>
       (select(sessions)..where((t) => t.dateDay.equals(dateDay))).watch();
 
-  /// Returns sessions for [profileId], or all sessions when [profileId] is null.
+  /// Returns sessions for [profileId] plus shared household sessions,
+  /// or all sessions (including unassigned) when [profileId] is null.
   Stream<List<Session>> watchAllFiltered(String? profileId) {
     if (profileId == null) return watchAll();
     return (select(sessions)
-          ..where((t) => t.profileId.equals(profileId) | t.profileId.isNull())
+          ..where((t) =>
+              t.profileId.equals(profileId) |
+              t.scope.equals(SessionScope.household))
           ..orderBy([(t) => OrderingTerm.desc(t.startTime)]))
         .watch();
   }
 
-  /// Profile-filtered seconds for a day. null = all profiles combined.
+  /// Profile-filtered seconds for a day. null = all sessions combined.
   Stream<int> watchSecondsForDayFiltered(String dateDay, String? profileId) {
     final s = sessions.durationSecs.sum();
     final q = selectOnly(sessions)
       ..addColumns([s])
       ..where(sessions.dateDay.equals(dateDay));
     if (profileId != null) {
-      q.where(sessions.profileId.equals(profileId) | sessions.profileId.isNull());
+      q.where(sessions.profileId.equals(profileId) |
+          sessions.scope.equals(SessionScope.household));
     }
     return q.map((r) => r.read(s) ?? 0).watchSingle();
   }
 
   /// Profile-filtered seconds for a year-month (e.g. '2026-03'). null = all
-  /// profiles combined. A per-profile view also includes null-profile
-  /// (Everyone) sessions so shared time is visible from every member's view.
+  /// sessions combined. A per-profile view includes shared household
+  /// (Everyone) sessions, never unassigned sessions from deleted profiles.
   Stream<int> watchSecondsForYearMonthFiltered(
     String yearMonth,
     String? profileId,
@@ -90,36 +103,45 @@ class SessionsDao extends DatabaseAccessor<AppDatabase>
       ..addColumns([s])
       ..where(sessions.dateDay.like('$yearMonth%'));
     if (profileId != null) {
-      q.where(sessions.profileId.equals(profileId) | sessions.profileId.isNull());
+      q.where(sessions.profileId.equals(profileId) |
+          sessions.scope.equals(SessionScope.household));
     }
     return q.map((r) => r.read(s) ?? 0).watchSingle();
   }
 
-  /// Profile-filtered seconds for a year. null = all profiles combined.
+  /// Profile-filtered seconds for a year. null = all sessions combined.
   Stream<int> watchSecondsForYearFiltered(String year, String? profileId) {
     final s = sessions.durationSecs.sum();
     final q = selectOnly(sessions)
       ..addColumns([s])
       ..where(sessions.dateDay.like('$year%'));
     if (profileId != null) {
-      q.where(sessions.profileId.equals(profileId) | sessions.profileId.isNull());
+      q.where(sessions.profileId.equals(profileId) |
+          sessions.scope.equals(SessionScope.household));
     }
     return q.map((r) => r.read(s) ?? 0).watchSingle();
   }
 
-  /// Profile-filtered all-time seconds. null = all profiles combined.
+  /// Profile-filtered all-time seconds. null = all sessions combined.
   Stream<int> watchAllTimeSecondsFiltered(String? profileId) {
     final s = sessions.durationSecs.sum();
     final q = selectOnly(sessions)..addColumns([s]);
     if (profileId != null) {
-      q.where(sessions.profileId.equals(profileId) | sessions.profileId.isNull());
+      q.where(sessions.profileId.equals(profileId) |
+          sessions.scope.equals(SessionScope.household));
     }
     return q.map((r) => r.read(s) ?? 0).watchSingle();
   }
 
-  Future<void> clearProfileId(String profileId) => (update(sessions)
+  /// Marks every session owned by [profileId] as unassigned before the profile
+  /// row is deleted, preserving historical totals without colliding with
+  /// shared household ("Everyone") sessions.
+  Future<void> markUnassignedForProfile(String profileId) => (update(sessions)
         ..where((t) => t.profileId.equals(profileId)))
-      .write(const SessionsCompanion(profileId: Value(null)));
+      .write(const SessionsCompanion(
+        profileId: Value(null),
+        scope: Value(SessionScope.unassigned),
+      ));
 
   Future<List<String>> sessionIdsForProfile(String profileId) async =>
       [
@@ -130,6 +152,10 @@ class SessionsDao extends DatabaseAccessor<AppDatabase>
       ];
 
   Future<void> setProfileId(List<String> ids, String profileId) =>
-      (update(sessions)..where((t) => t.id.isIn(ids)))
-          .write(SessionsCompanion(profileId: Value(profileId)));
+      (update(sessions)..where((t) => t.id.isIn(ids))).write(
+        SessionsCompanion(
+          profileId: Value(profileId),
+          scope: const Value(SessionScope.profile),
+        ),
+      );
 }

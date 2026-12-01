@@ -4,15 +4,14 @@ import 'package:go_router/go_router.dart';
 import 'package:lilt/core/providers/repository_providers.dart';
 import 'package:lilt/core/providers/retry_policy.dart';
 import 'package:lilt/domain/models/shortlist_entry.dart';
-import 'package:share_plus/share_plus.dart' show Share;
+import 'package:share_plus/share_plus.dart' show ShareParams, SharePlus;
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:lilt/app/theme_toggle.dart';
 
-/// Public so other screens (and the post-restore invalidation set — see
-/// main.dart's sanctuaryBackupConfigProvider override) can refresh it after
-/// mutations, matching allSessionsProvider's convention.
-final shortlistEntriesProvider = FutureProvider<List<ShortlistEntry>>((ref) {
-  return ref.watch(shortlistRepositoryProvider).getAll();
+/// Reactive stream of shortlisted names backed by Drift `.watch()`, so
+/// additions, removals, edits, and backup restores propagate automatically.
+final shortlistEntriesProvider = StreamProvider<List<ShortlistEntry>>((ref) {
+  return ref.watch(shortlistRepositoryProvider).watchAll();
 }, retry: noAutoRetry);
 
 class ShortlistScreen extends ConsumerStatefulWidget {
@@ -36,12 +35,10 @@ class _ShortlistScreenState extends ConsumerState<ShortlistScreen> {
   Future<void> _remove(ShortlistEntry entry) async {
     final repo = ref.read(shortlistRepositoryProvider);
     await repo.remove(entry.id);
-    ref.invalidate(shortlistEntriesProvider);
     _undo.show(
       message: 'Removed ${entry.name.display}',
       onUndo: () async {
         await repo.restore(entry);
-        ref.invalidate(shortlistEntriesProvider);
       },
     );
   }
@@ -97,7 +94,7 @@ class _ShortlistScreenState extends ConsumerState<ShortlistScreen> {
       final note = e.note?.isNotEmpty == true ? ': ${e.note}' : '';
       return '${e.name.display}$note';
     }).join('\n');
-    Share.share('Our shortlist:\n$text');
+    SharePlus.instance.share(ShareParams(text: 'Our shortlist:\n$text'));
   }
 }
 
@@ -164,7 +161,6 @@ class _ShortlistBody extends ConsumerWidget {
       await ref
           .read(shortlistRepositoryProvider)
           .updateNote(entry.id, result.isEmpty ? null : result);
-      ref.invalidate(shortlistEntriesProvider);
     }
     controller.dispose();
   }

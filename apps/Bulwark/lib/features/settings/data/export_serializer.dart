@@ -82,30 +82,65 @@ class BulwarkExport {
         'shopping': shopping.map(_shoppingToJson).toList(),
       };
 
-  // A hand-edited export with an unknown enum name or malformed date makes
-  // the `.byName`/`DateTime.parse` calls below throw — left unguarded here
-  // on purpose: fromJson is the strict path, still exercised only by the
-  // round-trip test with self-produced JSON. The encrypted-backup restore
-  // feature (SANCTUARY-BRIEF §4.W2) is the "import feature" the old comment
-  // deferred hardening to; it uses [fromJsonLenient] below instead, which
-  // skips and reports malformed individual rows rather than throwing.
+  // Strict parser: throws [FormatException] on any malformed top-level shape,
+  // unknown enum value, invalid timestamp, or wrong field type. Used by both
+  // round-trip verification and encrypted backup restore (fail-closed before
+  // wiping live tables).
   factory BulwarkExport.fromJson(String source) {
-    final map = jsonDecode(source) as Map<String, dynamic>;
-    final profileJson = map['profile'] as Map<String, dynamic>?;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(source);
+    } on Object catch (e) {
+      throw FormatException('Invalid JSON payload: $e');
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Export payload is not a JSON object');
+    }
+    final map = decoded;
+
+    Profile? profile;
+    final rawProfile = map['profile'];
+    if (rawProfile != null) {
+      if (rawProfile is! Map<String, dynamic>) {
+        throw const FormatException("Export section 'profile' is not an object");
+      }
+      try {
+        profile = _profileFromJson(rawProfile);
+      } on Object catch (e) {
+        throw FormatException('Malformed profile: $e');
+      }
+    }
+
+    List<T> parseStrictList<T>(
+      String key,
+      T Function(Map<String, dynamic>) parseRow,
+    ) {
+      final raw = map[key];
+      if (raw == null) return const [];
+      if (raw is! List) {
+        throw FormatException("Export section '$key' is not a list");
+      }
+      final out = <T>[];
+      for (var i = 0; i < raw.length; i++) {
+        final item = raw[i];
+        if (item is! Map<String, dynamic>) {
+          throw FormatException("Malformed row at $key[$i]: expected object");
+        }
+        try {
+          out.add(parseRow(item));
+        } on Object catch (e) {
+          throw FormatException('Malformed row at $key[$i]: $e');
+        }
+      }
+      return out;
+    }
+
     return BulwarkExport(
-      profile: profileJson == null ? null : _profileFromJson(profileJson),
-      habits: (map['habits'] as List)
-          .map((e) => _habitFromJson(e as Map<String, dynamic>))
-          .toList(),
-      checkins: (map['checkins'] as List)
-          .map((e) => _checkinFromJson(e as Map<String, dynamic>))
-          .toList(),
-      pulses: (map['pulses'] as List)
-          .map((e) => _pulseFromJson(e as Map<String, dynamic>))
-          .toList(),
-      shopping: (map['shopping'] as List)
-          .map((e) => _shoppingFromJson(e as Map<String, dynamic>))
-          .toList(),
+      profile: profile,
+      habits: parseStrictList('habits', _habitFromJson),
+      checkins: parseStrictList('checkins', _checkinFromJson),
+      pulses: parseStrictList('pulses', _pulseFromJson),
+      shopping: parseStrictList('shopping', _shoppingFromJson),
       createdAt: _stampOrNull(map['createdAt']),
     );
   }
@@ -225,7 +260,7 @@ Map<String, dynamic> _habitToJson(HabitState s) => {
       'activatedAt': s.activatedAt?.toIso8601String(),
       'graduatedAt': s.graduatedAt?.toIso8601String(),
       'triggerAnchorOverride': s.triggerAnchorOverride,
-      'reminderEnabled': s.reminderEnabled,
+      'forgotNudgeAckAt': s.forgotNudgeAckAt?.toIso8601String(),
       'createdAt': s.createdAt.toIso8601String(),
     };
 
@@ -236,7 +271,7 @@ HabitState _habitFromJson(Map<String, dynamic> m) => HabitState(
       activatedAt: _dateOrNull(m['activatedAt']),
       graduatedAt: _dateOrNull(m['graduatedAt']),
       triggerAnchorOverride: m['triggerAnchorOverride'] as String?,
-      reminderEnabled: m['reminderEnabled'] as bool,
+      forgotNudgeAckAt: _dateOrNull(m['forgotNudgeAckAt']),
       createdAt: DateTime.parse(m['createdAt'] as String),
     );
 

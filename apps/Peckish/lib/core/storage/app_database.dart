@@ -130,7 +130,7 @@ class SavedMeals extends Table with SyncColumns {
 }
 
 @DataClassName('SavedMealItemRow')
-class SavedMealItems extends Table {
+class SavedMealItems extends Table with SyncColumns {
   TextColumn get id => text()();
   TextColumn get mealId => text().references(SavedMeals, #id)();
   IntColumn get position => integer()();
@@ -175,7 +175,7 @@ class Recipes extends Table with SyncColumns {
 /// (Named `line` in storage — a column getter called `text` would shadow
 /// drift's own `text()` builder.)
 @DataClassName('RecipeIngredientRow')
-class RecipeIngredients extends Table {
+class RecipeIngredients extends Table with SyncColumns {
   TextColumn get id => text()();
   TextColumn get recipeId => text().references(Recipes, #id)();
   IntColumn get position => integer()();
@@ -216,13 +216,19 @@ class PlanEntries extends Table with SyncColumns {
   Set<Column> get primaryKey => {id};
 }
 
-/// The grocery list — generated projection of the plan + manual adds.
+/// The grocery list: derived plan projection plus manual items, with
+/// shopping-trip actions (checked, dismissed) tracked under an independent
+/// causal stamp (tripHlc/tripNodeId) so plan regeneration never overwrites
+/// what a shopper already checked off or dismissed.
 @DataClassName('GroceryItemRow')
 class GroceryItems extends Table with SyncColumns {
   TextColumn get id => text()();
   TextColumn get name => text()();
   IntColumn get aisle => intEnum<GroceryAisleDb>()();
   BoolColumn get checked => boolean().withDefault(const Constant(false))();
+  BoolColumn get dismissed => boolean().withDefault(const Constant(false))();
+  TextColumn get tripHlc => text().nullable()();
+  TextColumn get tripNodeId => text().nullable()();
   BoolColumn get manual => boolean().withDefault(const Constant(false))();
   TextColumn get sourceRecipeId => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
@@ -318,7 +324,7 @@ class AppDatabase extends _$AppDatabase {
             ));
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   /// Wipe every user-data table in one transaction — the "Erase all data"
   /// path. Leaves the key→value shell prefs (theme) in place. This list grows
@@ -405,6 +411,43 @@ class AppDatabase extends _$AppDatabase {
             // backfill — foods saved before this release never recorded
             // one, and they keep working exactly as they did.
             await _addColumnIfMissing(m, customFoods, customFoods.barcode);
+          }
+          if (from < 6) {
+            // v6: per-child CRDT columns on saved_meal_items and
+            // recipe_ingredients for item-level sync merge, plus independent
+            // shopping-trip state columns on grocery_items so plan regeneration
+            // never clobbers checking off or dismissing an item.
+            final v6Columns = <(TableInfo, List<GeneratedColumn>)>[
+              (
+                savedMealItems,
+                [
+                  savedMealItems.hlc,
+                  savedMealItems.nodeId,
+                  savedMealItems.isDeleted,
+                ]
+              ),
+              (
+                recipeIngredients,
+                [
+                  recipeIngredients.hlc,
+                  recipeIngredients.nodeId,
+                  recipeIngredients.isDeleted,
+                ]
+              ),
+              (
+                groceryItems,
+                [
+                  groceryItems.dismissed,
+                  groceryItems.tripHlc,
+                  groceryItems.tripNodeId,
+                ]
+              ),
+            ];
+            for (final (table, columns) in v6Columns) {
+              for (final column in columns) {
+                await _addColumnIfMissing(m, table, column);
+              }
+            }
           }
         },
         beforeOpen: (details) async {

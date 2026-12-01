@@ -5,6 +5,46 @@ enum FamilyStatus { locked, vignetteDue, open }
 
 enum RoundIntent { piecing, bee }
 
+/// Personalized response tempo relative to the learner's MotorBaseline.
+enum SpeedTier { fast, medium, slow }
+
+/// A missed fact awaiting re-retrieval before the round closes, keeping the
+/// direction in which it was missed (law 8).
+class RequeueEntry {
+  const RequeueEntry({required this.fact, required this.direction});
+
+  final Fact fact;
+  final AskDirection direction;
+
+  @override
+  bool operator ==(Object other) =>
+      other is RequeueEntry &&
+      other.fact == fact &&
+      other.direction == direction;
+
+  @override
+  int get hashCode => Object.hash(fact, direction);
+
+  @override
+  String toString() => 'RequeueEntry(${fact.id}, ${direction.name})';
+}
+
+/// The 3rd-miss strategy choice: the engine's offered route, the family's
+/// alternate when it has one, and always the free "show me" reveal.
+class StrategyOffer {
+  const StrategyOffer({
+    required this.fact,
+    required this.direction,
+    required this.offered,
+    required this.alternate,
+  });
+
+  final Fact fact;
+  final AskDirection direction;
+  final StrategyRoute offered;
+  final StrategyRoute? alternate;
+}
+
 /// One event slot in an assembled round.
 class RoundEventSpec {
   const RoundEventSpec({

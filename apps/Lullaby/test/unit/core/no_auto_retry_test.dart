@@ -91,6 +91,8 @@ class _FailingDisk {
     when(() => feedings.watchAllForBaby(any())).thenAnswer((_) => failStream());
     when(() => feedings.watchLastFeeding(any()))
         .thenAnswer((_) => failStream());
+    when(() => feedings.watchActiveBreastFeeding(any()))
+        .thenAnswer((_) => failStream());
     when(() => feedings.getAllForBaby(any())).thenAnswer((_) => failFuture());
     when(() => feedings.getInRange(any(), any(), any()))
         .thenAnswer((_) => failFuture());
@@ -171,6 +173,8 @@ final Map<String, _Listen> _cases = {
   'recentDiapersProvider': (c, f) =>
       c.listen(recentDiapersProvider('baby1'), (_, n) => f(n)),
   'activeSleepProvider': (c, f) => c.listen(activeSleepProvider('baby1'), (_, n) => f(n)),
+  'activeBreastFeedingProvider': (c, f) =>
+      c.listen(activeBreastFeedingProvider('baby1'), (_, n) => f(n)),
   'recentFeedingsProvider': (c, f) =>
       c.listen(recentFeedingsProvider('baby1'), (_, n) => f(n)),
   'lastFeedingProvider': (c, f) => c.listen(lastFeedingProvider('baby1'), (_, n) => f(n)),

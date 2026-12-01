@@ -16,21 +16,31 @@ import '../services/ocr_extractor.dart';
 import '../services/pdf_parser.dart';
 import '../services/pdf_signer.dart';
 import '../services/search_index.dart';
+import '../services/vault_key_store.dart';
 import '../services/vault_service.dart';
 import '../services/vault_storage.dart';
 
 const String _kThemePrefKey = 'folio.theme_mode.v1';
-const String _kLocalDeviceKeyStorage = 'folio.local_vault_key.v1';
+const String _kLegacySharedPrefsKey = 'folio.local_vault_key.v1';
 
 /// Backing storage provider. Override in tests with [InMemoryVaultStorage].
 final vaultStorageProvider = Provider<VaultStorageBackend>(
   (_) => FileVaultStorage(),
 );
 
+/// Platform secure key store for the persistent 32-byte vault DEK.
+/// Override in tests with [InMemoryVaultKeyStore].
+final vaultKeyStoreProvider = Provider<VaultKeyStore>((ref) {
+  final appDomain =
+      ref.watch(sanctuaryAppDomainProvider) ?? VaultService.appDomain;
+  return FlutterVaultKeyStore(appId: appDomain);
+});
+
 /// Clock provider for deterministic expiry alerts and timestamps in tests.
 final folioClockProvider = Provider<Clock>((_) => const Clock());
 
-/// Offline OCR / text extractor hook (pluggable DocTR / Tesseract-5 delegate).
+/// Offline text extractor (local PDF/plain-text extraction plus optional native
+/// OCR delegate when linked).
 final ocrExtractorProvider = Provider<OcrExtractor>(
   (_) => const LocalOcrExtractor(),
 );
@@ -200,22 +210,49 @@ class FolioVaultState {
 /// saved signatures, and Pure-Dart PDF signing.
 class FolioVaultNotifier extends Notifier<FolioVaultState> {
   final VaultSearchIndex _searchIndex = VaultSearchIndex();
-  Uint8List? _lastMasterKey;
+  Uint8List? _lastDek;
+  Future<void>? _pendingInitialize;
 
   @override
   FolioVaultState build() {
+    ref.listen<AsyncValue<AuthState>>(authNotifierProvider, (prev, next) {
+      final nextKek =
+          next.hasValue ? next.requireValue.masterEncryptionKey : null;
+      final prevKek = (prev != null && prev.hasValue)
+          ? prev.requireValue.masterEncryptionKey
+          : null;
+      if (nextKek != null && !_bytesEqual(prevKek, nextKek)) {
+        Future.microtask(
+          () => _wrapActiveDekIfUnlocked(Uint8List.fromList(nextKek)),
+        );
+      }
+    });
     Future.microtask(initialize);
     return const FolioVaultState();
   }
 
-  /// Unlocks the vault on app launch using either the recovery-word key from
-  /// `sanctuary_auth_core` or a locally generated 256-bit device vault key.
-  Future<void> initialize() async {
-    if (state.isInitialized && state.isUnlocked) return;
+  /// Unlocks the vault on app launch using the two-tier envelope key model
+  /// (persistent 32-byte DEK in platform secure storage, wrapped under the
+  /// recovery-phrase KEK in `dek_wrap.flv1` whenever recovery words exist).
+  ///
+  /// Concurrent calls coalesce onto the same in-flight future so callers
+  /// invoking `initialize()` right after reading the provider never race.
+  Future<void> initialize() {
+    if (state.isInitialized && state.isUnlocked) return Future<void>.value();
+    final pending = _pendingInitialize;
+    if (pending != null) return pending;
+    final run = _runInitialize();
+    _pendingInitialize = run;
+    return run.whenComplete(() {
+      if (identical(_pendingInitialize, run)) {
+        _pendingInitialize = null;
+      }
+    });
+  }
+
+  Future<void> _runInitialize() async {
     try {
-      final key = await _resolveMasterKey();
-      _lastMasterKey = key;
-      await ref.read(vaultServiceProvider).unlockWithMasterKey(key);
+      await _resolveAndUnlockVault();
       _syncState(isInitialized: true, clearError: true);
     } catch (e) {
       state = state.copyWith(
@@ -223,6 +260,15 @@ class FolioVaultNotifier extends Notifier<FolioVaultState> {
         isUnlocked: false,
         error: e,
       );
+    }
+  }
+
+  /// Explicitly wraps or re-wraps the active vault DEK under the current
+  /// recovery-phrase KEK when recovery words are configured.
+  Future<void> syncRecoveryKeyWrap() async {
+    final kek = await _readRecoveryKek();
+    if (kek != null) {
+      await _wrapActiveDekIfUnlocked(kek);
     }
   }
 
@@ -246,16 +292,16 @@ class FolioVaultNotifier extends Notifier<FolioVaultState> {
     );
   }
 
-  /// Re-unlocks the vault with the device key or an optional BIP39 phrase.
+  /// Re-unlocks the vault with the device DEK or an optional BIP39 phrase.
   Future<bool> unlockVault({String? recoveryPhrase}) async {
     try {
       final vault = ref.read(vaultServiceProvider);
       if (recoveryPhrase != null && recoveryPhrase.trim().isNotEmpty) {
         await vault.unlockWithRecoveryWords(recoveryPhrase.trim());
+      } else if (_lastDek != null) {
+        await vault.unlockWithMasterKey(_lastDek!);
       } else {
-        final key = _lastMasterKey ?? await _resolveMasterKey();
-        _lastMasterKey = key;
-        await vault.unlockWithMasterKey(key);
+        await _resolveAndUnlockVault();
       }
       _syncState(isInitialized: true, clearError: true);
       return true;
@@ -583,6 +629,7 @@ class FolioVaultNotifier extends Notifier<FolioVaultState> {
       documentTitle: document.title,
       pages: parsed.pages,
       exportedAt: now,
+      originalBytes: bytes,
       customWatermarkText: customWatermarkText,
       stripMetadata: stripMetadata,
     );
@@ -633,34 +680,134 @@ class FolioVaultNotifier extends Notifier<FolioVaultState> {
     );
   }
 
-  Future<Uint8List> _resolveMasterKey() async {
+  Future<void> _resolveAndUnlockVault() async {
+    final vault = ref.read(vaultServiceProvider);
     final override = ref.read(initialVaultMasterKeyProvider);
-    if (override != null) return Uint8List.fromList(override);
-
-    try {
-      final authState = await ref.read(authNotifierProvider.future);
-      if (authState.masterEncryptionKey != null) {
-        return Uint8List.fromList(authState.masterEncryptionKey!);
-      }
-    } on Object {
-      // Fall back to locally persisted device vault key below.
+    if (override != null) {
+      final copy = Uint8List.fromList(override);
+      _lastDek = copy;
+      await vault.unlockWithMasterKey(copy);
+      return;
     }
 
+    final keyStore = ref.read(vaultKeyStoreProvider);
+    await _migrateLegacySharedPrefsKey(keyStore);
+
+    final kek = await _readRecoveryKek();
+    final storedDek = await keyStore.readVaultDek();
+
+    if (storedDek != null) {
+      await vault.unlockWithDek(storedDek);
+      _lastDek = storedDek;
+      if (kek != null) {
+        await _ensureDekWrappedUnderKek(vault, storedDek, kek);
+      }
+      return;
+    }
+
+    if (kek != null) {
+      if (await vault.hasWrappedDek()) {
+        final unwrappedDek = await vault.unwrapDekWithKek(kek);
+        await keyStore.writeVaultDek(unwrappedDek);
+        await vault.unlockWithDek(unwrappedDek);
+        _lastDek = unwrappedDek;
+        return;
+      }
+      if (await vault.hasCatalog()) {
+        // Legacy pre-envelope vault encrypted directly under the recovery KEK.
+        await vault.unlockWithDek(kek);
+        await keyStore.writeVaultDek(kek);
+        await vault.wrapActiveDekWithKek(kek);
+        _lastDek = Uint8List.fromList(kek);
+        return;
+      }
+      final freshDek = _generateRandomKey();
+      await keyStore.writeVaultDek(freshDek);
+      await vault.unlockWithDek(freshDek);
+      await vault.wrapActiveDekWithKek(kek);
+      _lastDek = freshDek;
+      return;
+    }
+
+    final freshDek = _generateRandomKey();
+    await keyStore.writeVaultDek(freshDek);
+    await vault.unlockWithDek(freshDek);
+    _lastDek = freshDek;
+  }
+
+  /// One-shot migration for legacy builds that stored a plaintext base64 key in
+  /// `SharedPreferences` under `'folio.local_vault_key.v1'`. Copies any valid
+  /// 32-byte key into [VaultKeyStore] and immediately deletes the plaintext
+  /// entry from `SharedPreferences`.
+  Future<void> _migrateLegacySharedPrefsKey(VaultKeyStore keyStore) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final existing = prefs.getString(_kLocalDeviceKeyStorage);
-      if (existing != null) {
-        final decoded = base64Decode(existing);
+      final legacyEncoded = prefs.getString(_kLegacySharedPrefsKey);
+      if (legacyEncoded == null) return;
+
+      Uint8List? legacyKey;
+      try {
+        final decoded = base64Decode(legacyEncoded);
         if (decoded.length == 32) {
-          return Uint8List.fromList(decoded);
+          legacyKey = Uint8List.fromList(decoded);
         }
+      } on FormatException {
+        legacyKey = null;
       }
-      final fresh = _generateRandomKey();
-      await prefs.setString(_kLocalDeviceKeyStorage, base64Encode(fresh));
-      return fresh;
+
+      if (legacyKey != null && await keyStore.readVaultDek() == null) {
+        await keyStore.writeVaultDek(legacyKey);
+      }
+      await prefs.remove(_kLegacySharedPrefsKey);
     } on Object {
-      return _generateRandomKey();
+      // SharedPreferences unavailable in isolated environments; never write a key there.
     }
+  }
+
+  Future<Uint8List?> _readRecoveryKek() async {
+    try {
+      final authState = await ref.read(authNotifierProvider.future);
+      final key = authState.masterEncryptionKey;
+      if (key != null && key.length == 32) {
+        return Uint8List.fromList(key);
+      }
+    } on Object {
+      // Auth store unavailable or not configured yet.
+    }
+    return null;
+  }
+
+  Future<void> _wrapActiveDekIfUnlocked(Uint8List kek) async {
+    final vault = ref.read(vaultServiceProvider);
+    if (!vault.isUnlocked) return;
+    await vault.wrapActiveDekWithKek(kek);
+  }
+
+  Future<void> _ensureDekWrappedUnderKek(
+    VaultService vault,
+    Uint8List activeDek,
+    Uint8List kek,
+  ) async {
+    if (await vault.hasWrappedDek()) {
+      try {
+        final existing = await vault.unwrapDekWithKek(kek);
+        if (_bytesEqual(existing, activeDek)) {
+          return;
+        }
+      } on VaultIntegrityException {
+        // KEK changed or wrap needs refresh; re-wrap active DEK below.
+      }
+    }
+    await vault.wrapActiveDekWithKek(kek);
+  }
+
+  static bool _bytesEqual(Uint8List? a, Uint8List? b) {
+    if (a == null || b == null || a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
   }
 
   static Uint8List _generateRandomKey() {

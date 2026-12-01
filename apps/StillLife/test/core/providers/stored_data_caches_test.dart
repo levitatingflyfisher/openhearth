@@ -67,6 +67,7 @@ const _ruled = <String, String>{
   '_secureStorageProvider': _wiring,
   'lanDiscoveryProvider': _wiring,
   'lanSyncClientProvider': _wiring,
+  'databaseSnapshotCodecProvider': _wiring,
   'syncStampProvider': _wiring,
   'photoBackupContainerProvider': _wiring,
   'photoVaultStoreProvider': _wiring,
@@ -312,7 +313,9 @@ void main() {
       'lib/services/sync/merge_engine.dart',
     };
     final callers = <String>{};
-    final entry = RegExp(r'\.(importFromJson|guardedImport|importJson)\(');
+    final entry = RegExp(
+      r'\.(importFromJson|guardedImport|importJson|wipeAndReplaceSnapshot|applyLwwChangeset)\(',
+    );
     for (final f in _libFiles()) {
       if (entry.hasMatch(_code(f.readAsStringSync()))) {
         callers.add(f.path.replaceAll(r'\', '/'));

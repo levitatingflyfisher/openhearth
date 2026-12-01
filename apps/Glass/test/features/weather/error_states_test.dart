@@ -4,11 +4,12 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/weather/presentation/forecast_view.dart';
 import 'package:glass/features/weather/presentation/home_screen.dart';
 import 'package:glass/features/weather/presentation/locations_screen.dart';
 import 'package:glass/shared/theme/app_theme.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 // What the audit saw on Home: http's ClientException with the whole query.
 final _raw = Exception(
@@ -28,10 +29,11 @@ const _loc = SavedLocation(
 
 Future<void> _pump(WidgetTester tester, Widget home,
     List<Override> overrides) async {
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
   await tester.pumpWidget(ProviderScope(
-    overrides: [sharedPreferencesProvider.overrideWithValue(prefs), ...overrides],
+    overrides: [
+      settingsProvider.overrideWithBuild((ref, _) => GlassSettings.initial),
+      ...overrides,
+    ],
     child: MaterialApp(theme: AppTheme.light, home: home),
   ));
   await tester.pumpAndSettle();
@@ -47,7 +49,7 @@ void main() {
   testWidgets('a forecast that fails to load shows no raw exception',
       (tester) async {
     await _pump(tester, const Scaffold(body: ForecastView(location: _loc)), [
-      forecastProvider(_loc.id).overrideWith((ref) => throw _raw),
+      forecastProvider(_loc.id).overrideWithBuild((ref, _) => throw _raw),
     ]);
     _expectFriendly(tester);
     expect(find.textContaining('Open-Meteo'), findsWidgets);

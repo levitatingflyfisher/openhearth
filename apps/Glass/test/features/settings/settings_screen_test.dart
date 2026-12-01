@@ -9,12 +9,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/domain/settings.dart';
 import 'package:glass/features/settings/presentation/settings_screen.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 const _ackedMnemonic = 'abandon abandon abandon abandon abandon abandon '
     'abandon abandon abandon abandon abandon about';
@@ -23,13 +24,11 @@ Future<Widget> _makeScreen({
   required SecureKeyStore store,
   double textScale = 1.0,
 }) async {
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
   return ProviderScope(
     overrides: [
       appDatabaseProvider
           .overrideWith((_) => AppDatabase(NativeDatabase.memory())),
-      sharedPreferencesProvider.overrideWithValue(prefs),
+      settingsProvider.overrideWithBuild((ref, _) => GlassSettings.initial),
       secureKeyStoreProvider.overrideWithValue(store),
       cryptoServiceProvider.overrideWithValue(FakeCryptoService()),
       sanctuaryAppDomainProvider.overrideWithValue('weatherglass'),

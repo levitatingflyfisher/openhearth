@@ -250,12 +250,15 @@ void main() {
     final audio = sized('${support.path}/audio/7.mp3', 10);
     final outside = sized('${support.path}/elsewhere/precious.bin', 10);
     Link('${base.path}/linked-dir').createSync('${support.path}/elsewhere');
-    sized('${base.path}/silero-vad/silero_vad.onnx', 2327524);
-    Link('${base.path}/silero-vad/link.onnx').createSync(outside.path);
-    final loose = sized('${base.path}/README', 5);
+    final starter = ModelRegistry.starter();
+    final whisper = starter.byId('whisper-tiny-ggml')!;
+    final whisperFile = whisper.files.single;
     final store = DiskModelStore(baseDir: base);
+    sized(store.pathOf(whisper, whisperFile), whisperFile.bytes);
+    Link('${base.path}/${whisper.id}/link.onnx').createSync(outside.path);
+    final loose = sized('${base.path}/README', 5);
 
-    expect(await store.pruneUnreferenced(ModelRegistry.starter()), 0);
+    expect(await store.pruneUnreferenced(starter), 0);
     for (final f in [speech, audio, outside, loose]) {
       expect(f.existsSync(), isTrue, reason: f.path);
     }

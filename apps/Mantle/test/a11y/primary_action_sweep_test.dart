@@ -114,6 +114,11 @@ void main() {
 
   testWidgets('Charter: Save Charter is reachable, and the bar fits',
       (tester) async {
+    await db.roundsDao.create(
+      id: 'round-1',
+      deckVersion: 1,
+      createdAt: DateTime(2026, 1, 1),
+    );
     final charter = await db.chartersDao
         .createFromReveal('round-1', const [], const [], const []);
     await runPrimaryActionSweep(

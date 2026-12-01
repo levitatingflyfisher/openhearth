@@ -4,6 +4,8 @@
 // Riverpod 3 pauses ref.watch in a widget that is not visible. Lullaby takes
 // that default: Home's cards catch up when it shows again. This test asserts
 // Home's TickerMode is off while covered, so it really runs the paused case.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,7 +26,6 @@ import 'package:lullaby/features/tracking/domain/repositories/sleep_repository.d
 import 'package:lullaby/features/tracking/presentation/controllers/diaper_controller.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/feeding_controller.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/sleep_controller.dart';
-import 'package:lullaby/features/tracking/presentation/controllers/timer_controller.dart';
 
 class _FakeSleepController extends SleepController {
   @override
@@ -40,19 +41,31 @@ class _FakeDiaperController extends DiaperController {
   Future<int> getTodayDiaperCount(String babyId) async => 0;
 }
 
-class _NoSleepRepo implements SleepRepository {
+class _StreamSleepRepo implements SleepRepository {
+  _StreamSleepRepo(this._controller);
+  final StreamController<SleepLogEntity?> _controller;
+
+  @override
+  Stream<SleepLogEntity?> watchActiveSleep(String babyId) => _controller.stream;
+
   @override
   Future<Result<SleepLogEntity?>> getActiveSleep(String babyId) async =>
       const Success(null);
+
   @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _NoFeedRepo implements FeedingRepository {
   @override
+  Stream<FeedingLogEntity?> watchActiveBreastFeeding(String babyId) =>
+      Stream.value(null);
+
+  @override
   Future<Result<FeedingLogEntity?>> getActiveBreastFeeding(
           String babyId) async =>
       const Success(null);
+
   @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -68,6 +81,8 @@ void main() {
 
   testWidgets('a timer started while Home is covered shows when Home is back',
       (tester) async {
+    final activeSleep = StreamController<SleepLogEntity?>.broadcast();
+    addTearDown(activeSleep.close);
     final router = GoRouter(
       initialLocation: '/dashboard',
       routes: [
@@ -91,11 +106,12 @@ void main() {
             (ref, babyId) => Stream.value(const <HandoffNote>[])),
         sleepControllerProvider.overrideWith(() => _FakeSleepController()),
         diaperControllerProvider.overrideWith(() => _FakeDiaperController()),
-        sleepRepositoryProvider.overrideWithValue(_NoSleepRepo()),
+        sleepRepositoryProvider.overrideWithValue(_StreamSleepRepo(activeSleep)),
         feedingRepositoryProvider.overrideWithValue(_NoFeedRepo()),
       ],
       child: MaterialApp.router(routerConfig: router),
     ));
+    activeSleep.add(null);
     await tester.pumpAndSettle();
     expect(find.byType(ActiveTimerCard), findsNothing);
 
@@ -107,16 +123,15 @@ void main() {
     expect(TickerMode.of(home), isFalse,
         reason: 'Home is covered, so its watches are paused');
 
-    ProviderScope.containerOf(home)
-        .read(activeTimersProvider.notifier)
-        .startTimer(ActiveTimer(
-          id: 't1',
-          type: TimerType.sleep,
-          startTime: DateTime.now(),
-          label: 'Nap',
-          elapsed: Duration.zero,
-          logId: 'sleep1',
-        ));
+    final now = DateTime.now();
+    activeSleep.add(SleepLogEntity(
+      id: 'sleep1',
+      babyId: baby.id,
+      startTime: now,
+      type: SleepType.nap,
+      createdAt: now,
+      modifiedAt: now,
+    ));
     await tester.pump();
 
     router.pop();

@@ -12,7 +12,6 @@ import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// On the web the household's places and settings live in the browser, and
 /// clearing the browser's website data erases them. The family opens the app
@@ -21,17 +20,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   tearDown(() => debugOhWebDataNoticeOnWeb = null);
 
-  Future<void> pumpApp(WidgetTester tester) async {
+  Future<AppDatabase> pumpApp(WidgetTester tester) async {
     final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
         appRouterProvider.overrideWith(
           (ref) => GoRouter(routes: [
-            GoRoute(path: '/', builder: (_, __) => const SizedBox()),
+            GoRoute(path: '/', builder: (_, _) => const SizedBox()),
           ]),
         ),
         appDatabaseProvider.overrideWithValue(db),
@@ -44,18 +39,27 @@ void main() {
       child: const GlassApp(),
     ));
     await tester.pump();
+    return db;
+  }
+
+  Future<void> disposeApp(WidgetTester tester, AppDatabase db) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    await tester.runAsync(db.close);
   }
 
   testWidgets('on the web the app shows the data notice once',
       (tester) async {
     debugOhWebDataNoticeOnWeb = true;
-    await pumpApp(tester);
+    final db = await pumpApp(tester);
     expect(find.text(ohWebDataNotice), findsOneWidget);
+    await disposeApp(tester, db);
   });
 
   testWidgets('off the web the app shows no data notice', (tester) async {
     debugOhWebDataNoticeOnWeb = false;
-    await pumpApp(tester);
+    final db = await pumpApp(tester);
     expect(find.text(ohWebDataNotice), findsNothing);
+    await disposeApp(tester, db);
   });
 }

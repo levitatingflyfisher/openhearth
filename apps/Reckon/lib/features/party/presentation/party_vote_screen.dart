@@ -44,29 +44,39 @@ class _PartyVoteScreenState extends ConsumerState<PartyVoteScreen> {
     setState(() => _submitting = true);
 
     try {
-      final id = const Uuid().v4();
       // Group decisions are attributed: the ballot carries this device's
-      // stable ghost account id as the member id. One-shot parties stay
-      // anonymous, exactly as before. The auth read lives INSIDE the try:
-      // secure storage can throw (keystore unavailable right after unlock),
-      // and an escape here would leave _submitting stuck true — a submit
-      // button dead until the voter leaves and re-enters the screen.
+      // stable ghost account id as the member id, a deterministic per-voter
+      // ballot id, and a monotonic revision so re-votes overwrite cleanly.
+      // One-shot parties stay anonymous with random per-vote ids.
       final memberId = party.groupId == null
           ? null
           : await ref.read(authRepositoryProvider).getOrCreateAccountId();
+      final repo = ref.read(partyRepositoryProvider);
+      final String id;
+      final int revision;
+      if (memberId != null) {
+        final existing = await repo.getMemberBallot(party.id, memberId);
+        id = Ballot.attributedId(party.id, memberId);
+        revision = (existing?.revision ?? 0) + 1;
+      } else {
+        id = const Uuid().v4();
+        revision = 1;
+      }
       final ballot = party.votingMethod == VotingMethod.approval
           ? Ballot.approval(
               id: id,
               party: party,
               approvedOptionIds: _approved,
-              memberId: memberId)
+              memberId: memberId,
+              revision: revision)
           : Ballot.ranked(
               id: id,
               party: party,
               rankedOptionIds: _rankOrder,
-              memberId: memberId);
+              memberId: memberId,
+              revision: revision);
 
-      await ref.read(partyRepositoryProvider).submitBallot(party.id, ballot);
+      await repo.submitBallot(party.id, ballot);
       // Synced party? Send the ballot to the relay/host too (a no-op when no
       // sync key exists). A push failure must NOT lose the vote: the local
       // store is the source of truth, so we save, warn, and move on.

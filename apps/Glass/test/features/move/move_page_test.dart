@@ -18,7 +18,6 @@ import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart' as sanctuary;
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 // The web app moves to weatherglass.familyflourishing.org (owner ruling, 15 Nov
 // 2026). The move page build, at the old origin, opens straight to the move
@@ -118,16 +117,13 @@ void main() {
     testWidgets('Home, the first screen, shows it when the store is empty',
         (tester) async {
       debugOhMovedHereOfferOnWeb = true;
-      SharedPreferences.setMockInitialValues(const {});
-      final prefs = await SharedPreferences.getInstance();
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
       await tester.pumpWidget(ProviderScope(
         overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
           appDatabaseProvider.overrideWithValue(db),
           backupSerializerProvider
-              .overrideWith((ref) => GlassBackupSerializer(db, prefs)),
+              .overrideWith((ref) => GlassBackupSerializer(db)),
         ],
         child: MaterialApp(
           theme: AppTheme.light,

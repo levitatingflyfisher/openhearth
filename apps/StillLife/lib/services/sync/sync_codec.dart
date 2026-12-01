@@ -40,6 +40,9 @@ class SyncCodec {
   /// Endpoint tag for the state-mutating import request body.
   static const String endpointImport = 'import';
 
+  /// Endpoint tag for content-addressed encrypted media frames (photo/receipt BLOBs).
+  static const String endpointMedia = 'media';
+
   static const int _nonceLen = 12;
   static const int _macLen = 16;
 

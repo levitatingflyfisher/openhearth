@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/theme.dart';
 import 'package:lilt/core/providers/database_provider.dart';
+import 'package:lilt/core/providers/repository_providers.dart';
 import 'package:lilt/core/providers/settings_providers.dart';
+import 'package:lilt/domain/models/name.dart';
 import 'package:lilt/domain/repositories/names_repository.dart';
 import 'package:lilt/domain/repositories/session_repository.dart';
 import 'package:lilt/features/home/home_screen.dart';
@@ -19,11 +21,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// non-scrolling Column. Asserts no layout exception at that worst-case.
 Future<(AppDatabase, ProviderContainer)> _seed() async {
   final db = AppDatabase.forTesting(NativeDatabase.memory());
-  await db.namesDao.insertNames([
-    NameEntriesCompanion.insert(
-        id: 'a-m', display: 'Alexander', gender: 'm', variants: '[]'),
-  ]);
-  final namesRepo = NamesRepository(db.namesDao);
+  final namesRepo = NamesRepository(
+    db.namesDao,
+    initialCatalog: const [
+      Name(id: 'a-m', display: 'Alexander', gender: NameGender.male),
+    ],
+  );
   final sessionRepo =
       SessionRepository(db.sessionDao, db.eloMatchesDao, namesRepo);
   // Two in-progress + one complete to give the body real height.
@@ -38,6 +41,7 @@ Future<(AppDatabase, ProviderContainer)> _seed() async {
   final prefs = await SharedPreferences.getInstance();
   final container = ProviderContainer(overrides: [
     databaseProvider.overrideWithValue(db),
+    namesRepositoryProvider.overrideWithValue(namesRepo),
     sharedPreferencesProvider.overrideWithValue(prefs),
     // No backup words yet, so Home shows its Finish setup line.
     secureKeyStoreProvider.overrideWithValue(InMemorySecureKeyStore()),
@@ -57,7 +61,9 @@ void main() {
 
   setUp(() async {
     (db, container) = await _seed();
+    final sub = container.listen(allSessionsProvider, (_, _) {});
     await container.read(allSessionsProvider.future);
+    sub.close();
   });
 
   tearDown(() async {

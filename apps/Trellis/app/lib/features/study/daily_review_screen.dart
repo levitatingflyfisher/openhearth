@@ -112,35 +112,24 @@ class _DailyReviewScreenState extends State<DailyReviewScreen> {
       final sourceId = int.parse(parts[1]);
       if (sourceType == 'ledger') {
         final w = words[sourceId];
-        final ctx = w == null ? null : await _ledgerContext(w);
+        if (w == null) continue;
+        final ctx = await _ledgerContext(w);
         items.add(
           _QueueItem(
             sourceType: sourceType,
             sourceId: sourceId,
             card: entry.value,
-            headline: w?.word ?? '(word removed)',
+            headline: w.word,
             byline: ctx?.byline,
             contextSnippet: ctx?.snippet,
-            workId: w?.sourceWorkId,
+            workId: w.sourceWorkId,
             segmentIdx: ctx?.segmentIdx,
           ),
         );
         continue;
       }
       final capture = captures[sourceId];
-      if (capture == null) {
-        items.add(
-          _QueueItem(
-            sourceType: sourceType,
-            sourceId: sourceId,
-            card: entry.value,
-            headline: '',
-            byline: 'A captured moment',
-            pending: true,
-          ),
-        );
-        continue;
-      }
+      if (capture == null) continue;
       final details = await _captureDetails(capture);
       items.add(
         _QueueItem(
@@ -175,8 +164,28 @@ class _DailyReviewScreenState extends State<DailyReviewScreen> {
     if (workId == null) return null;
     final work = await widget.db.spineDao.workById(workId);
     if (work == null) return null;
-    final segments = await widget.db.spineDao.segmentsOf(workId);
     final needle = word.word.toLowerCase();
+    // Fast O(1) lookup when segmentIdx provenance was recorded on WordLedger.
+    final pinnedIdx = word.segmentIdx;
+    final segments = await widget.db.spineDao.segmentsOf(workId);
+    if (pinnedIdx != null) {
+      for (final seg in segments) {
+        if (seg.idx == pinnedIdx) {
+          String? foundSentence;
+          for (final s in core.splitSentences(seg.body)) {
+            if (s.text.toLowerCase().contains(needle)) {
+              foundSentence = s.text.trim();
+              break;
+            }
+          }
+          return (
+            byline: work.title,
+            snippet: foundSentence ?? seg.body.trim(),
+            segmentIdx: seg.idx,
+          );
+        }
+      }
+    }
     for (final seg in segments) {
       if (seg.body.toLowerCase().contains(needle)) {
         String? foundSentence;

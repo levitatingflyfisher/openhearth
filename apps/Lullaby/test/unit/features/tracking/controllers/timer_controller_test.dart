@@ -1,9 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lullaby/core/errors/result.dart';
 import 'package:lullaby/core/providers/repository_providers.dart';
 import 'package:lullaby/features/babies/domain/entities/baby.dart';
-import 'package:lullaby/features/home_widget/presentation/controllers/home_widget_controller.dart';
 import 'package:lullaby/features/settings/presentation/controllers/active_baby_controller.dart';
 import 'package:lullaby/features/tracking/domain/entities/feeding_log.dart';
 import 'package:lullaby/features/tracking/domain/entities/sleep_log.dart';
@@ -11,192 +12,108 @@ import 'package:lullaby/features/tracking/domain/repositories/feeding_repository
 import 'package:lullaby/features/tracking/domain/repositories/sleep_repository.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/timer_controller.dart';
 
-class _NoOpHomeWidgetController extends HomeWidgetController {
-  _NoOpHomeWidgetController(super.ref);
-  @override
-  Future<void> triggerUpdate() async {}
-}
+class _StreamSleepRepo implements SleepRepository {
+  _StreamSleepRepo(this._stream);
+  final Stream<SleepLogEntity?> _stream;
 
-class _StubSleepRepo implements SleepRepository {
-  _StubSleepRepo({this.active});
-  final SleepLogEntity? active;
+  @override
+  Stream<SleepLogEntity?> watchActiveSleep(String babyId) => _stream;
 
   @override
   Future<Result<SleepLogEntity?>> getActiveSleep(String babyId) async =>
-      Success(active);
+      const Success(null);
 
   @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _StubFeedingRepo implements FeedingRepository {
-  _StubFeedingRepo({this.active});
-  final FeedingLogEntity? active;
+class _StreamFeedingRepo implements FeedingRepository {
+  _StreamFeedingRepo(this._stream);
+  final Stream<FeedingLogEntity?> _stream;
 
   @override
-  Future<Result<FeedingLogEntity?>> getActiveBreastFeeding(String babyId) async =>
-      Success(active);
+  Stream<FeedingLogEntity?> watchActiveBreastFeeding(String babyId) => _stream;
+
+  @override
+  Future<Result<FeedingLogEntity?>> getActiveBreastFeeding(
+          String babyId) async =>
+      const Success(null);
 
   @override
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
-  group('ActiveTimersNotifier', () {
-    late ProviderContainer container;
+  final now = DateTime.now();
+  final baby = BabyEntity(
+    id: 'b1',
+    name: 'Test',
+    dateOfBirth: DateTime(2024, 1, 1),
+    isActive: true,
+    createdAt: now,
+    modifiedAt: now,
+  );
 
-    setUp(() {
-      container = ProviderContainer(overrides: [
-        homeWidgetControllerProvider.overrideWith(
-          (ref) => _NoOpHomeWidgetController(ref),
-        ),
-        activeBabyProvider.overrideWith((ref) => Stream.value(null)),
-        sleepRepositoryProvider.overrideWithValue(_StubSleepRepo()),
-        feedingRepositoryProvider.overrideWithValue(_StubFeedingRepo()),
+  ProviderContainer makeContainer({
+    Stream<BabyEntity?>? activeBaby,
+    Stream<SleepLogEntity?>? activeSleep,
+    Stream<FeedingLogEntity?>? activeFeed,
+    Stream<DateTime>? ticks,
+  }) =>
+      ProviderContainer(overrides: [
+        activeBabyProvider.overrideWith((ref) => activeBaby ?? Stream.value(baby)),
+        sleepRepositoryProvider.overrideWithValue(
+            _StreamSleepRepo(activeSleep ?? Stream.value(null))),
+        feedingRepositoryProvider.overrideWithValue(
+            _StreamFeedingRepo(activeFeed ?? Stream.value(null))),
+        if (ticks != null) timerTickProvider.overrideWith((ref) => ticks),
       ]);
-    });
 
-    tearDown(() => container.dispose());
-
-    ActiveTimer makeTimer({
-      String id = 't1',
-      TimerType type = TimerType.feeding,
-      String? logId,
-    }) =>
-        ActiveTimer(
-          id: id,
-          type: type,
-          startTime: DateTime.now(),
-          label: 'Test Timer',
-          elapsed: Duration.zero,
-          logId: logId,
-        );
-
-    test('initial state is empty', () {
-      final timers = container.read(activeTimersProvider);
-      expect(timers, isEmpty);
-    });
-
-    test('startTimer adds a timer', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(makeTimer());
-      final timers = container.read(activeTimersProvider);
-      expect(timers, hasLength(1));
-    });
-
-    test('startTimer supports multiple timers', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(makeTimer(id: 't1', type: TimerType.feeding));
-      notifier.startTimer(makeTimer(id: 't2', type: TimerType.sleep));
-      final timers = container.read(activeTimersProvider);
-      expect(timers, hasLength(2));
-    });
-
-    test('stopTimer removes the timer', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(makeTimer());
-      final stopped = notifier.stopTimer('t1');
-      expect(stopped, isNotNull);
-      expect(stopped!.id, 't1');
+  group('activeTimersProvider (reactive Drift watch streams)', () {
+    test('yields empty list when there is no active baby', () async {
+      final container = makeContainer(activeBaby: Stream.value(null));
+      addTearDown(container.dispose);
+      final sub = container.listen(activeTimersProvider, (_, _) {});
+      addTearDown(sub.close);
+      await pumpEventQueue();
       expect(container.read(activeTimersProvider), isEmpty);
     });
 
-    test('stopTimer returns null for non-existent', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      final stopped = notifier.stopTimer('nonexistent');
-      expect(stopped, isNull);
+    test('yields empty list when nothing is active', () async {
+      final container = makeContainer();
+      addTearDown(container.dispose);
+      final sub = container.listen(activeTimersProvider, (_, _) {});
+      addTearDown(sub.close);
+      await pumpEventQueue();
+      expect(container.read(activeTimersProvider), isEmpty);
     });
 
-    test('getTimerByLogId returns correct timer', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(makeTimer(id: 't1', logId: 'log1'));
-      notifier.startTimer(makeTimer(id: 't2', logId: 'log2'));
-
-      final found = notifier.getTimerByLogId('log2');
-      expect(found, isNotNull);
-      expect(found!.id, 't2');
-    });
-
-    test('getTimerByLogId returns null when not found', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(makeTimer(id: 't1', logId: 'log1'));
-
-      final found = notifier.getTimerByLogId('nonexistent');
-      expect(found, isNull);
-    });
-
-    test('getTimerByType returns correct timer', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(makeTimer(id: 't1', type: TimerType.feeding));
-      notifier.startTimer(makeTimer(id: 't2', type: TimerType.sleep));
-
-      final feeding = notifier.getTimerByType(TimerType.feeding);
-      expect(feeding, isNotNull);
-      expect(feeding!.id, 't1');
-    });
-
-    test('stopTimer only removes targeted timer', () {
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(makeTimer(id: 't1', type: TimerType.feeding));
-      notifier.startTimer(makeTimer(id: 't2', type: TimerType.sleep));
-
-      notifier.stopTimer('t1');
-      final timers = container.read(activeTimersProvider);
-      expect(timers, hasLength(1));
-      expect(timers.first.id, 't2');
-    });
-  });
-
-  group('ActiveTimersNotifier rehydration', () {
-    final now = DateTime.now();
-    final baby = BabyEntity(
-      id: 'b1',
-      name: 'Test',
-      dateOfBirth: DateTime(2024, 1, 1),
-      isActive: true,
-      createdAt: now,
-      modifiedAt: now,
-    );
-
-    ProviderContainer makeContainer({
-      SleepLogEntity? activeSleep,
-      FeedingLogEntity? activeFeed,
-    }) =>
-        ProviderContainer(overrides: [
-          homeWidgetControllerProvider
-              .overrideWith((ref) => _NoOpHomeWidgetController(ref)),
-          activeBabyProvider.overrideWith((ref) => Stream.value(baby)),
-          sleepRepositoryProvider
-              .overrideWithValue(_StubSleepRepo(active: activeSleep)),
-          feedingRepositoryProvider
-              .overrideWithValue(_StubFeedingRepo(active: activeFeed)),
-        ]);
-
-    test('rehydrates active sleep log as timer', () async {
+    test('derives active sleep log as timer', () async {
       final container = makeContainer(
-        activeSleep: SleepLogEntity(
+        activeSleep: Stream.value(SleepLogEntity(
           id: 'sleep1',
           babyId: baby.id,
           startTime: now.subtract(const Duration(minutes: 10)),
           type: SleepType.nap,
           createdAt: now,
           modifiedAt: now,
-        ),
+        )),
       );
       addTearDown(container.dispose);
-
-      container.read(activeTimersProvider);
+      final sub = container.listen(activeTimersProvider, (_, _) {});
+      addTearDown(sub.close);
       await pumpEventQueue();
 
       final timers = container.read(activeTimersProvider);
       expect(timers, hasLength(1));
       expect(timers.first.type, TimerType.sleep);
       expect(timers.first.logId, 'sleep1');
+      expect(timers.first.label, 'Nap');
     });
 
-    test('rehydrates active breast feed as timer', () async {
+    test('derives active breast feed as timer', () async {
       final container = makeContainer(
-        activeFeed: FeedingLogEntity(
+        activeFeed: Stream.value(FeedingLogEntity(
           id: 'feed1',
           babyId: baby.id,
           type: FeedingType.breast,
@@ -204,31 +121,31 @@ void main() {
           side: BreastSide.left,
           createdAt: now,
           modifiedAt: now,
-        ),
+        )),
       );
       addTearDown(container.dispose);
-
-      container.read(activeTimersProvider);
+      final sub = container.listen(activeTimersProvider, (_, _) {});
+      addTearDown(sub.close);
       await pumpEventQueue();
 
       final timers = container.read(activeTimersProvider);
       expect(timers, hasLength(1));
       expect(timers.first.type, TimerType.feeding);
       expect(timers.first.logId, 'feed1');
-      expect(timers.first.label, contains('left'));
+      expect(timers.first.label, 'Breast (left)');
     });
 
-    test('rehydrates both when present', () async {
+    test('derives both active timers when both streams emit', () async {
       final container = makeContainer(
-        activeSleep: SleepLogEntity(
+        activeSleep: Stream.value(SleepLogEntity(
           id: 'sleep1',
           babyId: baby.id,
           startTime: now,
           type: SleepType.night,
           createdAt: now,
           modifiedAt: now,
-        ),
-        activeFeed: FeedingLogEntity(
+        )),
+        activeFeed: Stream.value(FeedingLogEntity(
           id: 'feed1',
           babyId: baby.id,
           type: FeedingType.breast,
@@ -236,57 +153,84 @@ void main() {
           side: BreastSide.right,
           createdAt: now,
           modifiedAt: now,
-        ),
+        )),
       );
       addTearDown(container.dispose);
-
-      container.read(activeTimersProvider);
+      final sub = container.listen(activeTimersProvider, (_, _) {});
+      addTearDown(sub.close);
       await pumpEventQueue();
 
       final timers = container.read(activeTimersProvider);
       expect(timers, hasLength(2));
+      expect(timers.map((t) => t.logId), containsAll(['sleep1', 'feed1']));
     });
 
-    test('rehydration yields empty state when nothing active', () async {
-      final container = makeContainer();
-      addTearDown(container.dispose);
+    test('reacts live when sessions start, close, or are deleted', () async {
+      final sleepStream = StreamController<SleepLogEntity?>.broadcast();
+      final feedStream = StreamController<FeedingLogEntity?>.broadcast();
+      addTearDown(sleepStream.close);
+      addTearDown(feedStream.close);
 
-      container.read(activeTimersProvider);
+      final container = makeContainer(
+        activeSleep: sleepStream.stream,
+        activeFeed: feedStream.stream,
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(activeTimersProvider, (_, _) {});
+      addTearDown(sub.close);
       await pumpEventQueue();
 
       expect(container.read(activeTimersProvider), isEmpty);
+
+      sleepStream.add(SleepLogEntity(
+        id: 'sleep-live',
+        babyId: baby.id,
+        startTime: now,
+        type: SleepType.nap,
+        createdAt: now,
+        modifiedAt: now,
+      ));
+      await pumpEventQueue();
+      expect(container.read(activeTimersProvider).map((t) => t.logId),
+          ['sleep-live']);
+
+      // Closing or deleting the log emits null -> timer disappears immediately.
+      sleepStream.add(null);
+      await pumpEventQueue();
+      expect(container.read(activeTimersProvider), isEmpty);
     });
 
-    test('rehydration does not duplicate a timer already started manually',
-        () async {
+    test('updates elapsed duration on timerTickProvider ticks', () async {
+      final start = DateTime(2026, 6, 15, 10, 0, 0);
+      final tickStream = StreamController<DateTime>.broadcast();
+      addTearDown(tickStream.close);
+
       final container = makeContainer(
-        activeFeed: FeedingLogEntity(
-          id: 'feed1',
+        activeFeed: Stream.value(FeedingLogEntity(
+          id: 'feed-tick',
           babyId: baby.id,
           type: FeedingType.breast,
-          startTime: now,
-          side: BreastSide.left,
-          createdAt: now,
-          modifiedAt: now,
-        ),
+          startTime: start,
+          side: BreastSide.both,
+          createdAt: start,
+          modifiedAt: start,
+        )),
+        ticks: tickStream.stream,
       );
       addTearDown(container.dispose);
-
-      final notifier = container.read(activeTimersProvider.notifier);
-      notifier.startTimer(ActiveTimer(
-        id: 'manual',
-        type: TimerType.feeding,
-        startTime: now,
-        label: 'Breast (left)',
-        elapsed: Duration.zero,
-        logId: 'feed1',
-      ));
-
+      final sub = container.listen(activeTimersProvider, (_, _) {});
+      addTearDown(sub.close);
       await pumpEventQueue();
 
-      final timers = container.read(activeTimersProvider);
-      expect(timers, hasLength(1));
-      expect(timers.first.id, 'manual');
+      tickStream.add(start.add(const Duration(seconds: 42)));
+      await pumpEventQueue();
+      expect(container.read(activeTimersProvider).single.elapsed,
+          const Duration(seconds: 42));
+
+      tickStream.add(start.add(const Duration(minutes: 2, seconds: 5)));
+      await pumpEventQueue();
+      expect(container.read(activeTimersProvider).single.elapsed,
+          const Duration(minutes: 2, seconds: 5));
     });
   });
 
@@ -305,18 +249,18 @@ void main() {
     });
 
     test('equality works', () {
-      final now = DateTime(2025, 6, 15, 10, 0);
+      final t = DateTime(2025, 6, 15, 10, 0);
       final a = ActiveTimer(
         id: 't1',
         type: TimerType.feeding,
-        startTime: now,
+        startTime: t,
         label: 'Test',
         elapsed: const Duration(seconds: 5),
       );
       final b = ActiveTimer(
         id: 't1',
         type: TimerType.feeding,
-        startTime: now,
+        startTime: t,
         label: 'Test',
         elapsed: const Duration(seconds: 5),
       );

@@ -16,6 +16,7 @@
 // browser storage (state_store_web.dart) — a real durability/security downgrade
 // the web-preview notice owns. The conditional export below hands bootstrap the
 // right one; tests reach the native [EncryptedFileStateStore] through it.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -55,10 +56,76 @@ abstract interface class StateStore {
 
   Future<void> save(PorchState state);
 
+  /// Atomically load, apply synchronous mutation [fn], and save inside a
+  /// serialized single-writer async queue. Initializes from
+  /// [PorchState.initial] if no state exists yet.
+  ///
+  /// Because [fn] is synchronous, network I/O cannot be held open inside a
+  /// state transition.
+  Future<T> update<T>(T Function(PorchState state) fn);
+
+  /// Like [update], but returns null without saving if no state exists yet
+  /// (used by sync so background refresh never creates state pre-onboarding).
+  Future<T?> updateIfPresent<T>(T Function(PorchState state) fn);
+
   /// Remove the stored state, so the next [load] is null as on a fresh
   /// install. Start over uses it before the keys go: a state file left
   /// behind would meet the next launch's new state key and read as corrupt.
   Future<void> clear();
+}
+
+/// Single-writer async transaction queue shared by [EncryptedStateStore] and
+/// [InMemoryStateStore]. Serializes reads, writes, updates, and clears so
+/// concurrent callers never lose updates or interleave file writes.
+mixin _SerializedStateStore implements StateStore {
+  Future<void>? _active;
+
+  Future<T> _serialized<T>(Future<T> Function() op) async {
+    final previous = _active;
+    final gate = Completer<void>();
+    _active = gate.future;
+    try {
+      if (previous != null) await previous;
+      return await op();
+    } finally {
+      if (identical(_active, gate.future)) {
+        _active = null;
+      }
+      gate.complete();
+    }
+  }
+
+  Future<PorchState?> _loadRaw();
+  Future<void> _saveRaw(PorchState state);
+  Future<void> _clearRaw();
+
+  @override
+  Future<PorchState?> load() => _serialized(_loadRaw);
+
+  @override
+  Future<void> save(PorchState state) => _serialized(() => _saveRaw(state));
+
+  @override
+  Future<T> update<T>(T Function(PorchState state) fn) =>
+      _serialized(() async {
+        final state = await _loadRaw() ?? PorchState.initial();
+        final result = fn(state);
+        await _saveRaw(state);
+        return result;
+      });
+
+  @override
+  Future<T?> updateIfPresent<T>(T Function(PorchState state) fn) =>
+      _serialized(() async {
+        final state = await _loadRaw();
+        if (state == null) return null;
+        final result = fn(state);
+        await _saveRaw(state);
+        return result;
+      });
+
+  @override
+  Future<void> clear() => _serialized(_clearRaw);
 }
 
 /// The raw single-blob persistence under [EncryptedStateStore]. One named blob
@@ -80,7 +147,7 @@ abstract interface class StateBlobStore {
 /// [StateBlobStore]. This is the single home of the crypto and version logic,
 /// so both the file-backed device store and the browser-backed web store share
 /// it exactly (and it is host-VM testable against any fake [StateBlobStore]).
-class EncryptedStateStore implements StateStore {
+class EncryptedStateStore with _SerializedStateStore implements StateStore {
   final Sodium _sodium;
   final StateBlobStore _blobs;
   final Uint8List _stateKey;
@@ -103,7 +170,7 @@ class EncryptedStateStore implements StateStore {
   }
 
   @override
-  Future<PorchState?> load() async {
+  Future<PorchState?> _loadRaw() async {
     final bytes = await _blobs.read();
     if (bytes == null) return null;
 
@@ -150,7 +217,7 @@ class EncryptedStateStore implements StateStore {
   }
 
   @override
-  Future<void> save(PorchState state) async {
+  Future<void> _saveRaw(PorchState state) async {
     final nonce = _sodium.randombytes
         .buf(_sodium.crypto.aeadXChaCha20Poly1305IETF.nonceBytes);
     final key = SecureKey.fromList(_sodium, _stateKey);
@@ -169,21 +236,21 @@ class EncryptedStateStore implements StateStore {
   }
 
   @override
-  Future<void> clear() => _blobs.clear();
+  Future<void> _clearRaw() => _blobs.clear();
 }
 
 /// In-memory StateStore for repository tests. It round-trips through REAL
 /// JSON on every save/load, so (a) non-serializable state fails the test
-/// that created it and (b) loads are deep copies — mutations cannot leak
+/// that created it and (b) loads are deep copies: mutations cannot leak
 /// back without a save, exactly like a file.
-class InMemoryStateStore implements StateStore {
+class InMemoryStateStore with _SerializedStateStore implements StateStore {
   String? _doc;
 
-  /// Number of saves — lets tests assert persistence actually happened.
+  /// Number of saves: lets tests assert persistence actually happened.
   int saves = 0;
 
   @override
-  Future<PorchState?> load() async {
+  Future<PorchState?> _loadRaw() async {
     final doc = _doc;
     if (doc == null) return null;
     return PorchState.fromJson(
@@ -191,11 +258,11 @@ class InMemoryStateStore implements StateStore {
   }
 
   @override
-  Future<void> save(PorchState state) async {
+  Future<void> _saveRaw(PorchState state) async {
     _doc = jsonEncode(state.toJson());
     saves++;
   }
 
   @override
-  Future<void> clear() async => _doc = null;
+  Future<void> _clearRaw() async => _doc = null;
 }

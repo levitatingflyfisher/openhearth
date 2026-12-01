@@ -296,10 +296,7 @@ class PorchActions {
   Future<void> _reload() => _ref.read(porchStateProvider.notifier).reload();
 
   Future<void> _mutate(void Function(PorchState state) fn) async {
-    final store = _ref.read(stateStoreProvider);
-    final state = await store.load() ?? PorchState.initial();
-    fn(state);
-    await store.save(state);
+    await _ref.read(stateStoreProvider).update(fn);
     await _reload();
   }
 
@@ -398,6 +395,14 @@ class PorchActions {
         final g = state.groupByUuid(groupUuid);
         if (g != null) g.defaultBroadcast = broadcast;
       });
+
+  /// Queue a REKEY_REQUEST for [groupUuid] and arm persisted self-heal so a
+  /// peer's re-grant recovers the current epoch if this device fell behind.
+  Future<void> requestSelfHeal(String groupUuid) async {
+    final s = await _session();
+    await s.sync.requestSelfHeal(groupUuid);
+    await _reload();
+  }
 
   // --- invites --------------------------------------------------------------
 
@@ -520,8 +525,9 @@ class PorchActions {
   /// half-restored device (no name → the words step). Zero network.
   Future<void> restoreFromBackup(
       {required String passphrase, required String backupText}) async {
+    final sodium = _ref.read(sodiumProvider);
     final contents = openBackup(
-      _ref.read(sodiumProvider),
+      sodium,
       passphrase: passphrase,
       blob: Uint8List.fromList(utf8.encode(backupText.trim())),
     );
@@ -533,6 +539,21 @@ class PorchActions {
     }
     // The file itself is this phone's backup: setup is not unfinished.
     state.settings.hasBackup = true;
+    // A restored backup may hold stale group epochs: arm persisted self-heal
+    // and queue a REKEY_REQUEST for every restored group (delivered on the
+    // next refresh, keeping restore itself zero-network).
+    if (state.groups.isNotEmpty) {
+      final now = _ref.read(clockProvider)();
+      final identity = PorchIdentity.fromEntropy(sodium, contents.entropy);
+      try {
+        for (final g in state.groups) {
+          armSelfHeal(state, g, sodium: sodium, identity: identity, now: now);
+        }
+      } finally {
+        identity.sign.secretKey.dispose();
+        identity.box.secretKey.dispose();
+      }
+    }
     await _ref.read(stateStoreProvider).save(state);
     await _ref
         .read(sessionProvider.notifier)

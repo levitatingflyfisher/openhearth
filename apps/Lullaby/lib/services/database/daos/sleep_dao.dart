@@ -25,6 +25,7 @@ class SleepDao extends DatabaseAccessor<AppDatabase> with _$SleepDaoMixin {
       (select(sleepLogs)
             ..where(
                 (s) => s.babyId.equals(babyId) & s.endTime.isNull())
+            ..orderBy([(s) => OrderingTerm.desc(s.startTime)])
             ..limit(1))
           .getSingleOrNull();
 
@@ -39,6 +40,7 @@ class SleepDao extends DatabaseAccessor<AppDatabase> with _$SleepDaoMixin {
       (select(sleepLogs)
             ..where(
                 (s) => s.babyId.equals(babyId) & s.endTime.isNull())
+            ..orderBy([(s) => OrderingTerm.desc(s.startTime)])
             ..limit(1))
           .watchSingleOrNull();
 

@@ -67,45 +67,48 @@ class LocationsRepository {
     required double lat,
     required double lon,
     int? nowMillis,
-  }) async {
-    final existing = await (_db.select(_db.savedLocations)
-          ..where((t) => t.isCurrent.equals(true)))
-        .getSingleOrNull();
-    if (existing == null) {
-      return add(
-          label: label,
-          sublabel: sublabel,
-          lat: lat,
-          lon: lon,
-          isCurrent: true,
-          nowMillis: nowMillis);
-    }
-    await (_db.update(_db.savedLocations)
-          ..where((t) => t.id.equals(existing.id)))
-        .write(SavedLocationsCompanion(
-      label: Value(label),
-      sublabel: Value(sublabel),
-      lat: Value(lat),
-      lon: Value(lon),
-    ));
-    // A re-resolved current location invalidates its cached forecast.
-    await (_db.delete(_db.forecastCache)
-          ..where((t) => t.locationId.equals(existing.id)))
-        .go();
-    return existing.id;
+  }) {
+    return _db.transaction(() async {
+      final existing = await (_db.select(_db.savedLocations)
+            ..where((t) => t.isCurrent.equals(true)))
+          .getSingleOrNull();
+      if (existing == null) {
+        return add(
+            label: label,
+            sublabel: sublabel,
+            lat: lat,
+            lon: lon,
+            isCurrent: true,
+            nowMillis: nowMillis);
+      }
+      await (_db.update(_db.savedLocations)
+            ..where((t) => t.id.equals(existing.id)))
+          .write(SavedLocationsCompanion(
+        label: Value(label),
+        sublabel: Value(sublabel),
+        lat: Value(lat),
+        lon: Value(lon),
+      ));
+      // A re-resolved current location invalidates its cached forecast.
+      await (_db.delete(_db.forecastCache)
+            ..where((t) => t.locationId.equals(existing.id)))
+          .go();
+      return existing.id;
+    });
   }
 
-  /// Remove a place and its cached forecast, returning both so the Places
-  /// screen's Undo can put them back exactly ([restore]).
-  Future<RemovedPlace> remove(String id) async {
-    final cache = await (_db.select(_db.forecastCache)
-          ..where((t) => t.locationId.equals(id)))
-        .getSingleOrNull();
-    final row = await byId(id);
-    await (_db.delete(_db.forecastCache)..where((t) => t.locationId.equals(id)))
-        .go();
-    await (_db.delete(_db.savedLocations)..where((t) => t.id.equals(id))).go();
-    return RemovedPlace(row, cache);
+  /// Remove a place and its cached forecast (via ON DELETE CASCADE), returning
+  /// both so the Places screen's Undo can put them back exactly ([restore]).
+  Future<RemovedPlace> remove(String id) {
+    return _db.transaction(() async {
+      final cache = await (_db.select(_db.forecastCache)
+            ..where((t) => t.locationId.equals(id)))
+          .getSingleOrNull();
+      final row = await byId(id);
+      await (_db.delete(_db.savedLocations)..where((t) => t.id.equals(id)))
+          .go();
+      return RemovedPlace(row, cache);
+    });
   }
 
   /// Undo a [remove]: the row returns with its id and list position, and its
@@ -142,16 +145,18 @@ class LocationsRepository {
   /// device dump leaks only a coarse cell", so the finer coordinate must leave
   /// the DB — not just the outbound URL. Rounding an already-coarse row is a
   /// no-op, so raising precision changes nothing (rounding cannot be undone).
-  Future<void> reRoundAll(LocationPrecision precision) async {
-    for (final r in await all()) {
-      final (lat, lon) = roundForPrecision(r.lat, r.lon, precision);
-      if (lat == r.lat && lon == r.lon) continue;
-      await (_db.update(_db.savedLocations)..where((t) => t.id.equals(r.id)))
-          .write(SavedLocationsCompanion(lat: Value(lat), lon: Value(lon)));
-      await (_db.delete(_db.forecastCache)
-            ..where((t) => t.locationId.equals(r.id)))
-          .go();
-    }
+  Future<void> reRoundAll(LocationPrecision precision) {
+    return _db.transaction(() async {
+      for (final r in await all()) {
+        final (lat, lon) = roundForPrecision(r.lat, r.lon, precision);
+        if (lat == r.lat && lon == r.lon) continue;
+        await (_db.update(_db.savedLocations)..where((t) => t.id.equals(r.id)))
+            .write(SavedLocationsCompanion(lat: Value(lat), lon: Value(lon)));
+        await (_db.delete(_db.forecastCache)
+              ..where((t) => t.locationId.equals(r.id)))
+            .go();
+      }
+    });
   }
 
   Future<void> reorder(List<String> idsInOrder) async {

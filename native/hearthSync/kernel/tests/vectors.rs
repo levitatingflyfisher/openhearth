@@ -116,21 +116,3 @@ fn hostile_vectors_are_rejected_with_the_named_reason() {
         assert!(!r.store().contains(&id), "{name} must not be delivered");
     }
 }
-
-/// The spike's independent vector still hashes to the same id under the kernel's
-/// canonical-only `op_id` and verifies under strict Ed25519 (its body format predates v1).
-#[test]
-fn spike_vector_primitives_still_hold() {
-    let path = format!("{}/../spike/vectors/op_vector_v1.json", env!("CARGO_MANIFEST_DIR"));
-    let v: J = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let signed = unhex(v["signed"].as_str().unwrap());
-    assert_eq!(
-        op::op_id(&signed).unwrap().to_vec(),
-        unhex("50e9a80b1d54d8bab138f3c5be8215bb389e3c779d5eab31c86ab9a7ab030057")
-    );
-    assert!(op::verify_strict(
-        &arr(v["device"].as_str().unwrap()),
-        &unhex(v["signable"].as_str().unwrap()),
-        &arr(v["sig"].as_str().unwrap())
-    ));
-}

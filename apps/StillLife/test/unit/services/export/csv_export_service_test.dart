@@ -90,6 +90,13 @@ void main() {
 
     test('exports the Receipt ID column', () async {
       final now = DateTime(2026, 7, 2);
+      await db.into(db.receipts).insert(
+            ReceiptsCompanion.insert(
+              id: 'rcpt-1',
+              photoPath: '',
+              createdAt: now,
+            ),
+          );
       await db.into(db.items).insert(
             ItemsCompanion.insert(
               id: 'coffee',

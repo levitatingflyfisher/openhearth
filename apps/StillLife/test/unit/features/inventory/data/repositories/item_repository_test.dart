@@ -177,6 +177,13 @@ void main() {
 
     test('receiptId round-trips through create and update', () async {
       final now = DateTime.now();
+      await db.into(db.receipts).insert(
+        ReceiptsCompanion.insert(
+          id: 'rcpt-1',
+          photoPath: '',
+          createdAt: now,
+        ),
+      );
       final createResult = await repo.createItem(
         domain.Item(
           id: '',

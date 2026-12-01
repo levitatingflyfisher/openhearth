@@ -29,6 +29,11 @@ class PulseRepository {
   Future<List<Pulse>> getAll() async =>
       (await _db.select(_db.pulses).get()).map(_fromRow).toList();
 
+  Stream<List<Pulse>> watchAll() => _db
+      .select(_db.pulses)
+      .watch()
+      .map((rows) => rows.map(_fromRow).toList());
+
   PulsesCompanion _toCompanion(Pulse p) => PulsesCompanion.insert(
         interventionId: p.interventionId,
         // Normalize to the ISO-week Monday so a caller passing any day within

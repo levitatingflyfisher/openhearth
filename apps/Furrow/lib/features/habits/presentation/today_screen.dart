@@ -12,6 +12,7 @@ import 'package:furrow/core/providers/retry_policy.dart';
 import 'package:furrow/core/storage/app_database.dart';
 import 'package:furrow/features/habits/data/focus_override_store.dart';
 import 'package:furrow/features/habits/domain/franklin_virtues.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/domain/habit_logic.dart';
 import 'package:furrow/features/habits/presentation/award_recheck.dart';
@@ -125,7 +126,7 @@ class _Grid extends ConsumerWidget {
   });
 
   final List<Habit> habits;
-  final List<HabitMark> allMarks;
+  final List<HabitEntry> allMarks;
   final List<DateTime> weekDays;
   final DateTime today;
 
@@ -144,7 +145,7 @@ class _Grid extends ConsumerWidget {
       ...habits.where((h) => focus == null || h.virtueKey != focus.key),
     ];
 
-    List<HabitMark> marksOf(Habit h) =>
+    List<HabitEntry> marksOf(Habit h) =>
         allMarks.where((m) => m.habitId == h.id).toList();
 
     Future<void> checkAwards() => recheckAwards(ref);

@@ -8,6 +8,7 @@ import 'package:furrow/core/storage/app_database.dart';
 import 'package:furrow/features/habits/data/habit_marks_dao.dart';
 import 'package:furrow/features/habits/data/habits_dao.dart';
 import 'package:furrow/features/habits/data/habits_repository.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/presentation/log_time_sheet.dart';
 
@@ -52,7 +53,8 @@ void main() {
 
     final marks = await repo.allMarksOnce();
     expect(marks, hasLength(1));
-    expect(marks.single.durationSecs, greaterThanOrEqualTo(600),
+    final session = (marks.single as DurationSessionEntry).session;
+    expect(session.durationSecs, greaterThanOrEqualTo(600),
         reason: 'ten real minutes passed, not one counted tick');
   });
 }

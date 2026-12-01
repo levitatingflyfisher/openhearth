@@ -33,8 +33,8 @@ Future<ProviderContainer> makeContainer() async {
       backupSerializerProvider.overrideWithValue(FakeBackupSerializer()),
     ],
   );
-  addTearDown(container.dispose);
   addTearDown(db.close);
+  addTearDown(container.dispose);
   return container;
 }
 

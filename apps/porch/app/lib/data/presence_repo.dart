@@ -17,73 +17,63 @@ class PresenceRepo {
   final PorchEnv _env;
   const PresenceRepo(this._env);
 
-  Future<PorchState> _load() async =>
-      await _env.stateStore.load() ?? PorchState.initial();
-
-  /// Tap Available. [groupUuids] null → every defaultBroadcast group.
+  /// Tap Available. [groupUuids] null -> every defaultBroadcast group.
   /// Never throws for network failure; the tap must always succeed locally.
   Future<void> publishAvailable({
     List<String>? groupUuids,
     String tag = '',
     required int expiresAt,
   }) async {
-    final state = await _load();
     final now = _env.now();
-    for (final g in _targets(state, groupUuids)) {
-      final kr = g.keyring();
-      final post = encodePresenceOn(
-        _env.sodium,
-        keyring: kr,
-        senderSign: _env.identity.sign,
-        tag: tag,
-        now: now,
-        expiresAt: expiresAt,
-      );
-      _enqueue(state, post, expiresAt: expiresAt, now: now);
-      _flipLocal(state, g.groupUuid,
-          on: PresenceEntry(
-            memberSignPk: _env.identity.sign.publicKey,
-            tag: tag,
-            issuedAt: now,
-            expiresAt: expiresAt,
-          ),
-          now: now);
-    }
-    _recordPublishMetric(state, now);
-    await _env.stateStore.save(state); // the tap is durable BEFORE any I/O
-    await Outbox.drain(state, _env.relay, now: now);
-    await _env.stateStore.save(state);
+    await _env.stateStore.update((state) {
+      for (final g in _targets(state, groupUuids)) {
+        final kr = g.keyring();
+        final post = encodePresenceOn(
+          _env.sodium,
+          keyring: kr,
+          senderSign: _env.identity.sign,
+          tag: tag,
+          now: now,
+          expiresAt: expiresAt,
+        );
+        _enqueue(state, post, expiresAt: expiresAt, now: now);
+        _flipLocal(state, g.groupUuid,
+            on: PresenceEntry(
+              memberSignPk: _env.identity.sign.publicKey,
+              tag: tag,
+              issuedAt: now,
+              expiresAt: expiresAt,
+            ),
+            now: now);
+      }
+      _recordPublishMetric(state, now);
+    }); // the tap is durable BEFORE any I/O
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: now);
   }
 
   /// Manual off (§3.4 step 4): a 60 s signed tombstone overwrites the slot.
   Future<void> publishOff({List<String>? groupUuids}) async {
-    final state = await _load();
     final now = _env.now();
-    for (final g in _targets(state, groupUuids)) {
-      final post = encodePresenceOff(
-        _env.sodium,
-        keyring: g.keyring(),
-        senderSign: _env.identity.sign,
-        now: now,
-      );
-      _enqueue(state, post, expiresAt: now + presenceOffTtlSeconds, now: now);
-      _flipLocal(state, g.groupUuid, on: null, now: now);
-    }
-    await _env.stateStore.save(state);
-    await Outbox.drain(state, _env.relay, now: now);
-    await _env.stateStore.save(state);
+    await _env.stateStore.update((state) {
+      for (final g in _targets(state, groupUuids)) {
+        final post = encodePresenceOff(
+          _env.sodium,
+          keyring: g.keyring(),
+          senderSign: _env.identity.sign,
+          now: now,
+        );
+        _enqueue(state, post, expiresAt: now + presenceOffTtlSeconds, now: now);
+        _flipLocal(state, g.groupUuid, on: null, now: now);
+      }
+    });
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: now);
   }
 
   /// Flush the queue (reconnect, background flush, before a refresh).
   /// Returns how many entries remain (0 = clear). Never throws for
   /// delivery failures.
-  Future<int> drainOutbox() async {
-    final state = await _load();
-    final remaining =
-        await Outbox.drain(state, _env.relay, now: _env.now());
-    await _env.stateStore.save(state);
-    return remaining;
-  }
+  Future<int> drainOutbox() =>
+      Outbox.drainStore(_env.stateStore, _env.relay, now: _env.now());
 
   List<StoredGroup> _targets(PorchState state, List<String>? groupUuids) {
     if (groupUuids == null) {
@@ -105,7 +95,7 @@ class PresenceRepo {
         op: OutboxOp.presence,
         payload: {
           'channelId': post.channelId,
-          'slotId': post.slotId,
+          'slotId': post.slotId.value,
           'blob': b64(post.blob),
           'expiresAt': expiresAt,
         },

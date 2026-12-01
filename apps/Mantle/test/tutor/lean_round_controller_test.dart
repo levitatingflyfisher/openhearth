@@ -215,4 +215,34 @@ void main() {
     expect(called, isTrue);
     expect(find.byType(FieldGuideScreen), findsNothing);
   });
+
+  testWidgets('undo reverses last pick via shared RoundService and deletes row',
+      (tester) async {
+    await tester.pumpWidget(_build(db));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+        tester.element(find.byType(LeanRoundScreen)));
+    final provider =
+        leanRoundControllerProvider((memberId: 'anonymous', roundId: null));
+    final controller = container.read(provider.notifier);
+
+    final firstPair = container.read(provider).currentPair!;
+    await controller.chooseA();
+    await tester.pump();
+    expect(container.read(provider).pickCount, 1);
+    expect(container.read(provider).canUndo, isTrue);
+    expect(await db.select(db.rankingMatches).get(), hasLength(1));
+
+    await controller.undo();
+    await tester.pump();
+    expect(container.read(provider).pickCount, 0);
+    expect(container.read(provider).canUndo, isFalse);
+    expect(container.read(provider).currentPair!.termA.id, firstPair.termA.id);
+    expect(container.read(provider).currentPair!.termB.id, firstPair.termB.id);
+    expect(await db.select(db.rankingMatches).get(), isEmpty);
+
+    // The created round carries the menswear_tutor curriculum discriminator.
+    final rounds = await db.select(db.rounds).get();
+    expect(rounds.single.curriculum, kCurriculumMenswearTutor);
+  });
 }

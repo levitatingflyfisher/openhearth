@@ -1,7 +1,15 @@
 // server/hosted-llm/src/routes/messages.ts
 import { requireAuth, json } from '../auth';
 import { tryReserveTokens, adjustTokens } from '../db/accounts';
-import { forwardMessages, extractTokenCount } from '../upstream';
+import {
+  forwardMessages,
+  extractTokenCount,
+  resolveAllowedModel,
+  validateMaxTokens,
+  estimateInputTokens,
+  wrapSseStreamWithReconciliation,
+  type AnthropicUsage,
+} from '../upstream';
 import type { Env } from '../types';
 
 export async function handleMessages(req: Request, env: Env): Promise<Response> {
@@ -10,45 +18,81 @@ export async function handleMessages(req: Request, env: Env): Promise<Response> 
 
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const parsed = await req.json();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return json(400, { error: 'bad_json' });
+    }
+    body = parsed as Record<string, unknown>;
   } catch {
     return json(400, { error: 'bad_json' });
   }
 
-  // Reserve the worst-case spend up front in a single atomic UPDATE — this
-  // closes the TOCTOU window where two concurrent requests could each pass a
-  // pre-check and both call Anthropic.
-  const reserved = typeof body.max_tokens === 'number' ? body.max_tokens : 1024;
+  const resolvedModel = resolveAllowedModel(body.model);
+  if (!resolvedModel) {
+    return json(400, { error: 'invalid_model' });
+  }
+
+  const maxTokens = validateMaxTokens(body.max_tokens);
+  if (maxTokens === null) {
+    return json(400, { error: 'invalid_max_tokens' });
+  }
+
+  // Reserve estimated input tokens plus requested max output tokens in one
+  // atomic UPDATE before calling upstream so concurrent requests or huge
+  // prompts with tiny max_tokens cannot bypass the monthly cap.
+  const estimatedInputTokens = estimateInputTokens(body);
+  const reserved = estimatedInputTokens + maxTokens;
   const claimed = await tryReserveTokens(env.DB, auth.account.idHash, reserved);
   if (!claimed) {
     return json(429, { error: 'quota_exceeded' });
   }
 
+  const forwardBody: Record<string, unknown> = {
+    ...body,
+    model: resolvedModel,
+    max_tokens: maxTokens,
+  };
   const isStreaming = body.stream === true;
 
   let upstreamResp: Response;
   try {
-    upstreamResp = await forwardMessages(body, env);
+    upstreamResp = await forwardMessages(forwardBody, env);
   } catch (err) {
-    // Network failure before we even got a status — refund the reservation.
+    // Network failure before receiving a status: refund the reservation.
     await adjustTokens(env.DB, auth.account.idHash, -reserved);
     throw err;
   }
 
   if (isStreaming) {
-    // Non-2xx from upstream arrives as JSON, not SSE — parse, refund, return.
+    // Non-2xx from upstream arrives as JSON (or error text), not SSE.
     if (!upstreamResp.ok) {
-      const errPayload = (await upstreamResp.json()) as Record<string, unknown>;
       await adjustTokens(env.DB, auth.account.idHash, -reserved);
-      return new Response(JSON.stringify(errPayload), {
+      const errText = await upstreamResp.text();
+      return new Response(errText, {
         status: upstreamResp.status,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': upstreamResp.headers.get('Content-Type') ?? 'application/json' },
       });
     }
-    // TODO(v2): parse Anthropic SSE message_delta usage frames to reconcile
-    // streaming token usage. For now we conservatively keep the full
-    // reservation as spent rather than risk under-charging the account.
-    return new Response(upstreamResp.body, {
+
+    if (!upstreamResp.body) {
+      return new Response(null, {
+        status: upstreamResp.status,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+
+    const reconciledStream = wrapSseStreamWithReconciliation(
+      upstreamResp.body,
+      reserved,
+      async (finalTokens) => {
+        await adjustTokens(env.DB, auth.account.idHash, finalTokens - reserved);
+      },
+    );
+
+    return new Response(reconciledStream, {
       status: upstreamResp.status,
       headers: {
         'Content-Type': 'text/event-stream',
@@ -57,18 +101,23 @@ export async function handleMessages(req: Request, env: Env): Promise<Response> 
     });
   }
 
-  const payload = (await upstreamResp.json()) as {
-    usage?: { input_tokens: number; output_tokens: number };
-  };
+  if (!upstreamResp.ok) {
+    // Roll back the full reservation because a failed upstream call costs nothing.
+    await adjustTokens(env.DB, auth.account.idHash, -reserved);
+    const errText = await upstreamResp.text();
+    return new Response(errText, {
+      status: upstreamResp.status,
+      headers: { 'Content-Type': upstreamResp.headers.get('Content-Type') ?? 'application/json' },
+    });
+  }
 
-  if (upstreamResp.ok) {
-    // Reconcile the reservation with actual usage (may be negative if the
-    // model used fewer tokens than max_tokens, releasing the unused quota).
+  const payload = (await upstreamResp.json()) as { usage?: AnthropicUsage };
+
+  if (payload.usage) {
+    // Reconcile the reservation with actual usage (negative delta releases
+    // unused quota; positive delta records any overage immediately).
     const actual = extractTokenCount(payload);
     await adjustTokens(env.DB, auth.account.idHash, actual - reserved);
-  } else {
-    // Roll back the full reservation — a failed upstream call costs nothing.
-    await adjustTokens(env.DB, auth.account.idHash, -reserved);
   }
 
   return new Response(JSON.stringify(payload), {

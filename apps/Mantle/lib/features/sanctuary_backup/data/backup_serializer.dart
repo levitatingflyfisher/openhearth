@@ -30,11 +30,15 @@ class MantleBackupSerializer
     final members = await _db.select(_db.members).get();
     final rounds = await _db.select(_db.rounds).get();
     final sessions = await _db.select(_db.rankingSessions).get();
-    // Ranking is replayed from match history in recorded order; restore
-    // re-inserts in list order, so make the dump order explicit rather than
-    // relying on a bare SELECT's incidental rowid order.
+    // Ranking is replayed from match history in recorded order; sort
+    // explicitly by sessionId and monotonic sequence so replay order is
+    // deterministic even for same-second picks.
     final matches = await (_db.select(_db.rankingMatches)
-          ..orderBy([(t) => OrderingTerm.asc(t.decidedAt)]))
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.sessionId),
+            (t) => OrderingTerm.asc(t.sequence),
+            (t) => OrderingTerm.asc(t.decidedAt),
+          ]))
         .get();
     final charters = await _db.select(_db.charters).get();
     final spotProgress = await _db.select(_db.spotProgress).get();
@@ -140,10 +144,8 @@ class MantleBackupSerializer
     final tables = _requireTables(_unwrap(data).payload);
 
     await _db.transaction(() async {
-      // Wipe children before parents (matches, sessions, charters reference
-      // rounds/members; progress tables reference members). Mantle's schema
-      // declares no SQL FK constraints, but the order is kept FK-safe so a
-      // future `references()` migration doesn't break restore.
+      // Wipe children before parents to respect FK constraints (matches,
+      // sessions, and charters reference rounds/sessions).
       await _db.delete(_db.rankingMatches).go();
       await _db.delete(_db.rankingSessions).go();
       await _db.delete(_db.charters).go();
@@ -167,15 +169,29 @@ class MantleBackupSerializer
             ));
       }
 
+      final sessionRows = _jsonList(tables, 'rankingSessions');
+      final menswearRoundIds = {
+        for (final s in sessionRows)
+          if (s['domain'] == 'menswear') s['roundId'] as String,
+      };
+      final roundCurriculum = <String, String>{};
+
       for (final row in _jsonList(tables, 'rounds')) {
+        final id = row['id'] as String;
+        final curriculum = row['curriculum'] as String? ??
+            (menswearRoundIds.contains(id)
+                ? kCurriculumMenswearTutor
+                : kCurriculumHouseholdCanon);
+        roundCurriculum[id] = curriculum;
         await _db.into(_db.rounds).insert(RoundsCompanion.insert(
-              id: row['id'] as String,
+              id: id,
               deckVersion: row['deckVersion'] as int,
+              curriculum: Value(curriculum),
               createdAt: _dateTime(row['createdAt']),
             ));
       }
 
-      for (final row in _jsonList(tables, 'rankingSessions')) {
+      for (final row in sessionRows) {
         await _db
             .into(_db.rankingSessions)
             .insert(RankingSessionsCompanion.insert(
@@ -189,23 +205,35 @@ class MantleBackupSerializer
             ));
       }
 
+      final fallbackSequenceBySession = <String, int>{};
       for (final row in _jsonList(tables, 'rankingMatches')) {
+        final sessionId = row['sessionId'] as String;
+        final nextSeq = (fallbackSequenceBySession[sessionId] ?? 0) + 1;
+        final seq = row['sequence'] as int? ?? nextSeq;
+        fallbackSequenceBySession[sessionId] =
+            seq > nextSeq ? seq : nextSeq;
         await _db
             .into(_db.rankingMatches)
             .insert(RankingMatchesCompanion.insert(
               id: row['id'] as String,
-              sessionId: row['sessionId'] as String,
+              sessionId: sessionId,
               idA: row['idA'] as String,
               idB: row['idB'] as String,
               outcome: row['outcome'] as String,
+              sequence: Value(seq),
               decidedAt: _dateTime(row['decidedAt']),
             ));
       }
 
       for (final row in _jsonList(tables, 'charters')) {
+        final roundId = row['roundId'] as String;
+        final curriculum = row['curriculum'] as String? ??
+            roundCurriculum[roundId] ??
+            kCurriculumHouseholdCanon;
         await _db.into(_db.charters).insert(ChartersCompanion.insert(
               id: row['id'] as String,
-              roundId: row['roundId'] as String,
+              roundId: roundId,
+              curriculum: Value(curriculum),
               houseName: Value(row['houseName'] as String? ?? ''),
               motto: Value(row['motto'] as String? ?? ''),
               createdAt: _dateTime(row['createdAt']),
@@ -217,9 +245,15 @@ class MantleBackupSerializer
       }
 
       for (final row in _jsonList(tables, 'spotProgress')) {
+        final questionId = row['questionId'] as String;
+        final curriculum = row['curriculum'] as String? ??
+            (questionId.startsWith('ms-spot-')
+                ? kCurriculumMenswearTutor
+                : kCurriculumHouseholdCanon);
         await _db.into(_db.spotProgress).insert(SpotProgressCompanion.insert(
               memberId: row['memberId'] as String,
-              questionId: row['questionId'] as String,
+              curriculum: Value(curriculum),
+              questionId: questionId,
               seenCount: Value(row['seenCount'] as int? ?? 0),
               correctCount: Value(row['correctCount'] as int? ?? 0),
             ));
@@ -228,6 +262,9 @@ class MantleBackupSerializer
       for (final row in _jsonList(tables, 'readProgress')) {
         await _db.into(_db.readProgress).insert(ReadProgressCompanion.insert(
               memberId: row['memberId'] as String,
+              curriculum: Value(
+                row['curriculum'] as String? ?? kCurriculumHouseholdCanon,
+              ),
               itemId: row['itemId'] as String,
               knewIt: row['knewIt'] as bool,
             ));

@@ -42,7 +42,11 @@ Future<void> editCard(
 
 Future<void> deleteCard(AppDatabase db, int courseRowId, String itemId) async {
   final raw = await _rawOf(db, courseRowId);
-  await db.studyDao.saveCourseRaw(courseRowId, courseWithoutCard(raw, itemId));
+  await db.transaction(() async {
+    await db.studyDao
+        .saveCourseRaw(courseRowId, courseWithoutCard(raw, itemId));
+    await db.studyDao.deleteCardByItemId(courseRowId, itemId);
+  });
 }
 
 /// Adds [draft] to the reader's My cards course, making the course with

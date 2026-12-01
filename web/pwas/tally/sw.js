@@ -1,8 +1,9 @@
-const CACHE = 'openhearth-tally-v1';
+const CACHE = 'openhearth-tally-v2';
 const ASSETS = [
   './',
   'index.html',
   'style.css',
+  '../shared/ohbk.js',
   'app.js',
   'manifest.webmanifest',
   'icon.svg',

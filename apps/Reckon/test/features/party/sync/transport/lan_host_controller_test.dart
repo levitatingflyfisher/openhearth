@@ -57,13 +57,21 @@ void main() {
     final crypto = PartyCrypto.fromKeyString(key);
 
     final snap = (await peer.fetchParty(party.id))!;
-    final decoded = PartyCodec.partyFromJson(await crypto.decryptJson(snap.party));
+    final decoded = PartyCodec.partyFromJson(
+        await crypto.decryptParty(party.id, snap.party));
     expect(decoded.title, 'Where to?');
 
     final peerBallot =
         Ballot.approval(id: 'peer', party: decoded, approvedOptionIds: const ['b']);
-    await peer.submitBallot(party.id, 'peer',
-        await crypto.encryptJson(PartyCodec.ballotToJson(peerBallot)));
+    await peer.submitBallot(
+      party.id,
+      'peer',
+      await crypto.encryptBallot(
+        party.id,
+        'peer',
+        PartyCodec.ballotToJson(peerBallot),
+      ),
+    );
 
     // Host folds the peer's encrypted vote into its local tally.
     await controller.syncToLocal();
@@ -105,7 +113,7 @@ void main() {
     addTearDown(peer.dispose);
     final crypto = PartyCrypto.fromKeyString(key);
     final snap = (await peer.fetchParty(party.id))!;
-    final json = await crypto.decryptJson(snap.party);
+    final json = await crypto.decryptParty(party.id, snap.party);
     final manifest = PartyCodec.groupManifestOf(json);
     expect(manifest, isNotNull);
     expect(manifest!.name, 'The household');
@@ -116,15 +124,20 @@ void main() {
     // The peer votes attributed; syncToLocal folds the vote in AND teaches
     // the host's roster who Ada is.
     final peerBallot = Ballot.approval(
-        id: 'peer-ada',
+        id: Ballot.attributedId(party.id, 'm-ada'),
         party: decoded,
         approvedOptionIds: const ['b'],
         memberId: 'm-ada');
+    final wireId =
+        await crypto.wireBallotId(partyId: party.id, ballot: peerBallot);
     await peer.submitBallot(
       party.id,
-      'peer-ada',
-      await crypto.encryptJson(
-          PartyCodec.ballotToJson(peerBallot, memberDisplayName: 'Ada')),
+      wireId,
+      await crypto.encryptBallot(
+        party.id,
+        wireId,
+        PartyCodec.ballotToJson(peerBallot, memberDisplayName: 'Ada'),
+      ),
     );
     await controller.syncToLocal();
 
@@ -157,12 +170,17 @@ void main() {
     addTearDown(peer.dispose);
     final crypto = PartyCrypto.fromKeyString(key);
     final decoded = PartyCodec.partyFromJson(
-        await crypto.decryptJson((await peer.fetchParty(party.id))!.party));
+        await crypto.decryptParty(party.id, (await peer.fetchParty(party.id))!.party));
     await peer.submitBallot(
+      party.id,
+      'peer',
+      await crypto.encryptBallot(
         party.id,
         'peer',
-        await crypto.encryptJson(PartyCodec.ballotToJson(Ballot.approval(
-            id: 'peer', party: decoded, approvedOptionIds: const ['b']))));
+        PartyCodec.ballotToJson(Ballot.approval(
+            id: 'peer', party: decoded, approvedOptionIds: const ['b'])),
+      ),
+    );
 
     await controller.syncToLocal();
     expect(await repo.getBallots(party.id), hasLength(1));

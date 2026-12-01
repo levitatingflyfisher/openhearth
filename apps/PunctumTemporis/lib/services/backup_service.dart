@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart'
     show BackupVault, VaultLabel;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/storage_asset.dart';
 import '../platform/backup_files.dart';
 import '../platform/file_storage.dart';
 import '../utils/person_name.dart';
@@ -141,16 +142,16 @@ class BackupService {
   /// stays tolerant of both legacy on-disk shapes.
   late final SnapshotSerializer snapshotSerializer = SnapshotSerializer(
     readMetadata: () async {
-      final appDir = await FileStorage.appDocDir();
-      final bytes = await FileStorage.readBytes('$appDir/metadata.json');
+      final roots = await FileStorage.resolveRoots();
+      final bytes = await FileStorage.readBytes(roots.metadataPath);
       if (bytes == null) return <String, Object?>{};
       final decoded = jsonDecode(utf8.decode(bytes));
       return decoded is Map<String, dynamic> ? decoded : <String, Object?>{};
     },
     dumpSettings: _dumpSettings,
     writeMetadata: (metadata) async {
-      final appDir = await FileStorage.appDocDir();
-      final path = '$appDir/metadata.json';
+      final roots = await FileStorage.resolveRoots();
+      final path = roots.metadataPath;
       // A rollback keeps the device's pending deletes, so a clip deleted
       // after the snapshot is still offered. The snapshot's own pending
       // rows come back too unless the device has them already; a row whose
@@ -165,37 +166,22 @@ class BackupService {
 
       final ids = {for (final row in local) idOf(row)};
       final incoming = out[_pendingKey];
-      // Incoming paths are pinned like a restored clip's or montage's: a
-      // pending row names the files "Delete for good" destroys.
-      Map<String, dynamic>? pinned(Map row) {
+      // Normalize incoming pending rows into portable logical asset IDs and
+      // typed storage scopes (no raw OS paths or directory prefix matching).
+      Map<String, dynamic>? normalizePendingRow(Map row) {
         final clip = row['clip'];
         if (clip is Map) {
-          final c = Map<String, dynamic>.from(clip);
-          final fp = c['filePath'];
-          if (fp is String) {
-            c['filePath'] = '$appDir/clips/${_safeBasename(fp, 'clip.mp4')}';
-          }
-          final tp = c['thumbnailPath'];
-          if (tp is String) {
-            c['thumbnailPath'] =
-                '$appDir/thumbnails/${_safeBasename(tp, 'thumb.jpg')}';
-          }
-          return {...Map<String, dynamic>.from(row), 'clip': c};
+          return {
+            ...Map<String, dynamic>.from(row),
+            'clip': _sanitizeClipMap(clip),
+          };
         }
         final comp = row['compilation'];
         if (comp is Map) {
-          final c = Map<String, dynamic>.from(comp);
-          final fp = c['filePath'];
-          if (fp is String) {
-            // New montages live in the compiled folder; restored ones in
-            // the app's own. Anything else is pinned to the first.
-            final restored = '$appDir/compiled';
-            final dir = fp.startsWith('$restored/')
-                ? restored
-                : storageService.compiledPath;
-            c['filePath'] = '$dir/${_safeBasename(fp, 'montage.mp4')}';
-          }
-          return {...Map<String, dynamic>.from(row), 'compilation': c};
+          return {
+            ...Map<String, dynamic>.from(row),
+            'compilation': _sanitizeCompilationMap(comp, forcePrivateScope: false),
+          };
         }
         // An old set-aside entry the device no longer has was deleted for
         // good since the snapshot, so it does not come back.
@@ -207,7 +193,7 @@ class BackupService {
         if (incoming is List)
           for (final row in incoming)
             if (row is Map && !ids.contains(idOf(row)))
-              if (pinned(row) case final p?) p,
+              ?normalizePendingRow(row),
       ];
       if (merged.isEmpty) {
         out.remove(_pendingKey);
@@ -250,34 +236,91 @@ class BackupService {
     }
   }
 
-  /// Last path segment with traversal (`..`, `.`, empty) stripped, so a restored
-  /// path can never escape its target directory. Falls back to [fallback] when
-  /// nothing usable remains.
-  static String _safeBasename(String path, String fallback) {
-    final segs = path
-        .split(RegExp(r'[/\\]'))
-        .where((s) => s.isNotEmpty && s != '.' && s != '..')
-        .toList();
-    return segs.isEmpty ? fallback : segs.last;
+  /// Normalizes a clip JSON row into portable logical asset identifiers
+  /// (`mediaAsset`, `thumbnailAsset`), stripping any raw OS/OPFS paths.
+  static Map<String, dynamic> _sanitizeClipMap(Map raw) {
+    final c = Map<String, dynamic>.from(raw);
+    final rawMedia = c['mediaAsset'] ?? c['filePath'];
+    if (rawMedia is String) {
+      c['mediaAsset'] = safeAssetBasename(rawMedia, 'clip.mp4');
+    }
+    c.remove('filePath');
+    final rawThumb = c['thumbnailAsset'] ?? c['thumbnailPath'];
+    if (rawThumb is String) {
+      c['thumbnailAsset'] = safeAssetBasename(rawThumb, 'thumb.jpg');
+    }
+    c.remove('thumbnailPath');
+    return c;
   }
 
-  /// A person name is written to `$facesDir/$name.jpg`, so it must be a plain
-  /// basename — no separators, traversal, quotes, or control characters.
-  /// Shared guard (lib/utils/person_name.dart), also applied at the
-  /// export-side read loops and in StorageService.saveFaceImage.
+  /// Normalizes an audio segment JSON row into a portable `audioAsset` ID,
+  /// stripping any raw OS/OPFS `filePath`.
+  static Map<String, dynamic> _sanitizeAudioSegmentMap(Map raw) {
+    final seg = Map<String, dynamic>.from(raw);
+    final fileName = seg['fileName'];
+    final fallback =
+        fileName is String ? safeAssetBasename(fileName, 'audio.mp3') : 'audio.mp3';
+    final rawAudio = seg['audioAsset'] ?? seg['filePath'] ?? fileName;
+    seg['audioAsset'] =
+        safeAssetBasename(rawAudio is String ? rawAudio : '', fallback);
+    seg.remove('filePath');
+    return seg;
+  }
+
+  /// Normalizes a compilation JSON row into portable `assetName`, typed
+  /// `storageScope`, and sanitized `audioSegments`, stripping raw `filePath`.
+  static Map<String, dynamic> _sanitizeCompilationMap(
+    Map raw, {
+    required bool forcePrivateScope,
+  }) {
+    final c = Map<String, dynamic>.from(raw);
+    final rawAsset = c['assetName'] ?? c['filePath'];
+    if (rawAsset is String) {
+      c['assetName'] = safeAssetBasename(rawAsset, 'montage.mp4');
+    }
+    if (forcePrivateScope) {
+      c['storageScope'] = StorageScope.privateApp.name;
+    } else {
+      final rawScope = c['storageScope'];
+      if (rawScope == StorageScope.privateApp.name ||
+          rawScope == StorageScope.publicMovies.name) {
+        c['storageScope'] = rawScope;
+      } else {
+        final legacyPath = c['filePath'];
+        final isPrivateLegacy = legacyPath is String &&
+            !legacyPath.contains('/Movies/') &&
+            (legacyPath.contains('/compiled/') ||
+                legacyPath.startsWith('compiled/'));
+        c['storageScope'] = isPrivateLegacy
+            ? StorageScope.privateApp.name
+            : StorageScope.publicMovies.name;
+      }
+    }
+    c.remove('filePath');
+    final segments = c['audioSegments'];
+    if (segments is List) {
+      c['audioSegments'] = [
+        for (final seg in segments)
+          if (seg is Map) _sanitizeAudioSegmentMap(seg),
+      ];
+    }
+    return c;
+  }
+
+  /// Shared guard (lib/utils/person_name.dart) rejecting unsafe person keys.
   static bool _isSafePersonName(String name) => isSafePersonName(name);
 
-  /// Rewrites the file paths inside restored backup metadata so they can only
-  /// point inside our own media directories, and drops person keys that would
-  /// escape the faces dir. Without this, a crafted backup's clip filePath (or a
-  /// knownPeople key) is trusted verbatim — a later Create Backup would then
-  /// read an arbitrary file into the export, or a delete would unlink it.
+  /// Normalizes restored backup metadata into portable logical asset
+  /// identifiers (`mediaAsset`, `thumbnailAsset`, `assetName`, `storageScope`,
+  /// `audioAsset`) and drops unsafe `knownPeople` / `knownPersonIds` keys.
+  /// Physical paths are never stored in metadata and are resolved exclusively
+  /// at the [FileStorage] boundary.
   static Map<String, dynamic> sanitizeRestoredMetadata(
     Map<String, dynamic> data, {
-    required String clipsDir,
-    required String thumbnailsDir,
-    required String facesDir,
-    required String compiledDir,
+    String? clipsDir,
+    String? thumbnailsDir,
+    String? facesDir,
+    String? compiledDir,
   }) {
     final out = Map<String, dynamic>.from(data);
 
@@ -287,39 +330,33 @@ class BackupService {
 
     final clips = out['clips'];
     if (clips is Map) {
+      final sanitizedClips = <String, dynamic>{};
       for (final entry in clips.entries) {
+        final key = entry.key;
+        if (key is! String) continue;
         final list = entry.value;
-        if (list is! List) continue;
-        for (final clip in list) {
-          if (clip is! Map) continue;
-          final fp = clip['filePath'];
-          if (fp is String) {
-            clip['filePath'] = '$clipsDir/${_safeBasename(fp, 'clip.mp4')}';
-          }
-          final tp = clip['thumbnailPath'];
-          if (tp is String) {
-            clip['thumbnailPath'] =
-                '$thumbnailsDir/${_safeBasename(tp, 'thumb.jpg')}';
-          }
+        if (list is List) {
+          sanitizedClips[key] = [
+            for (final clip in list)
+              clip is Map ? _sanitizeClipMap(clip) : clip,
+          ];
+        } else if (list is Map) {
+          sanitizedClips[key] = [_sanitizeClipMap(list)];
         }
       }
+      out['clips'] = sanitizedClips;
     }
 
-    // Compilation paths get the same pinning as clips: _shareCompilation
-    // reads the path, delete unlinks it, and createBackup now reads it into
-    // the archive — none of those may follow a foreign absolute path. It is
-    // also the migration fix: a restored row pointing at the previous
-    // install's storage is re-based onto our own compiled dir, where the
-    // extracted montage file (when the backup carried one) actually lives.
+    // Restored montages are extracted into the private app compiled scope,
+    // and any embedded recipe audioSegments are normalized to portable IDs.
     final comps = out['compilations'];
     if (comps is List) {
-      for (final comp in comps) {
-        if (comp is! Map) continue;
-        final fp = comp['filePath'];
-        if (fp is String) {
-          comp['filePath'] = '$compiledDir/${_safeBasename(fp, 'montage.mp4')}';
-        }
-      }
+      out['compilations'] = [
+        for (final comp in comps)
+          comp is Map
+              ? _sanitizeCompilationMap(comp, forcePrivateScope: true)
+              : comp,
+      ];
     }
 
     final people = out['knownPeople'];
@@ -330,6 +367,22 @@ class BackupService {
         if (key is String && _isSafePersonName(key)) safe[key] = entry.value;
       }
       out['knownPeople'] = safe;
+    }
+
+    final personIds = out['knownPersonIds'];
+    if (personIds is Map) {
+      final safeIds = <String, String>{};
+      for (final entry in personIds.entries) {
+        final key = entry.key;
+        final val = entry.value;
+        if (key is String &&
+            val is String &&
+            _isSafePersonName(key) &&
+            isSafeAssetToken(val)) {
+          safeIds[key] = val;
+        }
+      }
+      out['knownPersonIds'] = safeIds;
     }
 
     return out;
@@ -391,66 +444,81 @@ class BackupService {
   /// montages are named by path, not read: on Android they are streamed
   /// into the ZIP one piece at a time.
   Future<List<BackupEntry>> _entries({required bool includeMontages}) async {
-    final appDir = await FileStorage.appDocDir();
-    final metadataPath = '$appDir/metadata.json';
-    final facesDir = '$appDir/faces';
+    final roots = await FileStorage.resolveRoots();
     final entries = <BackupEntry>[];
 
     // Metadata, without the clips waiting on Undo or a confirmed delete:
     // their owner deleted them, so a restore elsewhere must not bring them
     // back, and their files are not packed below either.
-    final metadataBytes = await FileStorage.readBytes(metadataPath);
+    final metadataBytes = await FileStorage.readBytes(roots.metadataPath);
     if (metadataBytes != null) {
       entries.add(BackupEntry.bytes(
           'metadata.json', _withoutPending(metadataBytes)));
     }
 
-    // Settings (ADDITIVE archive entry — old app versions ignore unknown
-    // entries on restore). Every pre-v2 PT backup silently lost theme,
+    // Settings (ADDITIVE archive entry: old app versions ignore unknown
+    // entries on restore). Every pre-v2 PT backup lost theme,
     // reminders, pinned tags and milestones on device migration.
     final settings = await _dumpSettings();
     entries.add(BackupEntry.bytes(
         'settings.json', Uint8List.fromList(utf8.encode(jsonEncode(settings)))));
 
-    // Clips and thumbnails
+    // Clips and thumbnails resolved from portable logical asset IDs.
     for (final clipList in storageService.clips.values) {
       for (final clip in clipList) {
-        if (await FileStorage.exists(clip.filePath)) {
-          final fileName = clip.filePath.split('/').last;
-          entries.add(BackupEntry.file('clips/$fileName', clip.filePath));
+        final clipPath = storageService.resolveClipPath(clip);
+        if (await FileStorage.exists(clipPath)) {
+          entries.add(BackupEntry.file('clips/${clip.mediaAsset}', clipPath));
         }
-        final thumb = clip.thumbnailPath;
-        if (thumb != null && await FileStorage.exists(thumb)) {
-          final fileName = thumb.split('/').last;
-          entries.add(BackupEntry.file('thumbnails/$fileName', thumb));
+        final thumbAsset = clip.thumbnailAsset;
+        final thumbPath = storageService.resolveThumbnailPath(clip);
+        if (thumbAsset != null &&
+            thumbPath != null &&
+            await FileStorage.exists(thumbPath)) {
+          entries.add(
+              BackupEntry.file('thumbnails/$thumbAsset', thumbPath));
         }
       }
     }
 
-    // Face images (empty on web — knownPeople is always empty when face
-    // recognition is disabled). Unsafe keys are skipped: sanitization runs
-    // at the restore boundary, but a pre-guard metadata.json can still
-    // carry one, and '$facesDir/../x.jpg' would pack a foreign file into
-    // the shared zip.
+    // Face images resolved via person UUID (with legacy display-name fallback).
+    // Unsafe pre-guard keys are skipped before any file access.
+    final packedFaces = <String>{};
     for (final name in storageService.knownPeople.keys) {
       if (!_isSafePersonName(name)) continue;
-      final facePath = '$facesDir/$name.jpg';
-      if (await FileStorage.exists(facePath)) {
-        entries.add(BackupEntry.file('faces/$name.jpg', facePath));
+      final facePath = await storageService.resolveFaceImagePath(name);
+      if (facePath == null) continue;
+      final fileName = safeAssetBasename(facePath, '$name.jpg');
+      if (!packedFaces.add(fileName)) continue;
+      entries.add(BackupEntry.file('faces/$fileName', facePath));
+    }
+
+    // Managed audio assets referenced by compilation recipes.
+    final packedAudio = <String>{};
+    for (final comp in storageService.compilations) {
+      final segments = comp.audioSegments;
+      if (segments == null) continue;
+      for (final seg in segments) {
+        if (!packedAudio.add(seg.audioAsset)) continue;
+        final audioPath = storageService.resolveAudioSegmentPath(seg);
+        if (await FileStorage.exists(audioPath)) {
+          entries.add(BackupEntry.file('audio/${seg.audioAsset}', audioPath));
+        }
       }
     }
 
-    // Montage videos — the finished product, not just its recipe. Skips
-    // silently when a file is unreadable (a row migrated from a previous
-    // install whose MP4 stayed behind): the metadata row still travels, and
+    // Montage videos: the finished product, not just its recipe. Skips
+    // when a file is unreadable (a row migrated from a previous install whose
+    // MP4 stayed behind): the metadata row still travels, and
     // BackupInfo.montageFileCount keeps the receipt honest about the gap.
     if (includeMontages) {
       final usedNames = <String>{};
       for (final comp in storageService.compilations) {
-        if (!await FileStorage.exists(comp.filePath)) continue;
-        final fileName = comp.filePath.split('/').last;
+        final compPath = storageService.resolveCompilationPath(comp);
+        if (!await FileStorage.exists(compPath)) continue;
+        final fileName = comp.assetName;
         if (!usedNames.add(fileName)) continue;
-        entries.add(BackupEntry.file('compilations/$fileName', comp.filePath));
+        entries.add(BackupEntry.file('compilations/$fileName', compPath));
       }
     }
     return entries;
@@ -705,7 +773,8 @@ class BackupService {
     var zipPath = source;
     if (encrypted) {
       if (decryptWith == null) throw const BackupNeedsWordsException();
-      zipPath = '${await FileStorage.appDocDir()}/restore_work.zip';
+      final roots = await FileStorage.resolveRoots();
+      zipPath = FileStorage.joinPath(roots.appDocDir, 'restore_work.zip');
       try {
         await BackupFiles.writeStream(
             zipPath,
@@ -880,23 +949,24 @@ class BackupService {
   }) async {
     checkArchiveLimits(archive);
 
-    final appDir = await FileStorage.appDocDir();
-    final clipsDir = '$appDir/clips';
-    final thumbnailsDir = '$appDir/thumbnails';
-    final facesDir = '$appDir/faces';
-    // Restored montages land in the app-PRIVATE compiled dir, not the public
-    // Movies dir new compiles use: writing into Movies would duplicate
-    // gallery entries the user already has, and shared-storage files owned
-    // by a previous install can't be overwritten anyway. Playback only
-    // needs the row's filePath to point somewhere we can read.
-    final compiledDir = '$appDir/compiled';
-    final metadataPath = '$appDir/metadata.json';
+    final roots = await FileStorage.resolveRoots();
+    final clipsDir = roots.clipsDir;
+    final thumbnailsDir = roots.thumbnailsDir;
+    final facesDir = roots.facesDir;
+    final audioDir = roots.audioDir;
+    // Restored montages land in the app-private compiled scope, not the public
+    // Movies dir new compiles use: writing into Movies would duplicate gallery
+    // entries the user already has, and shared-storage files owned by a
+    // previous install cannot be overwritten anyway.
+    final compiledDir = roots.privateCompiledDir;
+    final metadataPath = roots.metadataPath;
 
     await _takePreRestoreSnapshot();
 
     await FileStorage.ensureDir(clipsDir);
     await FileStorage.ensureDir(thumbnailsDir);
     await FileStorage.ensureDir(facesDir);
+    await FileStorage.ensureDir(audioDir);
     await FileStorage.ensureDir(compiledDir);
 
     final totalEntries = archive.length;
@@ -915,13 +985,17 @@ class BackupService {
         if (entry.name == 'metadata.json') {
           // Handled below
         } else if (entry.name.startsWith('clips/')) {
-          destPath = '$clipsDir/${entry.name.substring(6)}';
+          destPath = FileStorage.joinPath(clipsDir, entry.name.substring(6));
         } else if (entry.name.startsWith('thumbnails/')) {
-          destPath = '$thumbnailsDir/${entry.name.substring(11)}';
+          destPath =
+              FileStorage.joinPath(thumbnailsDir, entry.name.substring(11));
         } else if (entry.name.startsWith('faces/')) {
-          destPath = '$facesDir/${entry.name.substring(6)}';
+          destPath = FileStorage.joinPath(facesDir, entry.name.substring(6));
+        } else if (entry.name.startsWith('audio/')) {
+          destPath = FileStorage.joinPath(audioDir, entry.name.substring(6));
         } else if (entry.name.startsWith('compilations/')) {
-          destPath = '$compiledDir/${entry.name.substring(13)}';
+          destPath =
+              FileStorage.joinPath(compiledDir, entry.name.substring(13));
         }
 
         if (destPath != null) {
@@ -941,16 +1015,9 @@ class BackupService {
       final content = utf8.decode(metadataEntry.content as List<int>);
       final backupData = jsonDecode(content) as Map<String, dynamic>;
 
-      // Pin all restored file paths inside our media dirs (and drop unsafe
-      // person keys) before trusting them — a crafted backup must not be able
-      // to point a clip at, say, the app database.
-      final safeData = sanitizeRestoredMetadata(
-        backupData,
-        clipsDir: clipsDir,
-        thumbnailsDir: thumbnailsDir,
-        facesDir: facesDir,
-        compiledDir: compiledDir,
-      );
+      // Normalize all restored entries into portable logical identifiers and
+      // drop unsafe person keys before writing.
+      final safeData = sanitizeRestoredMetadata(backupData);
 
       if (replace) {
         // The device's own pending deletes stay offered: a replace must
@@ -1110,6 +1177,20 @@ class BackupService {
       }
     }
     existingData['knownPeople'] = existingPeople;
+
+    // Merge portable known person UUIDs
+    final existingPersonIds =
+        existingData['knownPersonIds'] as Map<String, dynamic>? ?? {};
+    final backupPersonIds =
+        backupData['knownPersonIds'] as Map<String, dynamic>? ?? {};
+    for (final entry in backupPersonIds.entries) {
+      if (!existingPersonIds.containsKey(entry.key)) {
+        existingPersonIds[entry.key] = entry.value;
+      }
+    }
+    if (existingPersonIds.isNotEmpty) {
+      existingData['knownPersonIds'] = existingPersonIds;
+    }
 
     // Merge compilations — add any with IDs not already present
     final existingComps = (existingData['compilations'] as List?)

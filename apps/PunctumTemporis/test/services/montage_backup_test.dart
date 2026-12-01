@@ -246,10 +246,14 @@ void main() {
         compiledDir: '/app/compiled',
       );
       final comps = out['compilations'] as List;
-      expect((comps[0] as Map)['filePath'], '/app/compiled/secret.db',
-          reason: 'share/delete/next-backup all trust this path — it must '
-              'never point outside the compiled dir');
-      expect((comps[1] as Map)['filePath'], '/app/compiled/passwd');
+      expect((comps[0] as Map)['assetName'], 'secret.db',
+          reason: 'share/delete/next-backup resolve portable assetName inside '
+              'the typed scope and never follow a foreign absolute path');
+      expect((comps[0] as Map)['storageScope'], 'privateApp');
+      expect((comps[0] as Map).containsKey('filePath'), isFalse);
+      expect((comps[1] as Map)['assetName'], 'passwd');
+      expect((comps[1] as Map)['storageScope'], 'privateApp');
+      expect((comps[1] as Map).containsKey('filePath'), isFalse);
     });
   });
 

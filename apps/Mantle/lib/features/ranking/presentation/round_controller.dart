@@ -14,6 +14,7 @@ import 'dart:async';
 import 'package:elo_engine/elo_engine.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/db/curriculum.dart';
 import '../../../core/providers.dart';
 import '../../../core/utils/id.dart';
 import '../../content/data/content_repository.dart';
@@ -285,36 +286,49 @@ class RoundController extends Notifier<RoundState> {
         }
       }
 
-      // 3. Create a Round row.
-      _roundId = secureHexId();
-      await _roundsDao.create(
-        id: _roundId,
-        deckVersion: 1,
-        createdAt: DateTime.now(),
+      // 3 & 4. Create the Round row and all per-member per-domain sessions
+      // atomically in a single DB transaction so backing out mid-setup can
+      // never leave a half-initialized round on disk.
+      final roundId = secureHexId();
+      final now = DateTime.now();
+      final sessionIds = List.generate(
+        members.length,
+        (_) => List.generate(Domain.values.length, (_) => secureHexId()),
       );
+
+      await _roundsDao.attachedDatabase.transaction(() async {
+        await _roundsDao.create(
+          id: roundId,
+          deckVersion: 1,
+          curriculum: kCurriculumHouseholdCanon,
+          createdAt: now,
+        );
+        for (var mi = 0; mi < members.length; mi++) {
+          for (var di = 0; di < Domain.values.length; di++) {
+            await _sessionsDao.create(
+              id: sessionIds[mi][di],
+              roundId: roundId,
+              memberId: members[mi].id,
+              domain: Domain.values[di].name,
+              createdAt: now,
+            );
+          }
+        }
+      });
       if (!ref.mounted) return;
 
-      // 4. Create per-member per-domain sessions and RoundServices.
-      _sessionIds = List.generate(members.length, (_) => List.filled(3, ''));
-      _services = List.generate(members.length, (_) => []);
-
-      for (var mi = 0; mi < members.length; mi++) {
-        for (var di = 0; di < 3; di++) {
-          final sid = secureHexId();
-          _sessionIds[mi][di] = sid;
-          await _sessionsDao.create(
-            id: sid,
-            roundId: _roundId,
-            memberId: members[mi].id,
-            domain: Domain.values[di].name,
-            createdAt: DateTime.now(),
-          );
-          if (!ref.mounted) return;
-          _services[mi].add(
-            RoundService(_domainImages[di].map((img) => img.id).toList()),
-          );
-        }
-      }
+      _roundId = roundId;
+      _sessionIds = sessionIds;
+      _services = List.generate(
+        members.length,
+        (_) => [
+          for (var di = 0; di < Domain.values.length; di++)
+            RoundService(
+              _domainImages[di].map((img) => img.id).toList(),
+              targetDecisions: kDecisionsPerDomain,
+            ),
+        ],
+      );
 
       // 5. Show first pair.
       state = state.copyWith(
@@ -347,10 +361,17 @@ class RoundController extends Notifier<RoundState> {
     for (var mi = 0; mi < members.length; mi++) {
       for (var di = 0; di < n; di++) {
         final session =
-            unfinished.sessions[(members[mi].id, Domain.values[di].name)]!;
+            unfinished.sessions[(members[mi].id, Domain.values[di].name)];
+        if (session == null) {
+          throw StateError(
+            'Missing session for member ${members[mi].id} in ${Domain.values[di].name}',
+          );
+        }
         _sessionIds[mi][di] = session.id;
-        final service =
-            RoundService(_domainImages[di].map((img) => img.id).toList());
+        final service = RoundService(
+          _domainImages[di].map((img) => img.id).toList(),
+          targetDecisions: kDecisionsPerDomain,
+        );
         for (final m in unfinished.matches[session.id] ?? const []) {
           service.recordDecision(
               m.idA, m.idB, MatchOutcome.values.byName(m.outcome));

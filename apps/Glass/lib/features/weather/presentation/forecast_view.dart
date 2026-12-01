@@ -1,7 +1,6 @@
 // lib/features/weather/presentation/forecast_view.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart' hide TextDirection;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:glass/core/providers/core_providers.dart';
@@ -12,7 +11,6 @@ import 'package:glass/features/weather/domain/freshness.dart';
 import 'package:glass/features/weather/domain/sky.dart';
 import 'package:glass/features/weather/domain/units.dart';
 import 'package:glass/features/weather/domain/weather_code.dart';
-import 'package:glass/shared/extensions/datetime_ext.dart';
 import 'package:glass/shared/theme/app_theme.dart';
 import 'package:glass/shared/widgets/section_label.dart';
 
@@ -28,7 +26,7 @@ class ForecastView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final units = ref.watch(settingsProvider).units;
+    final units = ref.watch(currentSettingsProvider).units;
     final async = ref.watch(forecastProvider(location.id));
 
     return async.when(
@@ -77,20 +75,11 @@ class _Loaded extends ConsumerWidget {
   final UnitSystem units;
   final double topInset;
 
-  /// One refresh, one fetch attempt: the provider itself reloads with
-  /// force, so a failure is not followed by a second fetch (the old code
-  /// forced a fetch, then invalidated, and the reload fetched again once the
-  /// cache was past its TTL). A failure with a cached copy comes back as the
-  /// stale forecast, notice and all.
-  Future<void> _refresh(WidgetRef ref) async {
-    ref.read(forceRefreshProvider).add(location.id);
-    try {
-      final reloaded = ref.refresh(forecastProvider(location.id).future);
-      await reloaded;
-    } catch (_) {
-      // Nothing cached: the provider's error state says so.
-    }
-  }
+  /// One refresh, one fetch attempt: the notifier reloads directly with
+  /// force, so a failure is not followed by a second fetch. A failure with a
+  /// cached copy comes back as the stale forecast, notice and all.
+  Future<void> _refresh(WidgetRef ref) =>
+      ref.read(forecastProvider(location.id).notifier).forceRefresh();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -99,26 +88,24 @@ class _Loaded extends ConsumerWidget {
 
     // "Now" is the forecast's own current time when it is fresh. A stale
     // forecast's current time is when it was fetched, hours or days ago, so
-    // there "now" is the real clock in the place's wall time, and hours and
-    // days already past are dropped rather than labelled Now and Today.
+    // there "now" is the real clock projected into the place's wall time, and
+    // hours and days already past are dropped rather than labelled Now and Today.
     final anchor = forecast.stale
-        ? _wallNow(ref.watch(clockProvider)(), forecast.utcOffsetSeconds)
+        ? WallDateTime.fromInstant(
+            ref.watch(clockProvider)(),
+            utcOffsetSeconds: forecast.utcOffsetSeconds,
+          )
         : c.time;
-    // Wall-clock values are compared as zone-free wall times: the device's
-    // own clock changes must not move a day or an hour of another place.
-    final todayDate = DateTime.utc(anchor.year, anchor.month, anchor.day);
-    final days = forecast.daily
-        .where((d) => !asWallTime(d.date).isBefore(todayDate))
-        .toList();
-    final today = days.isNotEmpty && asWallTime(days.first.date) == todayDate
-        ? days.first
-        : null;
+    final todayDate = anchor.date;
+    final days =
+        forecast.daily.where((d) => !d.date.isBefore(todayDate)).toList();
+    final today =
+        days.isNotEmpty && days.first.date == todayDate ? days.first : null;
 
     // The hourly window: from the current hour, the next 24 entries.
-    final fromHour =
-        DateTime.utc(anchor.year, anchor.month, anchor.day, anchor.hour);
+    final fromHour = anchor.startOfHour;
     final hours = forecast.hourly
-        .where((h) => !asWallTime(h.time).isBefore(fromHour))
+        .where((h) => !h.time.isBefore(fromHour))
         .take(24)
         .toList();
 
@@ -193,13 +180,6 @@ class _Loaded extends ConsumerWidget {
       ),
     );
   }
-}
-
-/// The real clock as a naive wall-clock time at the forecast's place, the
-/// same form Open-Meteo's `timezone=auto` times are parsed into.
-DateTime _wallNow(DateTime now, int utcOffsetSeconds) {
-  final w = now.toUtc().add(Duration(seconds: utcOffsetSeconds));
-  return DateTime.utc(w.year, w.month, w.day, w.hour, w.minute);
 }
 
 class _SkyBackground extends StatelessWidget {
@@ -558,7 +538,7 @@ class HourlyPainter extends CustomPainter {
   double get _precipMax => _precipMax0 * bandScale;
   double get _labelY => _labelY0 * bandScale;
 
-  bool _isDayish(DateTime t) => t.hour >= 6 && t.hour < 20;
+  bool _isDayish(WallDateTime t) => t.hour >= 6 && t.hour < 20;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -648,7 +628,7 @@ class HourlyPainter extends CustomPainter {
       // Hour label.
       _text(
           canvas,
-          i == 0 ? 'Now' : DateFormat('ha').format(h.time).toLowerCase(),
+          i == 0 ? 'Now' : h.time.shortHourLabel,
           Offset(cx, _labelY),
           labelStyle,
           palette.dimInk);
@@ -716,7 +696,7 @@ class _DailyList extends StatelessWidget {
       required this.palette,
       required this.currentC});
   final List<DailyPoint> days;
-  final DateTime today; // date-only, in the place's wall time
+  final WallDate today; // calendar date in the place's wall time
   final UnitSystem units;
   final SkyPalette palette;
   final double? currentC; // marks "now" on today's bar (Apple's dot)
@@ -724,7 +704,6 @@ class _DailyList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final dayFmt = DateFormat('EEE');
     // The whole week's span anchors every bar, so a warm day reads as a bar to
     // the right and a cold one to the left (Apple's range-bar idea).
     final weekLo = days.map((d) => d.lowC).reduce((a, b) => a < b ? a : b);
@@ -735,7 +714,7 @@ class _DailyList extends StatelessWidget {
     final loStyle = t.bodyMedium?.copyWith(color: palette.dimInk);
     final hiStyle = t.titleSmall?.copyWith(color: palette.ink);
     String dayName(DailyPoint d) =>
-        asWallTime(d.date) == today ? 'Today' : dayFmt.format(d.date);
+        d.date == today ? 'Today' : d.date.shortWeekday;
     String pct(DailyPoint d) =>
         d.precipProbabilityMax >= 10 ? '${d.precipProbabilityMax}%' : '';
 
@@ -760,7 +739,7 @@ class _DailyList extends StatelessWidget {
           weekLo: weekLo,
           weekHi: weekHi,
           track: palette.ink.withValues(alpha: 0.12),
-          nowC: asWallTime(days[i].date) == today ? currentC : null,
+          nowC: days[i].date == today ? currentC : null,
           nowRing: palette.top,
         );
 

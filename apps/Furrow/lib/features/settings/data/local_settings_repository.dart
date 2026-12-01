@@ -16,7 +16,7 @@ class LocalSettingsRepository implements SettingsRepository {
   // Furrow's week is Monday-first everywhere (the grid, the virtue rotation,
   // Clean Week). An older build wrote a 'week_start' row that nothing read;
   // it is left alone and ignored.
-  static const _kOnboarded = 'onboarded';
+  static const onboardedKey = 'onboarded';
 
   Future<void> _set(String key, String value) => _db
       .into(_db.userPrefs)
@@ -45,12 +45,21 @@ class LocalSettingsRepository implements SettingsRepository {
       _set(_kTimeFormat, format == TimeFormat.h12 ? '12h' : '24h');
 
   @override
-  Future<void> markOnboarded() => _set(_kOnboarded, 'true');
+  Future<bool> isOnboarded() async {
+    final row = await (_db.select(_db.userPrefs)
+          ..where((p) => p.key.equals(onboardedKey)))
+        .getSingleOrNull();
+    return row?.value == 'true';
+  }
+
+  @override
+  Future<void> markOnboarded() => _set(onboardedKey, 'true');
 
   UserPrefs _fromMap(Map<String, String> map) => UserPrefs(
-    themeMode: _themeFrom(map),
-    timeFormat: map[_kTimeFormat] == '24h' ? TimeFormat.h24 : TimeFormat.h12,
-  );
+        themeMode: _themeFrom(map),
+        timeFormat:
+            map[_kTimeFormat] == '24h' ? TimeFormat.h24 : TimeFormat.h12,
+      );
 
   /// A stored choice wins. Otherwise the legacy two-way value: 'dark' was a
   /// deliberate choice and stays dark; 'light' was also what an untouched

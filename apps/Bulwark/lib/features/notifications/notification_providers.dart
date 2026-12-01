@@ -37,7 +37,7 @@ Future<void> rescheduleNotificationsFrom(
   try {
     final service = read(notificationServiceProvider);
     final prefs = await read(settingsRepositoryProvider).getUserPrefs();
-    final profile = await read(profileProvider.future);
+    final profile = await read(profileRepositoryProvider).get();
     if (!prefs.remindersEnabled || profile == null) {
       await service.reschedule(const []);
       return;

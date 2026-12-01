@@ -11,7 +11,6 @@ import 'package:glass/features/weather/data/open_meteo_client.dart';
 import 'package:glass/features/weather/domain/geo.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// Lowering the precision setting is a PRIVACY action: the user is asking for
 /// a coarser grid on disk, not just on the wire. The send boundary already
@@ -26,12 +25,9 @@ void main() {
     final mock = MockClient((_) async => http.Response(fixture, 200));
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(overrides: [
       appDatabaseProvider.overrideWithValue(db),
       openMeteoProvider.overrideWithValue(OpenMeteo(client: mock)),
-      sharedPreferencesProvider.overrideWithValue(prefs),
     ]);
     addTearDown(container.dispose);
     return (container, db);

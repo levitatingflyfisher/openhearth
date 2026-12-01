@@ -121,6 +121,14 @@ class GroupDetailScreen extends ConsumerWidget {
     }
   }
 
+  Future<void> _requestKeySync(BuildContext context, WidgetRef ref) async {
+    await ref.read(actionsProvider).requestSelfHeal(groupUuid);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Asked the group for the latest key. Refresh once a '
+            'friend is online.')));
+  }
+
   Future<void> _confirmLeave(
       BuildContext context, WidgetRef ref, String groupName) async {
     final nav = Navigator.of(context);
@@ -182,12 +190,25 @@ class GroupDetailScreen extends ConsumerWidget {
                   ref.read(actionsProvider).setGroupBroadcast(groupUuid, on),
             ),
             const Divider(height: 32),
-            TextButton.icon(
-              style: TextButton.styleFrom(
-                  foregroundColor: Theme.of(context).colorScheme.error),
-              onPressed: () => _confirmLeave(context, ref, g.name),
-              icon: const Icon(Icons.logout),
-              label: const Text('Leave group'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                TextButton.icon(
+                  onPressed: () => _requestKeySync(context, ref),
+                  icon: const Icon(Icons.sync),
+                  label: Text(g.selfHealPending
+                      ? 'Key sync requested'
+                      : 'Sync key'),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error),
+                  onPressed: () => _confirmLeave(context, ref, g.name),
+                  icon: const Icon(Icons.logout),
+                  label: const Text('Leave group'),
+                ),
+              ],
             ),
           ],
         ),

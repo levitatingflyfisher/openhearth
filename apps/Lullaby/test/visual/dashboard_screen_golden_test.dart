@@ -14,16 +14,6 @@ import 'package:lullaby/features/tracking/presentation/controllers/timer_control
 
 import 'visual_golden_helper.dart';
 
-// Fake timers notifier: returns a fixed list and never watches activeBaby or
-// reads repositories (the real build() does), so the dashboard renders one
-// feeding-timer card deterministically without a DB.
-class _FakeActiveTimers extends ActiveTimersNotifier {
-  _FakeActiveTimers(this._timers);
-  final List<ActiveTimer> _timers;
-  @override
-  List<ActiveTimer> build() => _timers;
-}
-
 // Fake sleep/diaper controllers: the dashboard's _DailySummary FutureBuilder
 // calls getTodaySleepDuration / getTodayDiaperCount on these notifiers, which
 // normally hit Drift. Return fixed values so the summary chips render real
@@ -78,8 +68,7 @@ void main() {
           allEventsProvider.overrideWith(
               (ref, babyId) => Stream.value(const <TimelineEvent>[])),
           lastFeedingProvider.overrideWith((ref, babyId) => Stream.value(null)),
-          activeTimersProvider
-              .overrideWith(() => _FakeActiveTimers(<ActiveTimer>[activeTimer])),
+          activeTimersProvider.overrideWithValue(<ActiveTimer>[activeTimer]),
           sleepControllerProvider.overrideWith(() => _FakeSleepController()),
           diaperControllerProvider.overrideWith(() => _FakeDiaperController()),
           recentHandoffNotesProvider.overrideWith((ref, babyId) => Stream.value([

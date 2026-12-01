@@ -25,8 +25,8 @@ Future<(ProviderContainer, int)> makeContainerWithProfile() async {
       appDatabaseProvider.overrideWithValue(db),
     ],
   );
-  addTearDown(container.dispose);
   addTearDown(db.close);
+  addTearDown(container.dispose);
   final profileId = await container.read(profilesDaoProvider).createProfile();
   return (container, profileId);
 }

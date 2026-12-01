@@ -45,7 +45,7 @@ class _HabitStates extends HabitStateRepository {
   _HabitStates(super.db, this.sw, {this.only});
   final _Switch sw;
 
-  /// Fail only reads of this status (and getAll when null).
+  /// Fail only reads of this status (and getAll/watchAll when null).
   final HabitStatus? only;
 
   @override
@@ -58,6 +58,22 @@ class _HabitStates extends HabitStateRepository {
   Future<List<HabitState>> getAll() {
     if (only == null) sw.check();
     return super.getAll();
+  }
+
+  @override
+  Stream<List<HabitState>> watchByStatus(HabitStatus status) {
+    if ((only == null || only == status) && sw.failing) {
+      return Stream.error(StateError('disk I/O error'));
+    }
+    return super.watchByStatus(status);
+  }
+
+  @override
+  Stream<List<HabitState>> watchAll() {
+    if (only == null && sw.failing) {
+      return Stream.error(StateError('disk I/O error'));
+    }
+    return super.watchAll();
   }
 }
 
@@ -76,6 +92,18 @@ class _Checkins extends CheckinRepository {
     sw.check();
     return super.getAll();
   }
+
+  @override
+  Stream<List<Checkin>> watchSince(DateTime date) {
+    if (sw.failing) return Stream.error(StateError('disk I/O error'));
+    return super.watchSince(date);
+  }
+
+  @override
+  Stream<List<Checkin>> watchAll() {
+    if (sw.failing) return Stream.error(StateError('disk I/O error'));
+    return super.watchAll();
+  }
 }
 
 class _Pulses extends PulseRepository {
@@ -87,6 +115,12 @@ class _Pulses extends PulseRepository {
     sw.check();
     return super.getAll();
   }
+
+  @override
+  Stream<List<Pulse>> watchAll() {
+    if (sw.failing) return Stream.error(StateError('disk I/O error'));
+    return super.watchAll();
+  }
 }
 
 class _Shopping extends ShoppingRepository {
@@ -97,6 +131,12 @@ class _Shopping extends ShoppingRepository {
   Future<List<ShoppingState>> getAll() {
     sw.check();
     return super.getAll();
+  }
+
+  @override
+  Stream<List<ShoppingState>> watchAll() {
+    if (sw.failing) return Stream.error(StateError('disk I/O error'));
+    return super.watchAll();
   }
 }
 

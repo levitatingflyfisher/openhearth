@@ -29,8 +29,8 @@ BulwarkExport _sample() => BulwarkExport(
           status: HabitStatus.active,
           activatedAt: DateTime(2026, 3, 2, 6, 30),
           createdAt: DateTime(2026, 3, 1, 9),
-          reminderEnabled: true,
           triggerAnchorOverride: 'wake',
+          forgotNudgeAckAt: DateTime(2026, 3, 4, 20, 0),
         ),
         HabitState(
           interventionId: 'magnesium',

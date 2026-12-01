@@ -17,7 +17,7 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context).textTheme;
     final cs = Theme.of(context).colorScheme;
-    final s = ref.watch(settingsProvider);
+    final s = ref.watch(currentSettingsProvider);
     final ctrl = ref.read(settingsProvider.notifier);
 
     return Scaffold(

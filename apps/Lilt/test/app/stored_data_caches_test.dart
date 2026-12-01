@@ -3,21 +3,15 @@ import 'dart:io';
 import 'package:flutter_riverpod/misc.dart' show ProviderOrFamily;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/stored_data_caches.dart';
-import 'package:lilt/features/home/home_screen.dart';
 import 'package:lilt/features/matchup/matchup_notifier.dart';
 import 'package:lilt/features/name_detail/name_detail_screen.dart';
 import 'package:lilt/features/results/couple_results_screen.dart';
 import 'package:lilt/features/results/solo_results_screen.dart';
-import 'package:lilt/features/settings/settings_screen.dart';
-import 'package:lilt/features/shortlist/shortlist_screen.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
-/// The long-lived providers that keep a copy of stored data. Each must be
-/// in [storedDataCaches], so a restore and an erase reset it.
+/// The long-lived one-shot providers that keep a copy of stored data. Each must
+/// be in [storedDataCaches], so a restore and an erase reset it.
 final Map<String, ProviderOrFamily> _cachesByName = {
-  'allSessionsProvider': allSessionsProvider,
-  'clearedSessionsProvider': clearedSessionsProvider,
-  'shortlistEntriesProvider': shortlistEntriesProvider,
   'soloResultsProvider': soloResultsProvider,
   'methodologyProvider': methodologyProvider,
   'coupleResultsProvider': coupleResultsProvider,
@@ -25,18 +19,25 @@ final Map<String, ProviderOrFamily> _cachesByName = {
   'matchupProvider': matchupProvider,
 };
 
-/// The long-lived providers that hold no copy of what a restore or an
-/// erase replaces, each with the reason.
+/// The long-lived providers that either hold no mutable stored data or watch
+/// Drift `.watch()` streams directly so restore/erase updates propagate
+/// automatically.
 const Map<String, String> _holdNoStoredData = {
   'databaseProvider': 'the database itself; a restore writes through it',
-  'namesRepositoryProvider': 'wraps the DAO and reads it on every call',
+  'namesRepositoryProvider':
+      'holds read-only bundled catalog in memory and reads custom names from DAO',
   'sessionRepositoryProvider': 'wraps the DAOs; rebuilds rankings per call',
-  'shortlistRepositoryProvider': 'wraps the DAO and reads it on every call',
-  'bootstrapProvider': 'loads the bundled catalog, which a restore keeps',
+  'shortlistRepositoryProvider': 'wraps the DAO and reads/watches it directly',
+  'bootstrapProvider': 'loads the read-only bundled catalog into memory',
   'routerProvider': 'navigation only; its guards read the database per call',
   'sharedPreferencesProvider': 'device settings; no backup holds them',
   'convergenceTauProvider': 'a device setting, kept on purpose',
   'themePreferenceProvider': 'a device setting, kept on purpose',
+  'allSessionsProvider': 'Drift StreamProvider; updates reactively on DB writes',
+  'clearedSessionsProvider':
+      'Drift StreamProvider; updates reactively on DB writes',
+  'shortlistEntriesProvider':
+      'Drift StreamProvider; updates reactively on DB writes',
 };
 
 /// Top-level provider declarations in lib/, as name to constructor, such as
@@ -129,7 +130,6 @@ void main() {
         if (code.contains('onCommit:')) hits.add('${f.path}:${i + 1}');
       }
     }
-    expect(hits, isEmpty,
-        reason: 'no Undo in Lilt needs an onCommit');
+    expect(hits, isEmpty, reason: 'no Undo in Lilt needs an onCommit');
   });
 }

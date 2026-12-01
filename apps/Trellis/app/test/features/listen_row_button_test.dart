@@ -639,14 +639,14 @@ void main() {
 
   group('after the app was killed', () {
     Future<void> seedLine(List<_Ep> eps, [String lang = 'es']) =>
-        db.deviceSettingsDao.write(
+        db.jobsDao.writeQueueState(
             listenLineKey,
             jsonEncode([
               for (final e in eps) {'workId': e.work.id, 'lang': lang},
             ]));
 
     Future<List<int>?> line() async {
-      final raw = await db.deviceSettingsDao.read(listenLineKey);
+      final raw = await db.jobsDao.readQueueState(listenLineKey);
       if (raw == null) return null;
       return [
         for (final m in jsonDecode(raw) as List)
@@ -864,14 +864,14 @@ void main() {
 
     test('a record that cannot be read is set aside and nothing starts',
         () async {
-      await db.deviceSettingsDao.write(listenLineKey, 'not json {');
+      await db.jobsDao.writeQueueState(listenLineKey, 'not json {');
       final j = jobs();
       await j.ready;
       await j.resumeLine();
       await j.saved;
 
-      expect(await db.deviceSettingsDao.read(listenLineKey), isNull);
-      expect(await db.deviceSettingsDao.read('$listenLineKey-unreadable'),
+      expect(await db.jobsDao.readQueueState(listenLineKey), isNull);
+      expect(await db.jobsDao.readQueueState('$listenLineKey-unreadable'),
           'not json {');
       expect(transcribed, 0);
     });

@@ -12,6 +12,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../db/database.dart';
@@ -73,26 +74,36 @@ class DeletedSnapshot {
   }
 }
 
-/// The snapshots on disk. [now] is the clock a purge measures age by.
+/// Soft-deleted transcript/translation snapshots.
+///
+/// Production uses the transactional SQLite [DeletedSnapshots] table via
+/// [RecentlyDeleted.database] so trash respects foreign keys, clears
+/// atomically on full-replace backup restore, and works identically on native
+/// and web without blocking the UI isolate with synchronous file I/O.
 class RecentlyDeleted {
-  final Directory dir;
+  final Directory? dir;
+  final AppDatabase? db;
   final DateTime Function() now;
 
-  RecentlyDeleted(this.dir, {DateTime Function()? now})
-      : now = now ?? DateTime.now;
+  RecentlyDeleted(Directory this.dir, {DateTime Function()? now})
+      : db = null,
+        now = now ?? DateTime.now;
+
+  RecentlyDeleted.database(AppDatabase this.db, {DateTime Function()? now})
+      : dir = null,
+        now = now ?? DateTime.now;
 
   static final _safeId = RegExp(r'^[A-Za-z0-9_-]+$');
 
-  File _meta(String id) => File('${dir.path}/${_checked(id)}.json');
-  File _rows(String id) => File('${dir.path}/${_checked(id)}.rows.json');
+  File _meta(String id) => File('${dir!.path}/${_checked(id)}.json');
+  File _rows(String id) => File('${dir!.path}/${_checked(id)}.rows.json');
 
   static String _checked(String id) {
     if (!_safeId.hasMatch(id)) throw ArgumentError.value(id, 'id');
     return id;
   }
 
-  /// A fresh id for [workId]'s [kind]: unique per deletion, and a plain
-  /// file name.
+  /// A fresh id for [workId]'s [kind]: unique per deletion.
   String newId(int workId, StoredKind kind, [String? lang]) => [
         now().microsecondsSinceEpoch,
         workId,
@@ -100,20 +111,50 @@ class RecentlyDeleted {
         if (lang != null) lang.replaceAll(RegExp('[^A-Za-z0-9]'), '_'),
       ].join('-');
 
-  /// Writes the rows, then the description: a snapshot is listed only
-  /// once both are whole. Each goes through a temporary file and a rename,
-  /// so a kill mid-write leaves nothing half-written that a list reads.
   Future<DeletedSnapshot> save(DeletedSnapshot meta, SnapshotRows rows) async {
-    dir.createSync(recursive: true);
+    final database = db;
+    if (database != null) {
+      await database.into(database.deletedSnapshots).insertOnConflictUpdate(
+            DeletedSnapshotsCompanion.insert(
+              id: meta.id,
+              workId: meta.workId,
+              workTitle: meta.workTitle,
+              kind: meta.kind.name,
+              lang: Value(meta.lang),
+              deletedAtMs: meta.deletedAt.millisecondsSinceEpoch,
+              bytes: meta.bytes,
+              rowsJson: jsonEncode(_encodeRows(rows)),
+            ),
+          );
+      return meta;
+    }
+    dir!.createSync(recursive: true);
     _writeAtomic(_rows(meta.id), jsonEncode(_encodeRows(rows)));
     _writeAtomic(_meta(meta.id), jsonEncode(meta.toJson()));
     return meta;
   }
 
-  /// Newest first. A damaged description is logged and left out; it never
-  /// takes the list down with it.
+  /// Newest first.
   Future<List<DeletedSnapshot>> list() async {
-    if (!dir.existsSync()) return const [];
+    final database = db;
+    if (database != null) {
+      final rows = await (database.select(database.deletedSnapshots)
+            ..orderBy([(d) => OrderingTerm.desc(d.deletedAtMs)]))
+          .get();
+      return [
+        for (final r in rows)
+          DeletedSnapshot(
+            id: r.id,
+            workId: r.workId,
+            workTitle: r.workTitle,
+            kind: StoredKind.values.byName(r.kind),
+            lang: r.lang,
+            deletedAt: DateTime.fromMillisecondsSinceEpoch(r.deletedAtMs),
+            bytes: r.bytes,
+          ),
+      ];
+    }
+    if (!dir!.existsSync()) return const [];
     final out = <DeletedSnapshot>[];
     for (final f in _metaFiles()) {
       final s = _read(f);
@@ -123,13 +164,28 @@ class RecentlyDeleted {
     return out;
   }
 
-  /// The rows of snapshot [id]. Throws if they are missing or damaged.
-  Future<SnapshotRows> rowsOf(String id) async =>
-      _decodeRows(jsonDecode(_rows(id).readAsStringSync()));
+  /// The rows of snapshot [id]. Throws if missing or damaged.
+  Future<SnapshotRows> rowsOf(String id) async {
+    final database = db;
+    if (database != null) {
+      final row = await (database.select(database.deletedSnapshots)
+            ..where((d) => d.id.equals(id)))
+          .getSingleOrNull();
+      if (row == null) throw StateError('deleted snapshot not found: $id');
+      return _decodeRows(jsonDecode(row.rowsJson));
+    }
+    return _decodeRows(jsonDecode(_rows(id).readAsStringSync()));
+  }
 
-  /// Removes snapshot [id], including what a save that failed part-way
-  /// left behind.
+  /// Removes snapshot [id].
   Future<void> discard(String id) async {
+    final database = db;
+    if (database != null) {
+      await (database.delete(database.deletedSnapshots)
+            ..where((d) => d.id.equals(id)))
+          .go();
+      return;
+    }
     for (final f in [
       _meta(id),
       _rows(id),
@@ -140,13 +196,17 @@ class RecentlyDeleted {
     }
   }
 
-  /// Deletes every snapshot deleted more than [age] ago, and rows a kill
-  /// left without their description once they are that old too. Returns
-  /// how many snapshots went. Per file and failure-tolerant: this runs at
-  /// app start, which a broken file must never stop.
+  /// Deletes every snapshot deleted more than [age] ago.
   Future<int> purgeOlderThan(Duration age) async {
-    if (!dir.existsSync()) return 0;
     final cutoff = now().subtract(age);
+    final database = db;
+    if (database != null) {
+      final cutoffMs = cutoff.millisecondsSinceEpoch;
+      return (database.delete(database.deletedSnapshots)
+            ..where((d) => d.deletedAtMs.isSmallerThanValue(cutoffMs)))
+          .go();
+    }
+    if (!dir!.existsSync()) return 0;
     var purged = 0;
     for (final f in _metaFiles()) {
       final s = _read(f);
@@ -158,7 +218,7 @@ class RecentlyDeleted {
         debugPrint('Recently deleted: could not purge ${s.id}: $e');
       }
     }
-    for (final e in dir.listSync()) {
+    for (final e in dir!.listSync()) {
       if (e is! File || !e.path.endsWith('.rows.json')) continue;
       try {
         final meta = File(e.path.replaceFirst(RegExp(r'\.rows\.json$'), '.json'));
@@ -172,7 +232,7 @@ class RecentlyDeleted {
     return purged;
   }
 
-  Iterable<File> _metaFiles() => dir.listSync().whereType<File>().where((f) =>
+  Iterable<File> _metaFiles() => dir!.listSync().whereType<File>().where((f) =>
       f.path.endsWith('.json') && !f.path.endsWith('.rows.json'));
 
   DeletedSnapshot? _read(File f) {

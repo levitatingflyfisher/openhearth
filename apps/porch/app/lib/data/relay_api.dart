@@ -16,7 +16,8 @@ import 'dart:typed_data';
 
 import 'package:sodium/sodium.dart' show KeyPair, Sodium;
 
-import '../domain/domain.dart' show b64, b64decode;
+import '../domain/domain.dart'
+    show BulletinWriterId, PresenceSlotId, b64, b64decode;
 
 // ---------------------------------------------------------------------------
 // Typed errors. The relay answers bare status codes (no bodies, no detail —
@@ -102,7 +103,7 @@ RelayError relayErrorForStatus(int status) => switch (status) {
 
 /// One TTL'd presence slot as fetched (§4 row 9).
 class PresenceSlot {
-  final String slotId;
+  final PresenceSlotId slotId;
   final Uint8List blob;
   final int expiresAt;
   const PresenceSlot(
@@ -193,7 +194,7 @@ abstract interface class RelayApi {
 
   Future<void> presencePost(
       {required String channelId,
-      required String slotId,
+      required PresenceSlotId slotId,
       required Uint8List blob,
       required int ttlSec});
 
@@ -201,7 +202,7 @@ abstract interface class RelayApi {
 
   /// Returns the server-assigned monotonic per-channel seq. Unpinned entries
   /// must send ttlSec 0 (the ring owns their lifetime); pinned entries carry
-  /// their own TTL. [slotId] names the writer by its bulletin writer id in
+  /// their own TTL. [writerId] names the writer by its bulletin writer id in
   /// the channel's epoch (deriveBulletinWriterId, never its presence slot
   /// id): the relay keeps only whether a second writer has written, so a
   /// channel written only by bulletin can hold its place.
@@ -210,7 +211,7 @@ abstract interface class RelayApi {
       required Uint8List blob,
       bool pinned = false,
       int ttlSec = 0,
-      String? slotId});
+      BulletinWriterId? writerId});
 
   Future<List<BulletinEntry>> bulletinGet(String channelId, {int afterSeq = 0});
 

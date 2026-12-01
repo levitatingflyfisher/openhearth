@@ -41,7 +41,7 @@ class Plate extends StatelessWidget {
       // Graceful fallback: if the asset is missing, flutter_svg throws —
       // wrap in a placeholder so the UI never crashes.
       placeholderBuilder: (_) => _Placeholder(size: size),
-      errorBuilder: (_, __, ___) => _Placeholder(size: size),
+      errorBuilder: (_, _, _) => _Placeholder(size: size),
     );
 
     if (size != null) {

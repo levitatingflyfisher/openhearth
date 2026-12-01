@@ -4,7 +4,7 @@ import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import worker from '../../src/index';
 import { makeTestDb } from '../fixtures/test-db';
-import { createAccount } from '../../src/db/accounts';
+import { createAccount, findAccountByBearerHash } from '../../src/db/accounts';
 import { hashBearer } from '../../src/auth';
 
 const server = setupServer();
@@ -23,7 +23,7 @@ const env = (db: D1Database) => ({
 });
 
 describe('POST /api/v1/analyze', () => {
-  it('sends image to Anthropic and returns parsed AnalysisResult', async () => {
+  it('sends image to Anthropic, returns parsed AnalysisResult, and reconciles usage', async () => {
     server.use(
       http.post('https://api.anthropic.com/v1/messages', () =>
         HttpResponse.json({
@@ -66,5 +66,36 @@ describe('POST /api/v1/analyze', () => {
     const body = (await res.json()) as { item_name: string; category: string };
     expect(body.item_name).toBe('Blender');
     expect(body.category).toBe('Kitchen');
+
+    const acc = await findAccountByBearerHash(db, await hashBearer('sl_live_a'));
+    expect(acc?.tokensUsedMonth).toBe(150);
+  });
+
+  it('rejects analyze with 429 when cap cannot cover image input + output reservation', async () => {
+    let upstreamCalls = 0;
+    server.use(
+      http.post('https://api.anthropic.com/v1/messages', () => {
+        upstreamCalls++;
+        return HttpResponse.json({ content: [{ type: 'text', text: '{}' }], usage: { input_tokens: 1500, output_tokens: 50 } });
+      }),
+    );
+
+    const db = await makeTestDb();
+    await createAccount(db, {
+      stripeCustomerId: 'cus_low',
+      stripeSubscriptionId: 'sub_low',
+      bearerHash: await hashBearer('sl_live_low'),
+      tokensMonthCap: 600,
+      monthResetAt: 1e12,
+    });
+
+    const req = new Request('https://w/api/v1/analyze', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer sl_live_low', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: 'AAAA' }),
+    });
+    const res = await worker.fetch(req, env(db));
+    expect(res.status).toBe(429);
+    expect(upstreamCalls).toBe(0);
   });
 });

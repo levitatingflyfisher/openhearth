@@ -24,21 +24,37 @@ void handOffToPartner(BuildContext context, String partnerASessionId) {
   router.push('/pool-config?partnerB=1&partnerA=$partnerASessionId');
 }
 
-/// Peeking prevention for one partner's own results: a locked session that
-/// belongs to a couple opens only once BOTH partners have finished.
+/// Peeking prevention for one partner's own results: a locked couple round
+/// opens either partner's solo results only once BOTH partners have finished.
 Future<String?> _soloResultsGuard(
     BuildContext context, GoRouterState state) async {
   final id = state.pathParameters['sessionId'];
   if (id == null) return '/';
   final repo = ProviderScope.containerOf(context).read(sessionRepositoryProvider);
   final session = await repo.getSession(id);
-  final partnerId = session?.partnerSessionId;
-  if (session == null || partnerId == null || !session.resultsLocked) {
+  if (session == null || !session.resultsLocked) {
     return null;
   }
-  final partner = await repo.getSession(partnerId);
-  if (partner == null) return null; // partner deleted: nobody left to peek
-  return session.isComplete && partner.isComplete ? null : '/';
+  final peers = await repo.getSessionsForRound(session.roundId);
+  final partners = peers.where((s) => s.id != session.id).toList();
+  if (partners.isEmpty) return null; // solo round: nothing to peek
+  final allComplete =
+      session.isComplete && partners.every((p) => p.isComplete);
+  return allComplete ? null : '/';
+}
+
+/// Couple reveal guard: verifies [roundId] is a live couple round with two
+/// mutually paired sessions and both partners have completed ranking.
+Future<String?> _coupleResultsGuard(
+    BuildContext context, GoRouterState state) async {
+  final roundId = state.pathParameters['roundId'];
+  if (roundId == null) return '/';
+  final repo = ProviderScope.containerOf(context).read(sessionRepositoryProvider);
+  final pair = await repo.getCoupleForRound(roundId);
+  if (pair == null) return '/';
+  final (sessionA, sessionB) = pair;
+  if (!sessionA.isComplete || !sessionB.isComplete) return '/';
+  return null;
 }
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -77,27 +93,10 @@ final routerProvider = Provider<GoRouter>((ref) {
         ),
       ),
       GoRoute(
-        path: '/results/couple',
-        redirect: (context, state) async {
-          // Peeking prevention: both sessions must be locked+complete.
-          final a = state.uri.queryParameters['a'];
-          final b = state.uri.queryParameters['b'];
-          if (a == null || b == null) return '/';
-          final container = ProviderScope.containerOf(context);
-          final repo = container.read(sessionRepositoryProvider);
-          final sessionA = await repo.getSession(a);
-          final sessionB = await repo.getSession(b);
-          if (sessionA == null || sessionB == null) return '/';
-          final bothReady = sessionA.isComplete &&
-              sessionA.resultsLocked &&
-              sessionB.isComplete &&
-              sessionB.resultsLocked;
-          if (!bothReady) return '/';
-          return null;
-        },
+        path: '/results/couple/:roundId',
+        redirect: _coupleResultsGuard,
         builder: (context, state) => CoupleResultsScreen(
-          sessionAId: state.uri.queryParameters['a']!,
-          sessionBId: state.uri.queryParameters['b']!,
+          roundId: state.pathParameters['roundId']!,
         ),
       ),
       GoRoute(

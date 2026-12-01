@@ -5,36 +5,40 @@ import 'package:furrow/core/storage/app_database.dart';
 import 'package:furrow/features/habits/data/award_service.dart';
 import 'package:furrow/features/habits/data/awards_dao.dart';
 import 'package:furrow/features/habits/data/habits_repository.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 
 class _MockRepo extends Mock implements HabitsRepository {}
 
 class _MockAwards extends Mock implements AwardsDao {}
 
-Habit _habit({int createdAt = 0}) => Habit(
+Habit _habit({
+  int createdAt = 0,
+  ScheduleType schedule = ScheduleType.daily,
+  int? weeklyTarget,
+}) =>
+    Habit(
       id: 'h',
       name: 'Test',
       cadence: Cadence.binary.name,
-      scheduleType: ScheduleType.daily.name,
+      scheduleType: schedule.name,
       targetValue: 1,
       weekdayMask: kDailyMask,
+      weeklyTarget: weeklyTarget,
       colorValue: 0xFFB07A2E,
-      archived: false,
+      lifecycleState: HabitLifecycleState.active.name,
       sortOrder: 0,
       createdAt: createdAt, // default: existed long before any scanned week
       updatedAt: 0,
     );
 
-HabitMark _mark(String day) => HabitMark(
-      id: 'h-$day',
+HabitEntry _mark(String day) => DailyMarkEntry(DailyMark(
       habitId: 'h',
       dateDay: day,
       value: 1,
-      completed: true,
-      durationSecs: null,
       createdAt: 0,
       updatedAt: 0,
-    );
+    ));
 
 const _cleanWeekBadge = HabitBadge(
   id: 'clean_week',
@@ -150,6 +154,44 @@ void main() {
     final marks = [
       for (var d = 2; d <= 7; d++) // Sunday 03-08 missing
         _mark('2026-03-${d.toString().padLeft(2, '0')}'),
+    ];
+    when(() => repo.allMarksOnce()).thenAnswer((_) async => marks);
+
+    final earned = await AwardService(repo, awards)
+        .recheck(now: DateTime(2026, 3, 20, 0, 30));
+
+    expect(earned, isEmpty);
+    verifyNever(() => awards.earn(any(), any()));
+  });
+
+  test('clean_week honors weeklyCount target instead of requiring all 7 days',
+      () async {
+    when(() => repo.activeHabitsOnce()).thenAnswer((_) async => [
+          _habit(schedule: ScheduleType.weeklyCount, weeklyTarget: 3),
+        ]);
+    // 3 completed days in Mon 2026-03-02..Sun 2026-03-08 meets weeklyTarget=3.
+    final marks = [
+      _mark('2026-03-02'),
+      _mark('2026-03-04'),
+      _mark('2026-03-06'),
+    ];
+    when(() => repo.allMarksOnce()).thenAnswer((_) async => marks);
+
+    final earned = await AwardService(repo, awards)
+        .recheck(now: DateTime(2026, 3, 20, 0, 30));
+
+    expect(earned.map((b) => b.id), ['clean_week']);
+    verify(() => awards.earn('clean_week', any())).called(1);
+  });
+
+  test('clean_week is not earned when weeklyCount falls short of weeklyTarget',
+      () async {
+    when(() => repo.activeHabitsOnce()).thenAnswer((_) async => [
+          _habit(schedule: ScheduleType.weeklyCount, weeklyTarget: 3),
+        ]);
+    final marks = [
+      _mark('2026-03-02'),
+      _mark('2026-03-04'), // only 2 of 3
     ];
     when(() => repo.allMarksOnce()).thenAnswer((_) async => marks);
 

@@ -173,8 +173,7 @@ void main() {
 
   testWidgets('Couple results: a failed ranking is read once',
       (tester) async {
-    await pumpScreen(tester,
-        const CoupleResultsScreen(sessionAId: 'a', sessionBId: 'b'));
+    await pumpScreen(tester, const CoupleResultsScreen(roundId: 'r'));
     await expectNoRetry(tester, showsTryAgain: true);
   });
 

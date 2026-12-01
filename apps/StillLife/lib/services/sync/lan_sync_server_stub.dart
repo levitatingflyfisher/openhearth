@@ -1,6 +1,5 @@
-import '../export/import_service.dart';
-import '../export/json_export_service.dart';
 import 'crdt_manager.dart';
+import 'database_snapshot_codec.dart';
 import 'replay_challenge_store.dart';
 import 'sync_codec.dart';
 
@@ -11,8 +10,7 @@ class LanSyncServer {
 
   LanSyncServer({
     required CrdtManager crdtManager,
-    required ImportService importService,
-    required JsonExportService exportService,
+    required DatabaseSnapshotCodec snapshotCodec,
     SyncCodec? codec,
     ReplayChallengeStore? challenges,
     int port = 8420,

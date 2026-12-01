@@ -119,7 +119,35 @@ class HandoffNotes extends Table {
   /// The name of the phone that wrote it ("Mei's phone").
   TextColumn get author => text().nullable()();
   DateTimeColumn get writtenAt => dateTime()();
+  /// The hex op id once this note has been appended to the household sync stream.
+  TextColumn get logEntryId => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
+}
+
+/// Rows received from household sync before their parent baby arrived locally.
+class SyncParkedRows extends Table {
+  @override
+  String get tableName => 'sync_parked_rows';
+
+  TextColumn get tbl => text()();
+  TextColumn get id => text()();
+  TextColumn get babyId => text().nullable()();
+  TextColumn get fields => text()();
+
+  @override
+  Set<Column> get primaryKey => {tbl, id};
+}
+
+/// Local deletes recorded while sync was enabled but the log could not be opened.
+class SyncGapDeletes extends Table {
+  @override
+  String get tableName => 'sync_gap_deletes';
+
+  TextColumn get tbl => text()();
+  TextColumn get id => text()();
+
+  @override
+  Set<Column> get primaryKey => {tbl, id};
 }

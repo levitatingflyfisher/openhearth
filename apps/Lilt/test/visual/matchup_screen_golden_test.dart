@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/theme.dart';
 import 'package:lilt/core/providers/database_provider.dart';
+import 'package:lilt/core/providers/repository_providers.dart';
 import 'package:lilt/core/providers/settings_providers.dart';
+import 'package:lilt/domain/models/name.dart';
 import 'package:lilt/domain/repositories/names_repository.dart';
 import 'package:lilt/domain/repositories/session_repository.dart';
 import 'package:lilt/features/matchup/matchup_notifier.dart';
@@ -28,28 +30,14 @@ import 'visual_golden_helper.dart';
 Future<(AppDatabase, ProviderContainer, String)> _seed() async {
   final db = AppDatabase.forTesting(NativeDatabase.memory());
 
-  await db.namesDao.insertNames([
-    NameEntriesCompanion.insert(
-      id: 'a-m',
-      display: 'Alexander',
-      gender: 'm',
-      variants: '[]',
-    ),
-    NameEntriesCompanion.insert(
-      id: 'b-m',
-      display: 'Benjamin',
-      gender: 'm',
-      variants: '[]',
-    ),
-    NameEntriesCompanion.insert(
-      id: 'c-m',
-      display: 'Charlie',
-      gender: 'm',
-      variants: '[]',
-    ),
-  ]);
-
-  final namesRepo = NamesRepository(db.namesDao);
+  final namesRepo = NamesRepository(
+    db.namesDao,
+    initialCatalog: const [
+      Name(id: 'a-m', display: 'Alexander', gender: NameGender.male),
+      Name(id: 'b-m', display: 'Benjamin', gender: NameGender.male),
+      Name(id: 'c-m', display: 'Charlie', gender: NameGender.male),
+    ],
+  );
   final sessionRepo = SessionRepository(
     db.sessionDao,
     db.eloMatchesDao,
@@ -67,6 +55,7 @@ Future<(AppDatabase, ProviderContainer, String)> _seed() async {
   final container = ProviderContainer(
     overrides: [
       databaseProvider.overrideWithValue(db),
+      namesRepositoryProvider.overrideWithValue(namesRepo),
       sharedPreferencesProvider.overrideWithValue(prefs),
     ],
   );

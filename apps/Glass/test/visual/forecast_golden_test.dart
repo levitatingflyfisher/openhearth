@@ -4,9 +4,10 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/weather/data/models.dart';
 import 'package:glass/shared/theme/app_theme.dart';
 import 'package:glass/features/weather/presentation/forecast_view.dart';
@@ -30,10 +31,11 @@ SavedLocation _loc() => const SavedLocation(
     );
 
 Forecast _forecast({required int code, required bool isDay, int hour = 14}) {
-  final base = DateTime(2026, 6, 25);
+  const baseDate = WallDate(2026, 6, 25);
+  const baseTime = WallDateTime(2026, 6, 25);
   return Forecast(
     current: CurrentConditions(
-      time: DateTime(2026, 6, 25, hour, 0),
+      time: WallDateTime(2026, 6, 25, hour, 0),
       temperatureC: 23.6,
       apparentC: 24.8,
       weatherCode: code,
@@ -45,7 +47,7 @@ Forecast _forecast({required int code, required bool isDay, int hour = 14}) {
     hourly: [
       for (var i = 0; i < 48; i++)
         HourlyPoint(
-          time: base.add(Duration(hours: i)),
+          time: baseTime.addHours(i),
           temperatureC: 18 + (i % 8),
           precipProbability: code >= 51 ? 40 + (i % 5) * 8 : (i % 4) * 5,
           weatherCode: code,
@@ -54,7 +56,7 @@ Forecast _forecast({required int code, required bool isDay, int hour = 14}) {
     daily: [
       for (var i = 0; i < 7; i++)
         DailyPoint(
-          date: base.add(Duration(days: i)),
+          date: baseDate.addDays(i),
           weatherCode: i.isEven ? code : 1,
           highC: 25 - i.toDouble(),
           lowC: 14 - (i % 3).toDouble(),
@@ -74,8 +76,6 @@ Future<void> _pumpForecast(
   List<double> textScales = const [1.0],
   bool stale = false,
 }) async {
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
   final loc = _loc();
   await goldenAtSizes(
     tester,
@@ -85,8 +85,8 @@ Future<void> _pumpForecast(
     textScales: textScales,
     home: ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
-        forecastProvider(loc.id).overrideWith((ref) {
+        settingsProvider.overrideWithBuild((ref, _) => GlassSettings.initial),
+        forecastProvider(loc.id).overrideWithBuild((ref, _) {
           // A real stale payload: its current time is when it was fetched
           // (11:00), three hours before the clock (14:00).
           return stale

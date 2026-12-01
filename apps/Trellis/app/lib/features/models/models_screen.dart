@@ -44,7 +44,6 @@ const Map<String, String> kModelLabels = {
   'whisper-tiny-ggml': 'Whisper Tiny: speech to text, multilingual',
   'whisper-base-ggml': 'Whisper Base: speech to text, multilingual',
   'whisper-small-ggml': 'Whisper Small: speech to text, multilingual',
-  'silero-vad': 'Silence filter: voice activity detection',
   'wiktionary-en-en-stardict': 'Wiktionary dictionary (English): word lookups, offline',
 };
 

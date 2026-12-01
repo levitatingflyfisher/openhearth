@@ -71,7 +71,7 @@ void main() {
     testWidgets('the app hands MaterialApp themeMode $mode for $stored',
         (tester) async {
       final svc = await _svc({
-        if (stored != null) 'theme_mode': stored,
+        'theme_mode': ?stored,
         'onboarding_complete': true,
         'crt_effects': false,
       });

@@ -9,6 +9,7 @@ import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/sessions/data/local_sessions_repository.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/sessions/presentation/history_screen.dart';
 
 /// The real repository, except that every delete fails.
@@ -35,6 +36,7 @@ void main() {
     durationSecs: 3600,
     notes: 'creek walk',
     dateDay: dateDay,
+    scope: SessionScope.household,
     createdAt: 0,
     updatedAt: 0,
   );

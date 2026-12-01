@@ -21,22 +21,26 @@ bool get lanSyncSupported => true;
 /// apps can host both households.
 const kSyncPort = 8421;
 
-/// Header carrying the single-use replay challenge on `/sync/import`.
+/// Header carrying the 16-byte replay challenge on `/sync/export` (client
+/// nonce bound into response AAD) and `/sync/import` (single-use server
+/// challenge bound into request AAD).
 const kChallengeHeader = 'x-sync-challenge';
 
 /// Embedded HTTP server exposing the household sync endpoints on the LAN.
 ///
 /// The wire is encrypted: `/sync/export` and `/sync/import` bodies are
-/// binary AEAD frames (nonce ‖ ciphertext ‖ mac, see [SyncCodec]) sealed
+/// binary AEAD frames (nonce || ciphertext || mac, see [SyncCodec]) sealed
 /// under a key HKDF-derived from the shared household secret. `/sync/status`
 /// stays a minimal cleartext probe that negotiates the protocol version and
-/// issues a single-use replay challenge. There is NO plaintext-body path — a
+/// issues a single-use replay challenge. There is NO plaintext-body path: a
 /// frame that will not open is rejected before it touches the database.
 ///
-/// AEAD possession is the pairing proof; there is no bearer token to leak or
-/// compare. Asymmetry, documented honestly: `/sync/export` can be triggered
-/// by any LAN host (the response is ciphertext, so confidentiality holds;
-/// the cost is one export + a clock tick).
+/// Both directions bind a fresh 16-byte challenge into AEAD AAD:
+/// - `GET /sync/export` requires a client-supplied challenge header and binds
+///   it into the encrypted response AAD so captured exports cannot be replayed
+///   on the LAN;
+/// - `POST /sync/import` requires and consumes a single-use server challenge
+///   from `/sync/status`.
 class LanSyncServer {
   LanSyncServer({
     required SyncEngine engine,
@@ -94,14 +98,14 @@ class LanSyncServer {
 
   Future<Uint8List> _key() async => SyncCodec.deriveKey(await _secret());
 
-  /// `/sync/status` — minimal cleartext capability probe: node id, clock,
-  /// protocol version, and a fresh single-use replay challenge. Nothing that
-  /// identifies the household beyond "a Peckish lives here".
+  /// `/sync/status`: minimal cleartext capability probe returning node id,
+  /// current clock watermark (without advancing it), protocol version, and a
+  /// fresh single-use replay challenge for `/sync/import`.
   Future<Response> _handleStatus(Request request) async {
     return Response.ok(
       jsonEncode({
         'nodeId': await _clock.nodeId(),
-        'hlc': (await _clock.next()),
+        'hlc': await _clock.currentHlc() ?? '',
         'proto': SyncCodec.protocolVersion,
         'challenge': _challenges.issue(),
       }),
@@ -109,16 +113,43 @@ class LanSyncServer {
     );
   }
 
-  /// `/sync/export` — the local changeset as an encrypted binary frame.
+  /// `/sync/export`: the local changeset as an encrypted binary frame bound to
+  /// the caller's fresh 16-byte challenge header so pull responses cannot be
+  /// replayed on the LAN.
   Future<Response> _handleExport(Request request) async {
+    final clientChallenge = _parseClientChallenge(
+      request.headers[kChallengeHeader],
+    );
+    if (clientChallenge == null) {
+      return Response(
+        400,
+        body: jsonEncode({
+          'error': 'Missing or invalid export challenge.',
+        }),
+        headers: {'content-type': 'application/json'},
+      );
+    }
+
     final changeset = await _engine.buildChangeset();
     final frame = await _codec.seal(
       Uint8List.fromList(utf8.encode(changeset.toJsonString())),
       await _key(),
       endpointTag: SyncCodec.endpointExport,
+      challenge: clientChallenge,
     );
     return Response.ok(frame,
         headers: {'content-type': 'application/octet-stream'});
+  }
+
+  static Uint8List? _parseClientChallenge(String? header) {
+    if (header == null || header.isEmpty) return null;
+    try {
+      final decoded = base64.decode(header);
+      if (decoded.length != SyncCodec.challengeLength) return null;
+      return Uint8List.fromList(decoded);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Grocery lists and meal plans are small; 20 MB of plaintext is a

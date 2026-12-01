@@ -38,8 +38,10 @@ void main() {
     final pair = inMemoryChannelPair();
     final host = ChannelRelayHost(pair.a);
     // Host publishes its own encrypted party blob into its responder.
-    host.seed(party.id,
-        await gen.crypto.encryptJson(PartyCodec.partyToJson(party)));
+    host.seed(
+      party.id,
+      await gen.crypto.encryptParty(party.id, PartyCodec.partyToJson(party)),
+    );
 
     // --- Guest device: only has the join link; talks over the channel. ---
     final guestDb = AppDatabase(NativeDatabase.memory());

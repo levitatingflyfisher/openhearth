@@ -634,7 +634,7 @@ void main() {
       // The copy is read only when the test lets it: Restore is held
       // mid-run, as a slow phone would hold it.
       final gate = Completer<void>();
-      final held = _HeldBin(bin.dir, gate.future);
+      final held = _HeldBin(bin.dir!, gate.future);
       services = _ServicesWithBin(services, held);
       await pump(tester);
       final s = (await tester.runAsync(bin.list))!.single;

@@ -80,15 +80,17 @@ class UiWorld {
       : keys = PorchKeyStore(secrets);
 
   /// [secrets] replaces the in-memory key store, e.g. with one that
-  /// fails, to drive the error paths.
-  static Future<UiWorld> fresh({SecretStore? secrets}) async {
+  /// fails, to drive the error paths. [world] lets a second fresh phone share
+  /// an existing relay and clock (for backup-restore recovery tests).
+  static Future<UiWorld> fresh(
+      {SecretStore? secrets, TestWorld? world}) async {
     // Fresh, in-zone sodium: testWidgets bodies each run in their own
     // FakeAsync zone, and a future completed in another zone never
     // resolves there (see test_sodium.dart).
-    final world =
-        await TestWorld.create(sodium: await loadTestSodiumFresh());
+    final shared =
+        world ?? await TestWorld.create(sodium: await loadTestSodiumFresh());
     return UiWorld._(
-        world, secrets ?? InMemorySecretStore(), InMemoryStateStore());
+        shared, secrets ?? InMemorySecretStore(), InMemoryStateStore());
   }
 
   /// A device that already finished onboarding: identity (from [seed]),

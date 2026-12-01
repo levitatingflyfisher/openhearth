@@ -16,6 +16,7 @@ import (
 //	mbox:{mailboxId}      LIST  raw blobs                30d rolling
 //	replay:{sigHash}      SET NX                          10 min
 //	p:{channelId}:{slot}  raw blob                        = status TTL
+//	pi:{channelId}        ZSET live presence index        >= max slot TTL
 //	b:{channelId}         LIST "seq|rawblob"              60d sliding
 //	bp:{channelId}:{seq}  raw blob (pinned)               own TTL ≤72h
 //	bpi:{channelId}       ZSET live-pin index             60d sliding
@@ -359,20 +360,25 @@ local function openChannel(key, wkey, id, ttl, max, freshTTL, slot, mayOpen)
 end
 `
 
-// KEYS: p:{ch}:{slot}, chans, chw:{ch}. ARGV: blob, ttl, ch, maxChannels,
-// freshTTL, slot, mayOpen. Reply {'ok', opened} or {'full'}.
+// KEYS: p:{ch}:{slot}, chans, chw:{ch}, pi:{ch}. ARGV: blob, ttl, ch,
+// maxChannels, freshTTL, slot, mayOpen. Reply {'ok', opened} or {'full'}.
 const luaPresenceSet = luaOpenChannel + `
-local s = openChannel(KEYS[2], KEYS[3], ARGV[3], tonumber(ARGV[2]),
+local ttl = tonumber(ARGV[2])
+local s = openChannel(KEYS[2], KEYS[3], ARGV[3], ttl,
   tonumber(ARGV[4]), tonumber(ARGV[5]), ARGV[6], ARGV[7])
 if s == 'full' then return {'full'} end
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+local now = nowMs()
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl)
+redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now)
+redis.call('ZADD', KEYS[4], now + ttl, ARGV[6])
+keepAtLeast(KEYS[4], ttl)
 if s == 'opened' then return {'ok', 1} end
 return {'ok', 0}`
 
 func (r *Redis) PresenceSet(ctx context.Context, channelID, slotID string, blob []byte, ttl time.Duration) error {
 	mayOpen, settle := reserve(ctx)
 	res, err := r.eval(luaPresenceSet,
-		[]string{"p:" + channelID + ":" + slotID, "chans", "chw:" + channelID},
+		[]string{"p:" + channelID + ":" + slotID, "chans", "chw:" + channelID, "pi:" + channelID},
 		blob, ttl.Milliseconds(), channelID, r.lim.MaxChannels,
 		r.lim.ChannelFreshTTL.Milliseconds(), slotID, mayOpen)
 	if err != nil {
@@ -383,25 +389,76 @@ func (r *Redis) PresenceSet(ctx context.Context, channelID, slotID string, blob 
 	return statusOf(res)
 }
 
+// luaPresenceList prunes expired members from pi:{ch}, fetches all live slot
+// blobs in batched MGET calls (avoiding any global SCAN), removes slots whose
+// key already expired, and returns a flat list {slot, blob, pttlMs, ...}.
+// KEYS: pi:{ch}. ARGV: p:{ch}: prefix.
+const luaPresenceList = luaNow + `
+local now = nowMs()
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+local slots = redis.call('ZRANGE', KEYS[1], 0, -1)
+if #slots == 0 then return {} end
+local out = {}
+local stale = {}
+local n = #slots
+for start = 1, n, 500 do
+  local stop = math.min(start + 499, n)
+  local keys = {}
+  for i = start, stop do
+    keys[#keys + 1] = ARGV[1] .. slots[i]
+  end
+  local blobs = redis.call('MGET', unpack(keys))
+  for k = 1, #keys do
+    local slot = slots[start + k - 1]
+    local blob = blobs[k]
+    if blob then
+      local pttl = redis.call('PTTL', keys[k])
+      if pttl > 0 then
+        out[#out + 1] = slot
+        out[#out + 1] = blob
+        out[#out + 1] = pttl
+      else
+        stale[#stale + 1] = slot
+      end
+    else
+      stale[#stale + 1] = slot
+    end
+  end
+end
+local sn = #stale
+for start = 1, sn, 500 do
+  local stop = math.min(start + 499, sn)
+  redis.call('ZREM', KEYS[1], unpack(stale, start, stop))
+end
+return out`
+
 func (r *Redis) PresenceList(_ context.Context, channelID string) ([]PresenceSlot, error) {
-	prefix := "p:" + channelID + ":"
-	keys, err := r.scan(prefix + "*")
+	res, err := r.eval(luaPresenceList,
+		[]string{"pi:" + channelID},
+		"p:"+channelID+":")
 	if err != nil {
 		return nil, err
 	}
-	out := []PresenceSlot{}
-	for _, k := range keys {
-		blob, exp, err := r.getWithExpiry(k)
-		if err != nil {
-			return nil, err
-		}
-		if blob == nil {
-			continue // expired between SCAN and GET
+	arr, ok := res.([]any)
+	if !ok {
+		return nil, fmt.Errorf("redis: presence list reply %T", res)
+	}
+	if len(arr)%3 != 0 {
+		return nil, fmt.Errorf("redis: presence list reply length %d not divisible by 3", len(arr))
+	}
+	now := time.Now()
+	out := make([]PresenceSlot, 0, len(arr)/3)
+	for i := 0; i+2 < len(arr); i += 3 {
+		slotID := asString(arr[i])
+		blob, okBlob := arr[i+1].([]byte)
+		ms, okTTL := arr[i+2].(int64)
+		if !okBlob || !okTTL || ms <= 0 {
+			continue
 		}
 		out = append(out, PresenceSlot{
-			SlotID:    strings.TrimPrefix(k, prefix),
+			SlotID:    slotID,
 			Blob:      blob,
-			ExpiresAt: exp,
+			ExpiresAt: now.Add(time.Duration(ms) * time.Millisecond),
 		})
 	}
 	return out, nil
@@ -611,33 +668,6 @@ func (r *Redis) getWithExpiry(key string) ([]byte, time.Time, error) {
 		return nil, time.Time{}, nil // vanished or (impossible here) no TTL
 	}
 	return blob, time.Now().Add(time.Duration(ms) * time.Millisecond), nil
-}
-
-func (r *Redis) scan(pattern string) ([]string, error) {
-	var keys []string
-	cursor := "0"
-	for {
-		res, err := r.do("SCAN", cursor, "MATCH", pattern, "COUNT", 200)
-		if err != nil {
-			return nil, err
-		}
-		arr, ok := res.([]any)
-		if !ok || len(arr) != 2 {
-			return nil, fmt.Errorf("redis: scan reply %T", res)
-		}
-		cb, _ := arr[0].([]byte)
-		cursor = string(cb)
-		if batch, ok := arr[1].([]any); ok {
-			for _, v := range batch {
-				if kb, ok := v.([]byte); ok {
-					keys = append(keys, string(kb))
-				}
-			}
-		}
-		if cursor == "0" {
-			return keys, nil
-		}
-	}
 }
 
 // asString normalizes RESP replies: Lua string returns arrive as bulk

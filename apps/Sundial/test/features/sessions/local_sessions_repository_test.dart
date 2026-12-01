@@ -5,12 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/sessions/data/local_sessions_repository.dart';
 import 'package:sundial/features/sessions/data/sessions_dao.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 
 Session _makeSession({
   String id = 'session-1',
   int durationSecs = 3600,
   String dateDay = '2026-03-28',
   String? profileId,
+  String? scope,
 }) {
   final parts = dateDay.split('-');
   final year = int.parse(parts[0]);
@@ -27,6 +29,7 @@ Session _makeSession({
     notes: null,
     dateDay: dateDay,
     profileId: profileId,
+    scope: scope ?? SessionScope.inferFromProfileId(profileId),
     locationLabel: null,
     lat: null,
     lng: null,

@@ -278,9 +278,9 @@ class ListenJobs extends ChangeNotifier {
       ];
       try {
         if (line.isEmpty) {
-          await db.deviceSettingsDao.clear(listenLineKey);
+          await db.jobsDao.clearQueueState(listenLineKey);
         } else {
-          await db.deviceSettingsDao.write(
+          await db.jobsDao.writeQueueState(
               listenLineKey,
               jsonEncode([
                 for (final a in line) {'workId': a.workId, 'lang': a.lang},
@@ -296,7 +296,15 @@ class ListenJobs extends ChangeNotifier {
   /// A value of the wrong shape is set aside and the line starts empty: a
   /// bad record must never stop the app from opening.
   Future<List<_Asked>> _readLine() async {
-    final raw = await db.deviceSettingsDao.read(listenLineKey);
+    var raw = await db.jobsDao.readQueueState(listenLineKey);
+    if (raw == null) {
+      final legacy = await db.deviceSettingsDao.read(listenLineKey);
+      if (legacy != null) {
+        raw = legacy;
+        await db.jobsDao.writeQueueState(listenLineKey, legacy);
+        await db.deviceSettingsDao.clear(listenLineKey);
+      }
+    }
     if (raw == null) return [];
     Object? decoded;
     try {
@@ -305,8 +313,8 @@ class ListenJobs extends ChangeNotifier {
       decoded = null;
     }
     if (decoded is! List) {
-      await db.deviceSettingsDao.write('$listenLineKey-unreadable', raw);
-      await db.deviceSettingsDao.clear(listenLineKey);
+      await db.jobsDao.writeQueueState('$listenLineKey-unreadable', raw);
+      await db.jobsDao.clearQueueState(listenLineKey);
       return [];
     }
     return [

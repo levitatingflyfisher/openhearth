@@ -316,26 +316,99 @@ TOTAL SALE:                      18.62
   });
 
   group('ReceiptOcrEngine', () {
-    test('LocalTextFileOcrEngine reads a local .txt capture offline', () async {
+    test('LocalTextFileOcrEngine reads a local .txt capture offline and reports native OCR unavailable', () async {
       final dir = await Directory.systemTemp.createTemp('tally_ocr_test_');
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/sample.txt');
       await file.writeAsString('CAFE ONE\n2026-11-01\nLATTE 4.50\nTOTAL 4.50\n');
 
       const engine = LocalTextFileOcrEngine();
-      final result = await engine.extractTextFromImage(file.path);
+      expect(engine.isNativeOcrAvailable, isFalse);
+      expect(engine.isModelReady, isTrue);
 
+      final result = await engine.extractTextFromImage(file.path);
       expect(result.rawText, contains('CAFE ONE'));
       expect(result.confidence, greaterThan(0.9));
-    });
 
-    test('DocTrOcrEngine reports unavailable cleanly when weights absent', () async {
-      const engine = DocTrOcrEngine();
-      expect(engine.isModelReady, isFalse);
+      final img = File('${dir.path}/receipt.jpg');
+      await img.writeAsBytes(const [0xFF, 0xD8, 0xFF, 0xD9]);
       await expectLater(
-        () => engine.extractTextFromImage('/tmp/nonexistent.jpg'),
+        () => engine.extractTextFromImage(img.path),
         throwsA(isA<OcrEngineUnavailableException>()),
       );
+    });
+
+    test('DocTrOcrEngine reports unavailable and NEVER reads .txt sidecars when native bridge is unlinked', () async {
+      final dir = await Directory.systemTemp.createTemp('tally_doctr_test_');
+      addTearDown(() => dir.delete(recursive: true));
+
+      final det = File('${dir.path}/det.onnx')..writeAsBytesSync(const [1, 2]);
+      final rec = File('${dir.path}/rec.onnx')..writeAsBytesSync(const [3, 4]);
+      final img = File('${dir.path}/photo.jpg')
+        ..writeAsBytesSync(const [0xFF, 0xD8, 0xFF, 0xD9]);
+      // Sidecar file present alongside the image must NOT masquerade as DocTR inference.
+      File('${img.path}.txt').writeAsStringSync('FAKE SIDECAR TEXT\nTOTAL 9.99\n');
+
+      final engine = DocTrOcrEngine(
+        detModelPath: det.path,
+        recModelPath: rec.path,
+      );
+      expect(engine.hasLocalModelFiles, isTrue);
+      expect(engine.isNativeOcrAvailable, isFalse);
+      expect(engine.isModelReady, isFalse);
+
+      await expectLater(
+        () => engine.extractTextFromImage(img.path),
+        throwsA(isA<OcrEngineUnavailableException>()),
+      );
+    });
+
+    test('SidecarTextImportEngine explicitly imports companion .txt while reporting native OCR unavailable', () async {
+      final dir = await Directory.systemTemp.createTemp('tally_sidecar_test_');
+      addTearDown(() => dir.delete(recursive: true));
+
+      final img = File('${dir.path}/photo.jpg')
+        ..writeAsBytesSync(const [0xFF, 0xD8, 0xFF, 0xD9]);
+      File('${img.path}.txt').writeAsStringSync('BAKERY\nTOTAL 5.00\n');
+
+      const engine = SidecarTextImportEngine();
+      expect(engine.isNativeOcrAvailable, isFalse);
+      expect(engine.engineName.toLowerCase(), isNot(contains('doctr')));
+
+      final result = await engine.extractTextFromImage(img.path);
+      expect(result.rawText, contains('BAKERY'));
+      expect(result.warnings, isNotEmpty);
+    });
+
+    test('DocTrOcrEngine invokes linked native runner only when both weights and runner exist', () async {
+      final dir = await Directory.systemTemp.createTemp('tally_doctr_linked_');
+      addTearDown(() => dir.delete(recursive: true));
+
+      final det = File('${dir.path}/det.onnx')..writeAsBytesSync(const [1, 2]);
+      final rec = File('${dir.path}/rec.onnx')..writeAsBytesSync(const [3, 4]);
+      final img = File('${dir.path}/photo.jpg')
+        ..writeAsBytesSync(const [0xFF, 0xD8, 0xFF, 0xD9]);
+
+      var invoked = false;
+      final engine = DocTrOcrEngine(
+        detModelPath: det.path,
+        recModelPath: rec.path,
+        nativeRunner: (path, {required detModelPath, required recModelPath}) async {
+          invoked = true;
+          return const OcrResult(
+            rawText: 'NATIVE RESULT\nTOTAL 12.00\n',
+            confidence: 0.97,
+            engineName: 'DocTR ONNX (local)',
+          );
+        },
+      );
+
+      expect(engine.isNativeOcrAvailable, isTrue);
+      expect(engine.isModelReady, isTrue);
+
+      final result = await engine.extractTextFromImage(img.path);
+      expect(invoked, isTrue);
+      expect(result.rawText, contains('NATIVE RESULT'));
     });
   });
 }

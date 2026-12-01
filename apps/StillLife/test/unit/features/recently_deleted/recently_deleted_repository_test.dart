@@ -187,6 +187,70 @@ void main() {
     },
   );
 
+  test(
+    'restore uses explicit deletedWithItemAt (never modifiedAt) and restores appraisals too',
+    () async {
+      await seedItem('i1', 'TV');
+      await seedPhoto('p-cascade', 'i1');
+      await seedPhoto('p-manual', 'i1');
+      await db.into(db.appraisals).insert(
+        AppraisalsCompanion.insert(
+          id: 'a-cascade',
+          itemId: 'i1',
+          mode: 'resale',
+          valueCents: 50000,
+          itemModelKey: 'tv-model',
+          queriedAt: 1000,
+          expiresAt: 9999999999999,
+        ),
+      );
+      await db.into(db.appraisals).insert(
+        AppraisalsCompanion.insert(
+          id: 'a-manual',
+          itemId: 'i1',
+          mode: 'replace_new',
+          valueCents: 80000,
+          itemModelKey: 'tv-model',
+          queriedAt: 1000,
+          expiresAt: 9999999999999,
+          isDeleted: const Value(true),
+        ),
+      );
+
+      // Delete p-manual on its own (no deletedWithItemAt).
+      await db.photoDao.deletePhoto('p-manual');
+
+      // Delete the item (sets deletedWithItemAt on p-cascade and a-cascade).
+      await items.deleteItem('i1');
+      final itemDeletedAt = (await itemRow('i1')).modifiedAt;
+
+      // Force p-manual's modifiedAt to equal itemDeletedAt (same Unix second)
+      // to prove restore ignores modifiedAt and relies strictly on deletedWithItemAt.
+      await (db.update(db.photos)..where((t) => t.id.equals('p-manual'))).write(
+        PhotosCompanion(modifiedAt: Value(itemDeletedAt)),
+      );
+
+      await trash.restoreItem('i1');
+
+      final photosById = {
+        for (final r in await db.select(db.photos).get()) r.id: r,
+      };
+      expect(photosById['p-cascade']!.isDeleted, isFalse);
+      expect(photosById['p-cascade']!.deletedWithItemAt, isNull);
+      expect(photosById['p-manual']!.isDeleted, isTrue,
+          reason: 'photo deleted manually in same second must stay deleted');
+
+      final appraisalsById = {
+        for (final r in await db.select(db.appraisals).get()) r.id: r,
+      };
+      expect(appraisalsById['a-cascade']!.isDeleted, isFalse,
+          reason: 'cascade-deleted appraisal must be restored with its item');
+      expect(appraisalsById['a-cascade']!.deletedWithItemAt, isNull);
+      expect(appraisalsById['a-manual']!.isDeleted, isTrue,
+          reason: 'independently deleted appraisal must stay deleted');
+    },
+  );
+
   test('Recently deleted lists deleted items newest first, then drops a '
       'restored one', () async {
     await seedItem('i1', 'TV');

@@ -4,20 +4,20 @@ import 'package:uuid/uuid.dart';
 
 /// The device's sync identity and Hybrid Logical Clock.
 ///
-/// Both persist in the [UserPrefs] table — inside the same database the
-/// stamps protect, so clock state and data can never separate (a restored
-/// .ohbk carries its clock; the shell prefs it shares the table with are
-/// excluded from backup by key prefix, not by table).
+/// Both persist in the [UserPrefs] table inside the same database the stamps
+/// protect, so clock state and data stay in one store. Encrypted Sanctuary
+/// backups carry the `sync.hlc` watermark in `syncState` and advance the
+/// restoring device's clock to `max(current, restored)` with a distinct
+/// `sync.node_id` so historical rows never falsely clobber newer peer edits.
 ///
 /// Stamps are `package:crdt` HLC strings, whose fixed-width rendering makes
-/// lexicographic comparison a total order — the property every LWW decision
-/// in the merge rests on. Don't swap the representation.
+/// lexicographic comparison a total order for every LWW merge decision.
 class SyncClock {
   SyncClock(this._db);
 
-  /// The one shared clock for [db]. Repositories must use this — two live
-  /// instances over the same database could hand out non-monotonic stamps
-  /// from stale in-memory state.
+  /// The one shared clock for [db]. Repositories must use this so two live
+  /// instances over the same database never hand out non-monotonic stamps from
+  /// stale in-memory state.
   factory SyncClock.of(AppDatabase db) => _shared[db] ??= SyncClock(db);
 
   static final _shared = Expando<SyncClock>();
@@ -44,6 +44,21 @@ class SyncClock {
     return _nodeId = minted;
   }
 
+  /// Reads the current persisted HLC watermark without advancing the clock, or
+  /// null if this database has never stamped a write.
+  Future<String?> currentHlc() async {
+    if (_hlc != null) return _hlc!.toString();
+    final stored = await _read(hlcPref);
+    if (stored == null || stored.isEmpty) return null;
+    try {
+      final parsed = Hlc.parse(stored);
+      _hlc = parsed;
+      return parsed.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// The next strictly-increasing stamp, persisted before it is handed out.
   Future<String> next() async {
     final hlc = (await _load()).increment();
@@ -53,7 +68,7 @@ class SyncClock {
   }
 
   /// Pulls our clock forward past a peer's stamp (LWW max-merge). Garbage
-  /// stamps are ignored — a malformed peer must not wedge the clock.
+  /// stamps are ignored so a malformed peer cannot wedge the clock.
   Future<void> merge(String remote) async {
     if (remote.isEmpty) return;
     try {
@@ -63,6 +78,61 @@ class SyncClock {
     } catch (_) {
       // Ignored: a bad remote stamp never breaks local time.
     }
+  }
+
+  /// Advances `sync.hlc` to `max(current, restoredHlc)` during backup restore
+  /// while ensuring a distinct `sync.node_id` (preserving the local id when
+  /// already distinct from [backupNodeId], or minting a fresh UUID otherwise).
+  ///
+  /// Historical restored rows keep their original stamps; this only sets the
+  /// floor for future writes on this device.
+  Future<String> advanceForRestore({
+    String? restoredHlc,
+    String? backupNodeId,
+  }) async {
+    final currentStoredNode = _nodeId ?? await _read(nodeIdPref);
+    String targetNode;
+    if (currentStoredNode != null &&
+        currentStoredNode.isNotEmpty &&
+        currentStoredNode != backupNodeId) {
+      targetNode = currentStoredNode;
+    } else {
+      targetNode = const Uuid().v4();
+      while (targetNode == backupNodeId) {
+        targetNode = const Uuid().v4();
+      }
+    }
+
+    Hlc current = Hlc.zero(targetNode);
+    final currentRaw = _hlc?.toString() ?? await _read(hlcPref);
+    if (currentRaw != null && currentRaw.isNotEmpty) {
+      try {
+        final parsed = Hlc.parse(currentRaw);
+        current = Hlc(parsed.dateTime, parsed.counter, targetNode);
+      } catch (_) {
+        // Leave at zero if stored value was malformed.
+      }
+    }
+
+    Hlc best = current;
+    if (restoredHlc != null && restoredHlc.isNotEmpty) {
+      try {
+        final parsed = Hlc.parse(restoredHlc);
+        if (parsed.dateTime.isAfter(best.dateTime) ||
+            (parsed.dateTime.isAtSameMomentAs(best.dateTime) &&
+                parsed.counter > best.counter)) {
+          best = Hlc(parsed.dateTime, parsed.counter, targetNode);
+        }
+      } catch (_) {
+        // Ignore malformed restored watermark.
+      }
+    }
+
+    _nodeId = targetNode;
+    _hlc = best;
+    await _write(nodeIdPref, targetNode);
+    await _write(hlcPref, best.toString());
+    return best.toString();
   }
 
   Future<Hlc> _load() async {

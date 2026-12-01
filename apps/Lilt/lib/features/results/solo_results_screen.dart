@@ -7,7 +7,7 @@ import 'package:lilt/core/providers/retry_policy.dart';
 import 'package:lilt/domain/models/name.dart';
 import 'package:lilt/domain/models/name_session.dart';
 import 'package:lilt/domain/models/ranking.dart';
-import 'package:share_plus/share_plus.dart' show Share;
+import 'package:share_plus/share_plus.dart' show ShareParams, SharePlus;
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:lilt/app/theme_toggle.dart';
 
@@ -22,10 +22,10 @@ final soloResultsProvider =
   final ranking = await sessionRepo.ranking(sessionId);
   final names = await namesRepo.getByIds(session.poolIds);
   final nameMap = {for (final n in names) n.id: n};
-  final ranked = ranking.ranked.where((r) => nameMap.containsKey(r.id));
+  final ranked = ranking.ranked;
   return SoloResultsData(
-    names: [for (final r in ranked) nameMap[r.id]!],
-    ranked: ranked.toList(),
+    names: [for (final r in ranked) nameMap[r.id] ?? Name.fallbackFromId(r.id)],
+    ranked: ranked,
     session: session,
   );
 }, retry: noAutoRetry);
@@ -101,7 +101,7 @@ class _SoloResultsScreenState extends ConsumerState<SoloResultsScreen> {
 
   void _share(List<Name> names) {
     final top10 = names.take(10).map((n) => n.display).join('\n');
-    Share.share('My top 10 names:\n$top10');
+    SharePlus.instance.share(ShareParams(text: 'My top 10 names:\n$top10'));
   }
 }
 

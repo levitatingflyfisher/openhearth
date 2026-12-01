@@ -46,8 +46,8 @@ Future<(ProviderContainer, int)> makeContainer() async {
       audioServiceProvider.overrideWithValue(audio),
     ],
   );
-  addTearDown(container.dispose);
   addTearDown(db.close);
+  addTearDown(container.dispose);
   addTearDown(audio.dispose);
   final profileId = await db
       .into(db.profiles)

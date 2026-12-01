@@ -129,18 +129,18 @@ void main() {
 
   test('a restore forgets the record, as it forgets the other consents',
       () async {
-    await db.deviceSettingsDao.write(makeAheadKey, AheadBook().encode());
+    await db.jobsDao.writeQueueState(makeAheadKey, AheadBook().encode());
     await db.feedsDao.clearAutoDownloadConsent();
-    expect(await db.deviceSettingsDao.read(makeAheadKey), isNull);
+    expect(await db.jobsDao.readQueueState(makeAheadKey), isNull);
   });
 
   test('a record of the wrong shape is set aside and the record starts '
       'empty', () async {
-    await db.deviceSettingsDao.write(makeAheadKey, '{not json');
+    await db.jobsDao.writeQueueState(makeAheadKey, '{not json');
     final book = await readAheadBook(db);
     expect(book.shows, isEmpty);
-    expect(await db.deviceSettingsDao.read(makeAheadKey), isNull);
-    expect(await db.deviceSettingsDao.read('$makeAheadKey-unreadable'),
+    expect(await db.jobsDao.readQueueState(makeAheadKey), isNull);
+    expect(await db.jobsDao.readQueueState('$makeAheadKey-unreadable'),
         '{not json');
   });
 }

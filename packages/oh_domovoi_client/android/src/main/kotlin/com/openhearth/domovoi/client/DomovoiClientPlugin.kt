@@ -58,10 +58,22 @@ class DomovoiClientPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "isDomovoiInstalled" -> result.success(isDomovoiInstalled())
+            "getProtocolVersion" -> ioExecutor.execute {
+                val svc = ensureBound(airlock = false)
+                if (svc == null) {
+                    postSuccess(result, 0)
+                    return@execute
+                }
+                try {
+                    postSuccess(result, svc.protocolVersion)
+                } catch (e: Exception) {
+                    postError(result, "IPC_VERSION_ERROR", e.message ?: "Protocol version call failed")
+                }
+            }
             "getStatusJson" -> ioExecutor.execute {
                 val svc = ensureBound(airlock = false)
                 if (svc == null) {
-                    postSuccess(result, """{"installed":false,"mode":"LOCAL_ONLY","rssMb":0}""")
+                    postSuccess(result, """{"installed":false,"mode":"LOCAL_ONLY","rssMb":0,"available":false}""")
                     return@execute
                 }
                 try {
@@ -75,12 +87,17 @@ class DomovoiClientPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             "transcribeLocalPcm16" -> handleTranscribePcm16(call, result)
             "launchShareSheetBridge" -> handleShareSheet(call, result)
             "hintUnloadIdleModels" -> ioExecutor.execute {
+                var signaled = false
                 try {
-                    localService.get()?.hintUnloadIdleModels()
+                    val active = localService.get()
+                    if (active != null && active.asBinder().isBinderAlive) {
+                        active.hintUnloadIdleModels()
+                        signaled = true
+                    }
                 } catch (_: Exception) {
                     // Best-effort hint.
                 }
-                postSuccess(result, null)
+                postSuccess(result, signaled)
             }
             else -> result.notImplemented()
         }
@@ -88,14 +105,27 @@ class DomovoiClientPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private fun isDomovoiInstalled(): Boolean {
         return try {
+            val pm = appContext.packageManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                appContext.packageManager.getPackageInfo(
+                pm.getPackageInfo(
                     DOMOVOI_PACKAGE,
                     PackageManager.PackageInfoFlags.of(0),
                 )
             } else {
                 @Suppress("DEPRECATION")
-                appContext.packageManager.getPackageInfo(DOMOVOI_PACKAGE, 0)
+                pm.getPackageInfo(DOMOVOI_PACKAGE, 0)
+            }
+            val bindIntent = Intent(ACTION_BIND_LOCAL).setPackage(DOMOVOI_PACKAGE)
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveService(bindIntent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveService(bindIntent, 0)
+            }
+            if (resolved == null) return false
+            if (appContext.packageName != DOMOVOI_PACKAGE) {
+                val sigCheck = pm.checkSignatures(appContext.packageName, DOMOVOI_PACKAGE)
+                if (sigCheck != PackageManager.SIGNATURE_MATCH) return false
             }
             true
         } catch (_: PackageManager.NameNotFoundException) {
@@ -324,6 +354,16 @@ class DomovoiClientPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             override fun onServiceDisconnected(name: ComponentName?) {
                 targetRef.set(null)
             }
+
+            override fun onBindingDied(name: ComponentName?) {
+                targetRef.set(null)
+                latch.countDown()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                targetRef.set(null)
+                latch.countDown()
+            }
         }
 
         val bound = try {
@@ -333,6 +373,13 @@ class DomovoiClientPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
         if (!bound) return null
 
+        val connected = latch.await(3, TimeUnit.SECONDS)
+        val boundService = targetRef.get()
+        if (!connected || boundService == null) {
+            unbindSafe(conn)
+            return null
+        }
+
         if (airlock) {
             unbindSafe(airlockConnection)
             airlockConnection = conn
@@ -341,8 +388,7 @@ class DomovoiClientPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             localConnection = conn
         }
 
-        latch.await(3, TimeUnit.SECONDS)
-        return targetRef.get()
+        return boundService
     }
 
     private fun unbindSafe(conn: ServiceConnection?) {

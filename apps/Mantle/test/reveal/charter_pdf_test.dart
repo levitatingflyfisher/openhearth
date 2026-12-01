@@ -43,6 +43,8 @@ void main() {
 
   test('the printed Charter carries the plates themselves (visual-02)',
       () async {
+    await db.roundsDao
+        .create(id: 'round-1', deckVersion: 1, createdAt: DateTime(2026, 1, 1));
     // Real deck images, loaded the way the Charter screen loads them.
     final deck = await ContentRepository().deck();
     final spine = deck.take(3).toList();

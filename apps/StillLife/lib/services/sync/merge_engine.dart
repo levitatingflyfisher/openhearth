@@ -1,16 +1,16 @@
-import 'dart:convert';
+import 'dart:typed_data';
 
-import '../export/import_service.dart';
 import 'changeset.dart';
 import 'crdt_manager.dart';
+import 'database_snapshot_codec.dart';
 
 /// Result of applying a remote changeset.
 class MergeResult {
   final int recordsApplied;
   final String? error;
 
-  /// Rows held back for a later sync: stamped too far ahead, or waiting for
-  /// a parent that has not arrived. The sync line says how many.
+  /// Rows held back for a later sync: stamped too far ahead, waiting for a
+  /// parent that has not arrived, or missing referenced media bytes.
   final int heldBack;
 
   const MergeResult({
@@ -22,20 +22,24 @@ class MergeResult {
   bool get isSuccess => error == null;
 }
 
-/// Applies remote changesets to the local database using LWW semantics
-/// (Last Write Wins, determined by HLC ordering).
+/// Applies remote changesets directly to the local database using typed LWW
+/// semantics (Last Write Wins, determined by HLC ordering), without
+/// round-tripping through human JSON export/import.
 class MergeEngine {
-  final ImportService _importService;
+  final DatabaseSnapshotCodec _snapshotCodec;
   final CrdtManager _crdtManager;
 
   MergeEngine({
-    required ImportService importService,
+    required DatabaseSnapshotCodec snapshotCodec,
     required CrdtManager crdtManager,
-  }) : _importService = importService,
+  }) : _snapshotCodec = snapshotCodec,
        _crdtManager = crdtManager;
 
   /// Applies [remote] changeset to the local DB and merges the remote HLC.
-  Future<MergeResult> apply(SyncChangeset remote) async {
+  Future<MergeResult> apply(
+    SyncChangeset remote, {
+    Map<String, Uint8List> mediaBlobs = const {},
+  }) async {
     // Fail closed on a payload from a newer app version: its semantics may
     // have changed (row shapes, units), and misreading them would corrupt
     // local data silently. Nothing is written before this check.
@@ -51,25 +55,14 @@ class MergeEngine {
       );
     }
     try {
-      // Re-encode the data portion as JSON for ImportService.
-      final jsonString = const JsonEncoder().convert({
-        'version': '1.0',
-        'app': 'still_life',
-        'data': remote.data,
-      });
-
-      // lww: this is a peer MERGE, not a restore — apply a row only when it is
-      // strictly newer (HLC) than the local one, so a stale peer can't clobber
-      // newer local edits or resurrect a newer tombstone.
-      final result = await _importService.importFromJson(jsonString, lww: true);
+      final result = await _snapshotCodec.applyLwwChangeset(
+        remote.data,
+        mediaBlobs: mediaBlobs,
+      );
       await _crdtManager.mergeHlc(remote.senderHlc);
-
-      return result.when(
-        success: (summary) => MergeResult(
-          recordsApplied: summary.totalRecords,
-          heldBack: summary.heldBack,
-        ),
-        failure: (f) => MergeResult(recordsApplied: 0, error: f.message),
+      return MergeResult(
+        recordsApplied: result.recordsApplied,
+        heldBack: result.heldBack,
       );
     } catch (e) {
       return MergeResult(recordsApplied: 0, error: e.toString());

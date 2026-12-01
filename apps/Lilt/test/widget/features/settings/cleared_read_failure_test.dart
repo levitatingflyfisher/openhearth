@@ -44,9 +44,9 @@ void main() {
         ),
       ),
       backupSerializerProvider.overrideWith((ref) => LiltBackupSerializer(db)),
-      clearedSessionsProvider.overrideWith((ref) async {
+      clearedSessionsProvider.overrideWith((ref) async* {
         if (failing) throw Exception('disk read failed');
-        return const [];
+        yield const [];
       }),
     ]);
     addTearDown(container.dispose);

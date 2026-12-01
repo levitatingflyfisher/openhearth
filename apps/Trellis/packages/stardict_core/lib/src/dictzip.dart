@@ -109,10 +109,67 @@ DictzipChunkTable parseDictzipHeader(Uint8List bytes) {
       dataStartOffset: pos);
 }
 
+/// Random-access byte source for dictzip files so IO adapters can read
+/// headers and individual compressed chunks directly via `RandomAccessFile`
+/// without loading the entire `.dict.dz` archive into heap RAM.
+abstract interface class ByteRangeReader {
+  /// Total length of the underlying file/buffer in bytes.
+  int get length;
+
+  /// Reads up to [count] bytes starting at byte [offset].
+  Uint8List readRange(int offset, int count);
+}
+
+/// In-memory [ByteRangeReader] backed by a [Uint8List].
+class MemoryByteRangeReader implements ByteRangeReader {
+  MemoryByteRangeReader(this._bytes);
+
+  final Uint8List _bytes;
+
+  @override
+  int get length => _bytes.length;
+
+  @override
+  Uint8List readRange(int offset, int count) {
+    final end = offset + count > _bytes.length ? _bytes.length : offset + count;
+    if (offset >= _bytes.length || end <= offset) return Uint8List(0);
+    return Uint8List.sublistView(_bytes, offset, end);
+  }
+}
+
+/// Reads and parses the dictzip header from [reader] without loading the
+/// compressed payload.
+DictzipChunkTable parseDictzipHeaderFromReader(ByteRangeReader reader) {
+  final total = reader.length;
+  if (total < 12) {
+    throw const FormatException('not a gzip file (too short)');
+  }
+  final prefix = reader.readRange(0, 12);
+  if (prefix[0] != 0x1f || prefix[1] != 0x8b) {
+    throw const FormatException('not a gzip file (bad magic)');
+  }
+  if (prefix[2] != 0x08) {
+    throw const FormatException('unsupported gzip compression method');
+  }
+  final flg = prefix[3];
+  if (flg & 0x04 == 0) {
+    throw const FormatException(
+        'not a dictzip file (no FEXTRA field: plain gzip .dict unsupported)');
+  }
+  final xlen = _u16le(prefix, 10);
+  // Read enough header bytes to cover FEXTRA plus optional FNAME/FCOMMENT/FHCRC.
+  var readLen = 12 + xlen + 4096;
+  if (readLen > total) readLen = total;
+  return parseDictzipHeader(reader.readRange(0, readLen));
+}
+
 /// A real random-access reader over a `.dict.dz` file: only the chunks a
-/// given [read] call actually needs are inflated, never the whole file.
+/// given [read] call actually needs are read and inflated, never the whole file.
 class DictzipBody implements DictBody {
-  DictzipBody(this._bytes) : _table = parseDictzipHeader(_bytes) {
+  DictzipBody(Uint8List bytes) : this.fromReader(MemoryByteRangeReader(bytes));
+
+  DictzipBody.fromReader(this._reader)
+      : _table = parseDictzipHeaderFromReader(_reader) {
     // Precompute each chunk's starting byte offset in the compressed
     // stream once, rather than re-summing on every read.
     var offset = _table.dataStartOffset;
@@ -122,17 +179,17 @@ class DictzipBody implements DictBody {
     }
   }
 
-  final Uint8List _bytes;
+  final ByteRangeReader _reader;
   final DictzipChunkTable _table;
   final List<int> _chunkFileOffsets = [];
 
-  /// Inflates exactly [chunkIndex]'s own compressed bytes — a standalone
+  /// Inflates exactly [chunkIndex]'s own compressed bytes: a standalone
   /// deflate stream, since dictzip resets its compressor at every chunk
   /// boundary specifically so this works.
   Uint8List _inflateChunk(int chunkIndex) {
     final start = _chunkFileOffsets[chunkIndex];
     final len = _table.chunkCompressedSizes[chunkIndex];
-    final compressed = _bytes.sublist(start, start + len);
+    final compressed = _reader.readRange(start, len);
     return Inflate(compressed).getBytes();
   }
 

@@ -8,6 +8,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/timer/presentation/timer_notifier.dart';
 import 'package:sundial/shared/theme/app_spacing.dart';
 
@@ -130,13 +131,10 @@ class _ManualEntrySheetState extends ConsumerState<ManualEntrySheet> {
     final now = DateTime.now();
     final dateDay =
         '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
-    // Attribute the manual entry to the active profile. The Everyone
-    // sentinel stores profileId=null so a single session counts once in
-    // stats but appears in every profile's filtered view via the IS NULL
-    // clause in watchAllFiltered — same rule as TimerNotifier.confirmSession.
+    // Attribute the manual entry to the active profile or shared household.
     final activeProfile = ref.read(activeProfileIdProvider);
-    final resolvedProfileId =
-        activeProfile == kEveryoneProfileId ? null : activeProfile;
+    final isEveryone = activeProfile == kEveryoneProfileId;
+    final resolvedProfileId = isEveryone ? null : activeProfile;
     final session = Session(
       id: const Uuid().v4(),
       startTime: _date.millisecondsSinceEpoch,
@@ -145,6 +143,7 @@ class _ManualEntrySheetState extends ConsumerState<ManualEntrySheet> {
       notes: _notes.isEmpty ? null : _notes,
       dateDay: dateDay,
       profileId: resolvedProfileId,
+      scope: isEveryone ? SessionScope.household : SessionScope.profile,
       locationLabel: null,
       lat: null,
       lng: null,

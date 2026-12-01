@@ -4,9 +4,10 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/weather/data/models.dart';
 import 'package:glass/shared/theme/app_theme.dart';
 import 'package:glass/features/weather/presentation/home_screen.dart';
@@ -30,10 +31,11 @@ SavedLocation _loc(String id, String label) => SavedLocation(
     );
 
 Forecast _forecast(int code) {
-  final base = DateTime(2026, 6, 25);
+  const baseDate = WallDate(2026, 6, 25);
+  const baseTime = WallDateTime(2026, 6, 25);
   return Forecast(
     current: CurrentConditions(
-      time: DateTime(2026, 6, 25, 14),
+      time: const WallDateTime(2026, 6, 25, 14),
       temperatureC: 23.6,
       apparentC: 24.8,
       weatherCode: code,
@@ -45,7 +47,7 @@ Forecast _forecast(int code) {
     hourly: [
       for (var i = 0; i < 48; i++)
         HourlyPoint(
-          time: base.add(Duration(hours: i)),
+          time: baseTime.addHours(i),
           temperatureC: 18 + (i % 9),
           precipProbability: (i % 5) * 12,
           weatherCode: code,
@@ -54,7 +56,7 @@ Forecast _forecast(int code) {
     daily: [
       for (var i = 0; i < 7; i++)
         DailyPoint(
-          date: base.add(Duration(days: i)),
+          date: baseDate.addDays(i),
           weatherCode: code,
           highC: 25 - i.toDouble(),
           lowC: 14 - (i % 3).toDouble(),
@@ -68,8 +70,6 @@ Forecast _forecast(int code) {
 void main() {
   testWidgets('home — multiple places show named, tappable city tabs',
       (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     final berlin = _loc('berlin', 'Berlin');
     final london = _loc('london', 'London');
     final tokyo = _loc('tokyo', 'Tokyo');
@@ -81,12 +81,16 @@ void main() {
       sizes: const {'phone': Size(390, 844)},
       home: ProviderScope(
         overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
+          settingsProvider.overrideWithBuild(
+              (ref, _) => GlassSettings.initial),
           savedLocationsProvider
               .overrideWith((ref) => Stream.value([berlin, london, tokyo])),
-          forecastProvider(berlin.id).overrideWith((ref) => _forecast(0)),
-          forecastProvider(london.id).overrideWith((ref) => _forecast(3)),
-          forecastProvider(tokyo.id).overrideWith((ref) => _forecast(61)),
+          forecastProvider(berlin.id)
+              .overrideWithBuild((ref, _) => _forecast(0)),
+          forecastProvider(london.id)
+              .overrideWithBuild((ref, _) => _forecast(3)),
+          forecastProvider(tokyo.id)
+              .overrideWithBuild((ref, _) => _forecast(61)),
         ],
         child: const HomeScreen(),
       ),

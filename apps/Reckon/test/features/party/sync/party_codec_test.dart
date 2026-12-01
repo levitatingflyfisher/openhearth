@@ -122,7 +122,7 @@ void main() {
       expect(PartyCodec.memberOf(json), isNull);
     });
 
-    test('legacy ballot json (no member key) decodes as anonymous', () {
+    test('legacy ballot json (no member or revision keys) decodes cleanly', () {
       final legacy = {
         'id': 'v9',
         'method': 'approval',
@@ -131,6 +131,21 @@ void main() {
       };
       final decoded = PartyCodec.ballotFromJson(legacy, party());
       expect(decoded.memberId, isNull);
+      expect(decoded.revision, 0);
+    });
+
+    test('ballot revision round-trips through wire JSON', () {
+      final b = Ballot.approval(
+        id: Ballot.attributedId('p1', 'm-1'),
+        party: party(),
+        approvedOptionIds: const ['a'],
+        memberId: 'm-1',
+        revision: 4,
+      );
+      final json = PartyCodec.ballotToJson(b);
+      expect(json['revision'], 4);
+      final decoded = PartyCodec.ballotFromJson(json, party());
+      expect(decoded.revision, 4);
     });
 
     test('attribution without a known display name still carries the id', () {

@@ -283,7 +283,7 @@ void main() {
         await tester.pumpWidget(MaterialApp(
           home: SettingsScreen(
             storageService: storage,
-            onThemeChanged: (_, __) {},
+            onThemeChanged: (_, _) {},
           ),
         ));
         await settle(tester);

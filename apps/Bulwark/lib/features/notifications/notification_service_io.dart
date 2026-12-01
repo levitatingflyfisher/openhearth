@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
@@ -19,6 +21,8 @@ class AndroidNotificationService implements NotificationService {
   final FlutterLocalNotificationsPlugin _plugin;
   bool _ready = false;
 
+  static const timezoneChannel = MethodChannel('com.openhearth.bulwark/timezone');
+
   static const _channelId = 'bulwark_reminders';
   static const _channelName = 'Reminders';
   static const _channelDescription =
@@ -38,7 +42,7 @@ class AndroidNotificationService implements NotificationService {
   Future<void> init() async {
     if (_ready) return;
     tzdata.initializeTimeZones();
-    tz.setLocalLocation(_resolveLocalLocation());
+    tz.setLocalLocation(await resolveLocalLocation());
 
     const settings = InitializationSettings(
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
@@ -93,14 +97,20 @@ class AndroidNotificationService implements NotificationService {
       nextInstanceOfMinute(
           tz.local, tz.TZDateTime.now(tz.local), minutesSinceMidnight);
 
-  /// Resolve the device's local zone by matching the current UTC offset. This
-  /// avoids a flutter_timezone dependency; it is DST-imperfect (it can pick a
-  /// same-offset sibling zone) but correct for a daily wall-clock reminder, and
-  /// falls back to UTC if nothing matches.
-  tz.Location _resolveLocalLocation() {
-    final offset = DateTime.now().timeZoneOffset;
-    for (final loc in tz.timeZoneDatabase.locations.values) {
-      if (tz.TZDateTime.now(loc).timeZoneOffset == offset) return loc;
+  /// Resolve the device's real IANA timezone ID via the Android platform
+  /// channel (`java.util.TimeZone.getDefault().id`) so repeating daily
+  /// notifications honor DST rules accurately. Falls back cleanly to UTC if
+  /// the channel is unavailable or returns an unrecognized zone ID.
+  @visibleForTesting
+  static Future<tz.Location> resolveLocalLocation() async {
+    try {
+      final zoneId =
+          await timezoneChannel.invokeMethod<String>('getLocalTimezone');
+      if (zoneId != null && zoneId.isNotEmpty) {
+        return tz.getLocation(zoneId);
+      }
+    } on Object {
+      // MissingPluginException, PlatformException, or LocationNotFoundException.
     }
     return tz.getLocation('UTC');
   }

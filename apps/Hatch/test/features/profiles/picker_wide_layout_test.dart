@@ -28,8 +28,8 @@ void main() {
         appDatabaseProvider.overrideWithValue(db),
       ],
     );
-    addTearDown(container.dispose);
     addTearDown(db.close);
+    addTearDown(container.dispose);
     await container.read(profilesDaoProvider).createProfile();
 
     await tester.pumpWidget(

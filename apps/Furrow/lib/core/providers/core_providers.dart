@@ -12,6 +12,7 @@ import 'package:furrow/features/habits/data/awards_dao.dart';
 import 'package:furrow/features/habits/data/habit_marks_dao.dart';
 import 'package:furrow/features/habits/data/habits_dao.dart';
 import 'package:furrow/features/habits/data/habits_repository.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/settings/data/local_settings_repository.dart';
 import 'package:furrow/features/settings/domain/settings_repository.dart';
 import 'package:furrow/features/settings/domain/user_prefs.dart';
@@ -58,19 +59,19 @@ Stream<List<Habit>> restingHabits(Ref ref) =>
 Stream<List<Habit>> removedHabits(Ref ref) =>
     ref.watch(habitsRepositoryProvider).watchRemoved();
 
-/// All marks recorded on a given `yyyy-MM-dd` (the Today grid cells).
+/// All marks and sessions recorded on a given `yyyy-MM-dd` (the Today grid cells).
 @Riverpod(retry: noAutoRetry)
-Stream<List<HabitMark>> marksForDay(Ref ref, String dateDay) =>
+Stream<List<HabitEntry>> marksForDay(Ref ref, String dateDay) =>
     ref.watch(habitsRepositoryProvider).watchMarksForDay(dateDay);
 
-/// All marks for one habit (Habit Detail heatmap + history).
+/// All marks and sessions for one habit (Habit Detail heatmap + history).
 @Riverpod(retry: noAutoRetry)
-Stream<List<HabitMark>> marksForHabit(Ref ref, String habitId) =>
+Stream<List<HabitEntry>> marksForHabit(Ref ref, String habitId) =>
     ref.watch(habitsRepositoryProvider).watchMarksForHabit(habitId);
 
-/// Every mark (Stats whole-field heatmap + consistency counts).
+/// Every mark and session (Stats whole-field heatmap + consistency counts).
 @Riverpod(retry: noAutoRetry)
-Stream<List<HabitMark>> allMarks(Ref ref) =>
+Stream<List<HabitEntry>> allMarks(Ref ref) =>
     ref.watch(habitsRepositoryProvider).watchAllMarks();
 
 /// All awards (earned + unearned) for the badge shelf.

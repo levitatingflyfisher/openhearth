@@ -1,155 +1,117 @@
+import 'package:crdt/crdt.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:still_life/services/database/database.dart';
 import 'package:still_life/services/sync/crdt_manager.dart';
+
+import '../../../test_setup.dart';
 
 class _MockStorage extends Mock implements FlutterSecureStorage {}
 
 void main() {
+  ensureSqlite3();
+
   late _MockStorage storage;
+  late AppDatabase db;
   late CrdtManager manager;
 
   setUp(() {
     storage = _MockStorage();
-    manager = CrdtManager(storage);
+    db = AppDatabase.memory();
+    manager = CrdtManager(storage, db: db);
   });
 
-  group('CrdtManager.getNodeId', () {
-    test('generates and stores a UUID on first call', () async {
-      when(
-        () => storage.read(key: any(named: 'key')),
-      ).thenAnswer((_) async => null);
-      when(
-        () => storage.write(
-          key: any(named: 'key'),
-          value: any(named: 'value'),
-        ),
-      ).thenAnswer((_) async {});
+  tearDown(() => db.close());
 
+  group('CrdtManager.getNodeId (SQLite sync_metadata)', () {
+    test('generates and stores a UUID in SQLite without touching keystore', () async {
       final id = await manager.getNodeId();
 
       expect(id, isNotEmpty);
-      // UUID v4: 36 chars with hyphens
       expect(id.length, 36);
-      verify(() => storage.write(key: 'sync_node_id', value: id)).called(1);
+      expect(await db.getSyncMetadata('sync_node_id'), id);
+      verifyNever(() => storage.read(key: any(named: 'key')));
+      verifyNever(() => storage.write(
+        key: any(named: 'key'),
+        value: any(named: 'value'),
+      ));
     });
 
     test('returns cached nodeId on subsequent calls', () async {
-      when(
-        () => storage.read(key: any(named: 'key')),
-      ).thenAnswer((_) async => null);
-      when(
-        () => storage.write(
-          key: any(named: 'key'),
-          value: any(named: 'value'),
-        ),
-      ).thenAnswer((_) async {});
-
       final id1 = await manager.getNodeId();
       final id2 = await manager.getNodeId();
-
       expect(id1, id2);
-      // storage.write called only once (second call returns cached)
-      verify(
-        () => storage.write(
-          key: 'sync_node_id',
-          value: any(named: 'value'),
-        ),
-      ).called(1);
     });
 
-    test('restores nodeId from storage', () async {
+    test('restores nodeId from SQLite sync_metadata', () async {
       const storedId = 'test-node-uuid-1234';
-      // Register general stub first; specific stub last so it takes priority.
-      when(
-        () => storage.read(key: any(named: 'key')),
-      ).thenAnswer((_) async => null);
-      when(
-        () => storage.read(key: 'sync_node_id'),
-      ).thenAnswer((_) async => storedId);
+      await db.setSyncMetadata('sync_node_id', storedId);
 
-      final id = await manager.getNodeId();
+      final fresh = CrdtManager(storage, db: db);
+      final id = await fresh.getNodeId();
       expect(id, storedId);
     });
   });
 
-  group('CrdtManager.nextHlc', () {
-    test('returns monotonically increasing HLC strings', () async {
-      when(
-        () => storage.read(key: any(named: 'key')),
-      ).thenAnswer((_) async => null);
-      when(
-        () => storage.write(
-          key: any(named: 'key'),
-          value: any(named: 'value'),
-        ),
-      ).thenAnswer((_) async {});
-
+  group('CrdtManager.nextHlc (SQLite sync_metadata + DB floor)', () {
+    test('returns monotonically increasing HLC strings persisted to SQLite', () async {
       final hlc1 = await manager.nextHlc();
       final hlc2 = await manager.nextHlc();
 
       expect(hlc1.toString(), isNotEmpty);
       expect(hlc2.toString(), isNotEmpty);
-      // HLC must be monotonically non-decreasing
       expect(hlc2.compareTo(hlc1), greaterThan(0));
+      expect(await db.getSyncMetadata('sync_hlc'), hlc2.toString());
+      verifyNever(() => storage.write(
+        key: any(named: 'key'),
+        value: any(named: 'value'),
+      ));
     });
 
-    test('persists HLC to storage', () async {
-      when(
-        () => storage.read(key: any(named: 'key')),
-      ).thenAnswer((_) async => null);
-      when(
-        () => storage.write(
-          key: any(named: 'key'),
-          value: any(named: 'value'),
+    test('initializes HLC floor from max stored row HLC on open (no regression)', () async {
+      final futureTime = DateTime.now().toUtc().add(const Duration(minutes: 5));
+      final existingStamp = Hlc(futureTime, 7, 'older-node').toString();
+      await db.into(db.categories).insert(
+        CategoriesCompanion.insert(
+          id: 'c1',
+          name: 'Tools',
+          createdAt: DateTime(2026),
+          modifiedAt: DateTime(2026),
+          hlc: Value(existingStamp),
         ),
-      ).thenAnswer((_) async {});
+      );
 
-      await manager.nextHlc();
+      // Even with empty sync_metadata, nextHlc must exceed every stored row HLC.
+      final fresh = CrdtManager(storage, db: db);
+      final next = await fresh.nextHlc();
+      expect(next.toString().compareTo(existingStamp), greaterThan(0));
+    });
 
-      verify(
-        () => storage.write(
-          key: 'sync_hlc',
-          value: any(named: 'value'),
-        ),
-      ).called(greaterThan(0));
+    test('a corrupt stored clock recovers cleanly from row floor', () async {
+      await db.setSyncMetadata('sync_node_id', 'node-abc');
+      await db.setSyncMetadata('sync_hlc', 'not-an-hlc');
+
+      final fresh = CrdtManager(storage, db: db);
+      await expectLater(fresh.nextHlc(), completes);
     });
   });
 
   group('CrdtManager.mergeHlc', () {
     test('returns current HLC when remote string is empty', () async {
-      when(
-        () => storage.read(key: any(named: 'key')),
-      ).thenAnswer((_) async => null);
-      when(
-        () => storage.write(
-          key: any(named: 'key'),
-          value: any(named: 'value'),
-        ),
-      ).thenAnswer((_) async {});
-
-      await manager.nextHlc(); // initialise
-      final result = manager.mergeHlc('');
+      await manager.nextHlc();
+      final result = await manager.mergeHlc('');
       expect(result.toString(), isNotEmpty);
     });
 
     test('handles invalid remote HLC gracefully', () async {
-      when(
-        () => storage.read(key: any(named: 'key')),
-      ).thenAnswer((_) async => null);
-      when(
-        () => storage.write(
-          key: any(named: 'key'),
-          value: any(named: 'value'),
-        ),
-      ).thenAnswer((_) async {});
-
       await manager.nextHlc();
-      expect(() => manager.mergeHlc('not-a-valid-hlc'), returnsNormally);
+      await expectLater(manager.mergeHlc('not-a-valid-hlc'), completes);
     });
   });
 
-  group('CrdtManager.setSyncSecret', () {
+  group('CrdtManager.setSyncSecret (FlutterSecureStorage)', () {
     test('rejects secrets shorter than 16 characters', () async {
       when(
         () => storage.write(
@@ -166,7 +128,6 @@ void main() {
         manager.setSyncSecret(''),
         throwsA(isA<ArgumentError>()),
       );
-      // 15-char boundary
       await expectLater(
         manager.setSyncSecret('a' * 15),
         throwsA(isA<ArgumentError>()),
@@ -206,131 +167,50 @@ void main() {
     });
   });
 
-  // ── concurrency ───────────────────────────────────────────────────────────
-  //
-  // Every stamp this class hands out is a position in a total order. Two rows
-  // that share a position are two rows a last-writer-wins merge cannot choose
-  // between, so the winner comes down to iteration order on whichever device
-  // happens to run the merge — the one thing sync must never depend on.
-  //
-  // The tests above all call one method at a time, which is the one shape
-  // that cannot expose this. Real callers do not: `sync_providers.dart` hands
-  // the same instance to the server, the discovery service and the client,
-  // and a sync writes many rows without awaiting between them.
   group('CrdtManager under concurrent callers', () {
     test('never hands out the same HLC twice', () async {
-      when(() => storage.read(key: any(named: 'key')))
-          .thenAnswer((_) async => null);
-      when(() => storage.write(
-            key: any(named: 'key'),
-            value: any(named: 'value'),
-          )).thenAnswer((_) async {});
-
-      // What a burst of row writes looks like: many stamps requested before
-      // any of them has finished persisting.
       final stamps = await Future.wait([
         for (var i = 0; i < 20; i++) manager.nextHlc(),
       ]);
 
       final rendered = stamps.map((h) => h.toString()).toList();
-      expect(rendered.toSet().length, rendered.length,
-          reason: 'duplicate stamps make the merge order arbitrary: '
-              '${rendered.length - rendered.toSet().length} collision(s)');
+      expect(
+        rendered.toSet().length,
+        rendered.length,
+        reason:
+            'duplicate stamps make merge order arbitrary: '
+            '${rendered.length - rendered.toSet().length} collision(s)',
+      );
     });
 
     test('concurrent stamps are strictly increasing', () async {
-      when(() => storage.read(key: any(named: 'key')))
-          .thenAnswer((_) async => null);
-      when(() => storage.write(
-            key: any(named: 'key'),
-            value: any(named: 'value'),
-          )).thenAnswer((_) async {});
-
       final stamps = await Future.wait([
         for (var i = 0; i < 20; i++) manager.nextHlc(),
       ]);
 
-      // Lexicographic order on the rendered form IS the merge's comparison,
-      // so that is what has to be monotonic — not just the parsed value.
       final rendered = stamps.map((h) => h.toString()).toList();
       final sorted = [...rendered]..sort();
-      expect(rendered, sorted,
-          reason: 'stamps were issued out of order, so a later write can '
-              'lose to an earlier one');
+      expect(rendered, sorted);
     });
 
     test('concurrent first calls agree on one node identity', () async {
-      when(() => storage.read(key: any(named: 'key')))
-          .thenAnswer((_) async => null);
-      when(() => storage.write(
-            key: any(named: 'key'),
-            value: any(named: 'value'),
-          )).thenAnswer((_) async {});
-
       final ids = await Future.wait([
         for (var i = 0; i < 8; i++) manager.getNodeId(),
       ]);
-
-      // A device that answers with two different identities has, as far as
-      // every peer is concerned, become two devices.
-      expect(ids.toSet().length, 1,
-          reason: 'minted ${ids.toSet().length} identities: ${ids.toSet()}');
-    });
-
-    test('one identity even when the storage read is slow', () async {
-      // The previous test passes by scheduling luck: the mock resolves so
-      // promptly that the first caller finishes before the others resume.
-      // A real keystore read does not. Delay it and the interleaving the
-      // code actually permits becomes visible.
-      when(() => storage.read(key: any(named: 'key'))).thenAnswer((_) async {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-        return null;
-      });
-      when(() => storage.write(
-            key: any(named: 'key'),
-            value: any(named: 'value'),
-          )).thenAnswer((_) async {});
-
-      final ids = await Future.wait([
-        for (var i = 0; i < 8; i++) manager.getNodeId(),
-      ]);
-
-      expect(ids.toSet().length, 1,
-          reason: 'minted ${ids.toSet().length} identities — to every peer '
-              'this device just became ${ids.toSet().length} devices');
+      expect(ids.toSet().length, 1);
     });
 
     test('pairing with a new secret replaces the one already read', () async {
-      // Reading memoizes; setting must invalidate that memo. Otherwise you
-      // paste the code from the other device, the app reports success, and
-      // every later read still hands back the OLD secret — so pairing
-      // silently does nothing.
       when(() => storage.read(key: any(named: 'key')))
           .thenAnswer((_) async => 'original-secret-value');
       when(() => storage.write(
-            key: any(named: 'key'),
-            value: any(named: 'value'),
-          )).thenAnswer((_) async {});
+        key: any(named: 'key'),
+        value: any(named: 'value'),
+      )).thenAnswer((_) async {});
 
       expect(await manager.getSyncSecret(), 'original-secret-value');
       await manager.setSyncSecret('a-brand-new-shared-secret');
-
       expect(await manager.getSyncSecret(), 'a-brand-new-shared-secret');
-    });
-
-    test('a corrupt stored clock is survivable, not fatal', () async {
-      // The node id reads fine; the clock does not. Today Hlc.parse throws
-      // straight out of nextHlc() and the caller's write dies with it.
-      when(() => storage.read(key: 'sync_node_id'))
-          .thenAnswer((_) async => 'node-abc');
-      when(() => storage.read(key: 'sync_hlc'))
-          .thenAnswer((_) async => 'not-an-hlc');
-      when(() => storage.write(
-            key: any(named: 'key'),
-            value: any(named: 'value'),
-          )).thenAnswer((_) async {});
-
-      await expectLater(manager.nextHlc(), completes);
     });
   });
 }

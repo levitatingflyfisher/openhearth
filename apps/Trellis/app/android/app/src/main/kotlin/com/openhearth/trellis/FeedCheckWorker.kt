@@ -13,18 +13,15 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
 
-/// Runs one feed check in a Flutter engine of its own (ADR-0018).
-///
-/// The engine registers no plugins by itself, and only the three the check
-/// reaches are added: jni and jni_flutter (path_provider's Android side)
-/// and sqlite3_flutter_libs. audio_service, just_audio and
-/// flutter_foreground_task never attach here, so their engine checks (the
-/// 1.4.0 launch hang) can't fire, and nothing can post a notification.
+/// Runs one feed check using the process's single shared [FlutterEngine] when
+/// the app is alive, falling back to a single cold-start headless engine only
+/// when WorkManager wakes an empty process.
 class FeedCheckWorker(context: Context, params: WorkerParameters) :
     Worker(context, params) {
 
     private val main = Handler(Looper.getMainLooper())
     private var engine: FlutterEngine? = null
+    private var ownsEngine: Boolean = false
     private var channel: MethodChannel? = null
     private val outcome = AtomicReference<Result?>(null)
     private val finished = CountDownLatch(1)
@@ -51,6 +48,36 @@ class FeedCheckWorker(context: Context, params: WorkerParameters) :
             finish(Result.success())
             return
         }
+        // Fast path: if the app's shared FlutterEngine is already alive in
+        // this process, dispatch directly onto its channel without booting a
+        // second FlutterEngine or opening a second SQLite connection.
+        val shared = TrellisEngineRegistry.activeAppEngine()
+        if (shared != null) {
+            ownsEngine = false
+            val hostChannel = MethodChannel(
+                shared.dartExecutor.binaryMessenger,
+                TrellisEngineRegistry.HOST_CHANNEL,
+            )
+            channel = hostChannel
+            hostChannel.invokeMethod("run", task, object : MethodChannel.Result {
+                override fun success(result: Any?) {
+                    val ok = result as? Boolean ?: true
+                    finish(if (ok) Result.success() else Result.retry())
+                }
+
+                override fun error(code: String, msg: String?, details: Any?) {
+                    finish(Result.retry())
+                }
+
+                override fun notImplemented() {
+                    // Shared engine hasn't attached host handler yet; retry cleanly.
+                    finish(Result.retry())
+                }
+            })
+            return
+        }
+
+        // Cold background path: no UI engine exists in this process.
         val loader = FlutterInjector.instance().flutterLoader()
         loader.startInitialization(applicationContext)
         loader.ensureInitializationCompleteAsync(applicationContext, null, main) {
@@ -58,8 +85,15 @@ class FeedCheckWorker(context: Context, params: WorkerParameters) :
                 finish(Result.success())
                 return@ensureInitializationCompleteAsync
             }
+            // Re-check in case MainActivity started while FlutterLoader initialized.
+            if (TrellisEngineRegistry.activeAppEngine() != null) {
+                start()
+                return@ensureInitializationCompleteAsync
+            }
             val e = FlutterEngine(applicationContext, null, false)
             engine = e
+            ownsEngine = true
+            TrellisEngineRegistry.registerBackgroundEngine(e)
             e.plugins.add(com.github.dart_lang.jni.JniPlugin())
             e.plugins.add(com.github.dart_lang.jni_flutter.JniFlutterPlugin())
             e.plugins.add(eu.simonbinder.sqlite3_flutter_libs.Sqlite3FlutterLibsPlugin())
@@ -82,8 +116,7 @@ class FeedCheckWorker(context: Context, params: WorkerParameters) :
     }
 
     /// WorkManager stopped the work (time limit, Wi-Fi gone). The engine
-    /// is torn down only once Dart has wound down: downloads paused, its
-    /// port name released, its connection closed.
+    /// is torn down only once Dart has wound down.
     override fun onStopped() {
         main.post {
             val ch = channel
@@ -107,10 +140,14 @@ class FeedCheckWorker(context: Context, params: WorkerParameters) :
 
     private fun destroyEngine() {
         main.post {
-            channel?.setMethodCallHandler(null)
+            if (ownsEngine) {
+                channel?.setMethodCallHandler(null)
+                engine?.let { TrellisEngineRegistry.unregisterBackgroundEngine(it) }
+                engine?.destroy()
+            }
             channel = null
-            engine?.destroy()
             engine = null
+            ownsEngine = false
         }
     }
 

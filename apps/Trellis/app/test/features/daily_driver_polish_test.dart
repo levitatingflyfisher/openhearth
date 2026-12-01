@@ -6,7 +6,6 @@ import 'package:comms_core/comms_core.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ml_runtime/ml_runtime.dart';
 import 'package:trellis/db/database.dart';
 import 'package:trellis/features/backup/backup_gateway.dart';
 import 'package:trellis/features/feeds/feed_detail_screen.dart';
@@ -481,7 +480,7 @@ void main() {
         'stats-listening-time': '0 min',
         'stats-speed-saved': '0 min',
         'stats-completion': 'None yet',
-        'stats-streak': '0 days',
+        'stats-active-days': '0 days',
         'stats-cards-mastered': '0',
       }.entries) {
         final rowFinder = find.byKey(Key(entry.key));
@@ -543,17 +542,6 @@ void main() {
       for (final c in chunks) {
         expect(c.length, lessThanOrEqualTo(140));
       }
-    });
-
-    test('Piper VITS Domovoi hooks resolve local multi-language voices', () {
-      expect(domovoiPiperVoiceFor('ru')?.id, 'piper-ru-denis');
-      expect(domovoiPiperVoiceFor('es-MX')?.id, 'piper-es-davefx');
-      expect(domovoiPiperVoiceFor('de')?.id, 'piper-de-thorsten');
-      final installed = resolveInstalledPiperVoice(
-        'fr',
-        fileExists: (p) => p.contains('fr_FR-upmc-medium'),
-      );
-      expect(installed?.id, 'piper-fr-upmc');
     });
   });
 

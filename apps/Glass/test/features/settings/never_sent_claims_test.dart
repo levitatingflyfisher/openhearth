@@ -26,9 +26,20 @@ Iterable<(String, String)> _lib() sync* {
 /// absolute file: URI). A fixed `../packages/...` path only holds for a clone
 /// sitting directly beside packages/, so a worktree failed for no real reason.
 Directory _packageRoot(String package) {
-  final config = File('.dart_tool/package_config.json').absolute;
-  if (!config.existsSync()) {
-    fail('cannot find $package: ${config.path} is missing; run flutter pub get');
+  File? config;
+  var dir = Directory.current.absolute;
+  while (true) {
+    final candidate = File('${dir.path}/.dart_tool/package_config.json');
+    if (candidate.existsSync()) {
+      config = candidate;
+      break;
+    }
+    final parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  if (config == null) {
+    fail('cannot find $package: .dart_tool/package_config.json is missing; run flutter pub get');
   }
   final packages = (jsonDecode(config.readAsStringSync()) as Map)['packages'];
   for (final e in packages as List) {

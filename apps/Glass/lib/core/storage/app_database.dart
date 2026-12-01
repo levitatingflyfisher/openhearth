@@ -26,11 +26,12 @@ class SavedLocations extends Table {
 }
 
 /// Cached forecast JSON per location. Opening WeatherGlass is instant and offline-
-/// friendly, and we touch the network as little as possible — fewer requests
+/// friendly, and we touch the network as little as possible: fewer requests
 /// means less for any observer to correlate.
 @DataClassName('CachedForecast')
 class ForecastCache extends Table {
-  TextColumn get locationId => text()();
+  TextColumn get locationId =>
+      text().references(SavedLocations, #id, onDelete: KeyAction.cascade)();
   TextColumn get payload => text()(); // raw Open-Meteo JSON
   IntColumn get fetchedAt => integer()(); // epoch ms
 
@@ -38,9 +39,24 @@ class ForecastCache extends Table {
   Set<Column> get primaryKey => {locationId};
 }
 
+/// Durable household settings stored alongside SavedLocations so coordinate
+/// precision, re-rounding, and backup/restore execute in one atomic SQLite
+/// transaction. Single row (id = 1).
+@DataClassName('AppSettingsRow')
+class AppSettings extends Table {
+  IntColumn get id => integer().withDefault(const Constant(1))();
+  TextColumn get units => text().withDefault(const Constant('metric'))();
+  TextColumn get precision => text().withDefault(const Constant('balanced'))();
+  TextColumn get themeMode => text().withDefault(const Constant('system'))();
+  TextColumn get lastPlaceId => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
 // ─── Database ─────────────────────────────────────────────────────────────────
 
-@DriftDatabase(tables: [SavedLocations, ForecastCache])
+@DriftDatabase(tables: [SavedLocations, ForecastCache, AppSettings])
 class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor])
       : super(executor ??
@@ -56,10 +72,23 @@ class AppDatabase extends _$AppDatabase {
             ));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async => m.createAll(),
+        onUpgrade: (m, from, to) async {
+          if (from < 2) {
+            await m.createTable(appSettings);
+            await customStatement(
+              'DELETE FROM forecast_cache '
+              'WHERE location_id NOT IN (SELECT id FROM saved_locations)',
+            );
+            await m.alterTable(TableMigration(forecastCache));
+          }
+        },
+        beforeOpen: (details) async {
+          await customStatement('PRAGMA foreign_keys = ON');
+        },
       );
 }

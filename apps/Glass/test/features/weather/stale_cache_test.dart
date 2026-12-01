@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/weather/data/models.dart';
 import 'package:glass/features/weather/data/open_meteo_client.dart';
 import 'package:glass/features/weather/data/weather_repository.dart';
@@ -16,7 +18,6 @@ import 'package:glass/features/weather/presentation/forecast_view.dart';
 import 'package:glass/shared/theme/app_theme.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// audit humane-interface-05 (and ten more lenses, finding 1): when
 /// Open-Meteo was unreachable, a readable forecast older than the 30-minute
@@ -40,7 +41,10 @@ void main() {
   const now = 1000 * hour;
 
   late AppDatabase db;
-  setUp(() => db = AppDatabase(NativeDatabase.memory()));
+  setUp(() async {
+    db = AppDatabase(NativeDatabase.memory());
+    await db.into(db.savedLocations).insert(loc);
+  });
   tearDown(() => db.close());
 
   WeatherRepository repo(http.Client c) =>
@@ -59,7 +63,11 @@ void main() {
       final f = await repo(offline).getForecast(loc,
           precision: LocationPrecision.balanced, nowMillis: now);
       expect(f.stale, isTrue);
-      expect(f.fetchedAt, DateTime.fromMillisecondsSinceEpoch(now - 3 * hour));
+      expect(
+        f.fetchedAt,
+        DateTime.fromMillisecondsSinceEpoch(now - 3 * hour, isUtc: true),
+      );
+      expect(f.fetchedAt!.isUtc, isTrue);
     });
 
     test('a fresh fetch is not stale and carries its time', () async {
@@ -67,7 +75,11 @@ void main() {
       final f = await repo(ok).getForecast(loc,
           precision: LocationPrecision.balanced, nowMillis: now);
       expect(f.stale, isFalse);
-      expect(f.fetchedAt, DateTime.fromMillisecondsSinceEpoch(now));
+      expect(
+        f.fetchedAt,
+        DateTime.fromMillisecondsSinceEpoch(now, isUtc: true),
+      );
+      expect(f.fetchedAt!.isUtc, isTrue);
     });
 
     test('a fresh cached forecast carries its time and is not stale',
@@ -76,8 +88,11 @@ void main() {
       final f = await repo(offline).getForecast(loc,
           precision: LocationPrecision.balanced, nowMillis: now);
       expect(f.stale, isFalse);
-      expect(f.fetchedAt,
-          DateTime.fromMillisecondsSinceEpoch(now - 10 * 60 * 1000));
+      expect(
+        f.fetchedAt,
+        DateTime.fromMillisecondsSinceEpoch(now - 10 * 60 * 1000, isUtc: true),
+      );
+      expect(f.fetchedAt!.isUtc, isTrue);
     });
 
     test('a failed forced refresh falls back to the cache too', () async {
@@ -132,14 +147,13 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(400, 3000);
       addTearDown(tester.view.reset);
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
       await tester.pumpWidget(ProviderScope(
         overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
-          forecastProvider(loc.id).overrideWith((ref) => f),
+          settingsProvider.overrideWithBuild(
+              (ref, _) => GlassSettings.initial),
+          forecastProvider(loc.id).overrideWithBuild((ref, _) => f),
           clockProvider.overrideWithValue(
-              () => DateTime.fromMillisecondsSinceEpoch(now)),
+              () => DateTime.fromMillisecondsSinceEpoch(now, isUtc: true)),
         ],
         child: MaterialApp(
             theme: AppTheme.light,
@@ -180,10 +194,11 @@ void main() {
     // Fetched at 11:00 on the 25th (so its current time is 11:00), shown at
     // 14:00 on the 26th. Place and clock both in UTC.
     Forecast staleFixture() {
-      final base = DateTime(2026, 6, 25);
+      const baseDate = WallDate(2026, 6, 25);
+      const baseTime = WallDateTime(2026, 6, 25);
       return Forecast(
-        current: CurrentConditions(
-            time: DateTime(2026, 6, 25, 11),
+        current: const CurrentConditions(
+            time: WallDateTime(2026, 6, 25, 11),
             temperatureC: 20,
             apparentC: 20,
             weatherCode: 0,
@@ -194,7 +209,7 @@ void main() {
         hourly: [
           for (var i = 0; i < 72; i++)
             HourlyPoint(
-                time: base.add(Duration(hours: i)),
+                time: baseTime.addHours(i),
                 temperatureC: 18,
                 precipProbability: 0,
                 weatherCode: 0),
@@ -202,7 +217,7 @@ void main() {
         daily: [
           for (var i = 0; i < 7; i++)
             DailyPoint(
-                date: base.add(Duration(days: i)),
+                date: baseDate.addDays(i),
                 weatherCode: 0,
                 highC: 22,
                 lowC: 12,
@@ -216,15 +231,15 @@ void main() {
 
     Future<void> pumpAt(WidgetTester tester, DateTime clock,
         {double scale = 1, Size size = const Size(400, 3000)}) async {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(ProviderScope(
         overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
-          forecastProvider(loc.id).overrideWith((ref) => staleFixture()),
+          settingsProvider.overrideWithBuild(
+              (ref, _) => GlassSettings.initial),
+          forecastProvider(loc.id)
+              .overrideWithBuild((ref, _) => staleFixture()),
           clockProvider.overrideWithValue(() => clock),
         ],
         child: MaterialApp(
@@ -246,7 +261,7 @@ void main() {
           .widget<CustomPaint>(find.byWidgetPredicate(
               (w) => w is CustomPaint && w.painter is HourlyPainter))
           .painter! as HourlyPainter;
-      expect(painter.hours.first.time, DateTime(2026, 6, 26, 14),
+      expect(painter.hours.first.time, const WallDateTime(2026, 6, 26, 14),
           reason: 'the first column (drawn as Now) is the real current hour');
       // The 25th is gone; the 26th is Today; six days remain.
       expect(find.text('Today'), findsOneWidget);

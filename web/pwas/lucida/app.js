@@ -3,6 +3,8 @@
 
   const DB_NAME = 'openhearth_lucida_v1';
   const DB_VERSION = 1;
+  const APP_ID = 'lucida';
+  const OHBK = globalThis.OpenHearthOhbk;
   const PBKDF2_ITERS = 150000;
   const VERIFIER_TEXT = 'openhearth-lucida-vault-ok-v1';
 
@@ -593,7 +595,7 @@
     $('stat-persist').textContent = persistLabel;
   }
 
-  async function exportOhbkBackup() {
+  async function buildBackupPayload() {
     const serialized = [];
     for (const p of allPhotos) {
       const item = {
@@ -611,67 +613,153 @@
       }
       serialized.push(item);
     }
-    const payload = {
-      format: 'openhearth-lucida-ohbk',
-      version: 1,
-      exportedAt: new Date().toISOString(),
+    return {
       settings,
       photos: serialized
     };
-    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    triggerDownload(blob, `lucida-vault-${todayIso()}.ohbk.json`);
-    showToast('Exported .ohbk.json backup');
   }
 
-  async function restoreOhbkBackup(file) {
-    if (!file) return;
+  async function applyRestoredPayload(payload) {
+    if (!payload || !Array.isArray(payload.photos)) {
+      throw new Error('Missing photos list in backup payload.');
+    }
+    if (payload.settings) {
+      for (const [k, v] of Object.entries(payload.settings)) {
+        await saveSetting(k, v);
+      }
+    }
+    let restored = 0;
+    for (const item of payload.photos) {
+      const rec = {
+        id: item.id || makeId(),
+        name: item.name || 'photo.jpg',
+        caption: item.caption || '',
+        takenDate: item.takenDate || todayIso(),
+        addedAt: item.addedAt || Date.now(),
+        width: item.width || 0,
+        height: item.height || 0,
+        size: item.size || 0,
+        mime: item.mime || 'image/jpeg',
+        album: item.album || '',
+        people: item.people || [],
+        tags: item.tags || [],
+        favorite: Boolean(item.favorite),
+        locked: Boolean(item.locked),
+        thumbBlob: null,
+        fullBlob: null,
+        encThumb: null,
+        encFull: null
+      };
+      if (rec.locked && item.encFull && item.encThumb) {
+        rec.encThumb = { iv: item.encThumb.iv, data: b64ToBytes(item.encThumb.dataB64).buffer };
+        rec.encFull = { iv: item.encFull.iv, data: b64ToBytes(item.encFull.dataB64).buffer };
+      } else if (item.fullB64 && item.thumbB64) {
+        rec.thumbBlob = new Blob([b64ToBytes(item.thumbB64)], { type: 'image/jpeg' });
+        rec.fullBlob = new Blob([b64ToBytes(item.fullB64)], { type: rec.mime });
+      }
+      await idbPut('photos', rec);
+      restored++;
+    }
+    await reloadState();
+    return restored;
+  }
+
+  async function exportEncryptedOhbk() {
+    const mode = $('backup-mode').value;
+    const secret = ($('backup-secret').value || '').trim();
+    if (!secret) {
+      showToast(mode === 'phrase' ? 'Enter your 12 or 24-word recovery phrase first.' : 'Enter a backup passphrase (min 4 characters) first.');
+      return;
+    }
     try {
-      const parsed = JSON.parse(await file.text());
-      if (parsed.format !== 'openhearth-lucida-ohbk' || !Array.isArray(parsed.photos)) {
-        showToast('Not a valid Lucida backup file.');
+      const payload = await buildBackupPayload();
+      const { bytes, mime } = await OHBK.encryptBackupBlob({
+        appId: APP_ID,
+        schemaVersion: 1,
+        payload,
+        mode,
+        secret
+      });
+      const filename = OHBK.makeEncryptedBackupFilename('lucida-vault', todayIso());
+      triggerDownload(new Blob([bytes], { type: mime }), filename);
+      $('backup-secret').value = '';
+      showToast(`Exported encrypted binary backup (${filename})`);
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Encrypted backup failed.');
+    }
+  }
+
+  async function restoreEncryptedOhbk(file) {
+    if (!file) return;
+    const secret = ($('backup-secret').value || '').trim();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const header = OHBK.inspectOhbkHeader(bytes);
+      if (!header.isOhbk) {
+        showToast('Not an encrypted binary .ohbk file. Use Import Plaintext JSON (.json) for unencrypted exports.');
         return;
       }
-      if (parsed.settings) {
-        for (const [k, v] of Object.entries(parsed.settings)) {
-          await saveSetting(k, v);
-        }
+      if (!secret) {
+        showToast(
+          header.suite === OHBK.OHBK_SUITE_CHACHA20_POLY1305
+            ? 'Enter your 12 or 24-word recovery phrase above, then select the .ohbk file.'
+            : 'Enter your backup passphrase above, then select the .ohbk file.'
+        );
+        return;
       }
-      let restored = 0;
-      for (const item of parsed.photos) {
-        const rec = {
-          id: item.id || makeId(),
-          name: item.name || 'photo.jpg',
-          caption: item.caption || '',
-          takenDate: item.takenDate || todayIso(),
-          addedAt: item.addedAt || Date.now(),
-          width: item.width || 0,
-          height: item.height || 0,
-          size: item.size || 0,
-          mime: item.mime || 'image/jpeg',
-          album: item.album || '',
-          people: item.people || [],
-          tags: item.tags || [],
-          favorite: Boolean(item.favorite),
-          locked: Boolean(item.locked),
-          thumbBlob: null,
-          fullBlob: null,
-          encThumb: null,
-          encFull: null
-        };
-        if (rec.locked && item.encFull && item.encThumb) {
-          rec.encThumb = { iv: item.encThumb.iv, data: b64ToBytes(item.encThumb.dataB64).buffer };
-          rec.encFull = { iv: item.encFull.iv, data: b64ToBytes(item.encFull.dataB64).buffer };
-        } else if (item.fullB64 && item.thumbB64) {
-          rec.thumbBlob = new Blob([b64ToBytes(item.thumbB64)], { type: 'image/jpeg' });
-          rec.fullBlob = new Blob([b64ToBytes(item.fullB64)], { type: rec.mime });
-        }
-        await idbPut('photos', rec);
-        restored++;
+      const { payload } = await OHBK.decryptBackupBlob({
+        bytes,
+        expectedAppId: APP_ID,
+        maxSchemaVersion: 1,
+        secret
+      });
+      const restored = await applyRestoredPayload(payload);
+      $('backup-secret').value = '';
+      showToast(`Decrypted and restored ${restored} photos from .ohbk`);
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Could not decrypt .ohbk backup.');
+    }
+  }
+
+  async function exportPlaintextJson() {
+    const payload = await buildBackupPayload();
+    const doc = {
+      format: 'openhearth-lucida-plaintext-json',
+      encrypted: false,
+      warning: 'UNENCRYPTED PLAINTEXT EXPORT. Do not share or store in untrusted cloud storage.',
+      app: APP_ID,
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      ...payload
+    };
+    const filename = OHBK.makePlaintextExportFilename('lucida-vault', todayIso());
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+    triggerDownload(blob, filename);
+    showToast(`Exported UNENCRYPTED plaintext JSON (${filename})`);
+  }
+
+  async function importPlaintextJson(file) {
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (OHBK.hasOhbkMagic(bytes)) {
+        showToast('This is an encrypted binary .ohbk file. Use Restore Encrypted Backup (.ohbk) above.');
+        return;
       }
-      await reloadState();
-      showToast(`Restored ${restored} photos into vault`);
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      const payload = parsed && parsed.app === APP_ID && parsed.payload ? parsed.payload : parsed;
+      const validFormat =
+        (parsed && parsed.app === APP_ID) ||
+        (parsed && parsed.format === 'openhearth-lucida-plaintext-json') ||
+        (parsed && parsed.format === 'openhearth-lucida-ohbk');
+      if (!validFormat || !Array.isArray(payload.photos)) {
+        showToast('Not a valid Lucida plaintext JSON file.');
+        return;
+      }
+      const restored = await applyRestoredPayload(payload);
+      showToast(`Imported ${restored} photos from plaintext JSON`);
     } catch (_) {
-      showToast('Could not read backup file.');
+      showToast('Could not read plaintext JSON file.');
     }
   }
 
@@ -924,10 +1012,25 @@
       showToast('Checked persistent storage');
     });
 
-    $('export-ohbk-btn').addEventListener('click', exportOhbkBackup);
+    $('backup-mode').addEventListener('change', (e) => {
+      const isPhrase = e.target.value === 'phrase';
+      $('backup-secret-label').textContent = isPhrase
+        ? '12 or 24-Word Recovery Phrase'
+        : 'Backup Passphrase (min 4 characters)';
+      $('backup-secret').placeholder = isPhrase
+        ? 'Enter your 12 or 24-word recovery phrase'
+        : 'Enter a strong backup passphrase';
+    });
+
+    $('export-ohbk-btn').addEventListener('click', exportEncryptedOhbk);
+    $('restore-ohbk-input').addEventListener('change', async (e) => {
+      await restoreEncryptedOhbk(e.target.files[0]);
+      e.target.value = '';
+    });
     $('export-zip-btn').addEventListener('click', exportUnlockedZip);
-    $('restore-input').addEventListener('change', async (e) => {
-      await restoreOhbkBackup(e.target.files[0]);
+    $('export-json-btn').addEventListener('click', exportPlaintextJson);
+    $('restore-json-input').addEventListener('change', async (e) => {
+      await importPlaintextJson(e.target.files[0]);
       e.target.value = '';
     });
   }

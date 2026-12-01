@@ -31,7 +31,7 @@ void main() {
       expect(log.isActive, isFalse);
     });
 
-    test('computedDuration from durationMinutes', () {
+    test('computedDuration from durationMinutes when endTime is null', () {
       final log = makeLog(durationMinutes: 90);
       expect(log.computedDuration, const Duration(minutes: 90));
     });
@@ -39,6 +39,22 @@ void main() {
     test('computedDuration from start/end', () {
       final log = makeLog(endTime: now.add(const Duration(hours: 2)));
       expect(log.computedDuration, const Duration(hours: 2));
+    });
+
+    test('computedDuration prefers start/end over stale durationMinutes', () {
+      final log = makeLog(
+        endTime: now.add(const Duration(minutes: 75)),
+        durationMinutes: 30,
+      );
+      expect(log.computedDuration, const Duration(minutes: 75));
+    });
+
+    test('computedDuration clamps negative start/end interval to zero', () {
+      final log = makeLog(
+        endTime: now.subtract(const Duration(minutes: 5)),
+        durationMinutes: 30,
+      );
+      expect(log.computedDuration, Duration.zero);
     });
 
     test('computedDuration returns null when neither set', () {

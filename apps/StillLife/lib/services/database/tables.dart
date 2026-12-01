@@ -97,12 +97,10 @@ class Items extends Table {
   TextColumn get model => text().nullable()();
   TextColumn get asin => text().nullable()();
 
-  // Receipt linkage (v14) — points at Receipts.id. A plain column, not a
-  // `references()`, because Receipts.itemId already references Items and a
-  // declared cycle would break table-creation ordering. One receipt links
-  // many items (a multi-item import), so the link lives here and
-  // Receipts.itemId stays null for those rows.
-  TextColumn get receiptId => text().nullable()();
+  // Canonical receipt linkage: points at Receipts.id. One receipt can link
+  // many items (multi-item imports or single-item receipts), and Receipts
+  // has no reverse FK to Items so there is no schema cycle.
+  TextColumn get receiptId => text().nullable().references(Receipts, #id)();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -171,14 +169,22 @@ class Photos extends Table {
   TextColumn get hlc => text().withDefault(const Constant(''))();
   BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
 
+  /// When this photo was tombstoned by deleting its parent item: stores the
+  /// item's delete timestamp so restoring the item revives only cascade-deleted
+  /// photos, never a photo deleted on its own.
+  DateTimeColumn get deletedWithItemAt => dateTime().nullable()();
+
   @override
   Set<Column> get primaryKey => {id};
 }
 
-/// Receipts table — purchase proof linked to items.
+/// Receipts table: purchase proof linked to items via Items.receiptId.
 class Receipts extends Table {
   TextColumn get id => text()();
-  TextColumn get itemId => text().nullable().references(Items, #id)();
+
+  /// Legacy pre-v14 single-item link kept nullable with no FK so Receipts
+  /// orders cleanly before Items without a foreign-key cycle.
+  TextColumn get itemId => text().nullable()();
 
   /// Legacy pre-v12 location of the receipt photo on disk. New receipts
   /// store '' here; the bytes live in [photoBytes].
@@ -364,6 +370,10 @@ class Appraisals extends Table {
   TextColumn get hlc => text().withDefault(const Constant(''))();
   BoolColumn get isDeleted => boolean().withDefault(const Constant(false))();
 
+  /// When this appraisal was tombstoned by deleting its parent item: stores
+  /// the item's delete timestamp so restoring the item revives it cleanly.
+  DateTimeColumn get deletedWithItemAt => dateTime().nullable()();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -376,6 +386,17 @@ class ItemDrafts extends Table {
   TextColumn get key => text()();
   TextColumn get data => text()();
   DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {key};
+}
+
+/// Device-local CRDT clock and node identity (non-secret, never synced as rows).
+/// Stored inside SQLite so HLC advancement shares the same failure domain and
+/// transaction boundary as row mutations.
+class SyncMetadata extends Table {
+  TextColumn get key => text()();
+  TextColumn get value => text()();
 
   @override
   Set<Column> get primaryKey => {key};

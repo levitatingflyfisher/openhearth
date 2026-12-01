@@ -6,6 +6,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sundial/core/storage/app_database.dart';
 import 'package:sundial/features/profiles/presentation/profiles_screen.dart'
     show ProfileAvatar;
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/shared/extensions/duration_ext.dart';
 
 class SessionCard extends StatelessWidget {
@@ -42,7 +43,7 @@ class SessionCard extends StatelessWidget {
     final dur = Duration(seconds: session.durationSecs);
     final date = DateTime.fromMillisecondsSinceEpoch(session.startTime);
     final cs = Theme.of(context).colorScheme;
-    final isEveryone = session.profileId == null;
+    final isEveryone = session.scope == SessionScope.household;
 
     return Dismissible(
       key: Key(session.id),

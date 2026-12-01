@@ -21,8 +21,8 @@ Future<(ProviderContainer, AppDatabase)> makeContainer() async {
       appDatabaseProvider.overrideWithValue(db),
     ],
   );
-  addTearDown(container.dispose);
   addTearDown(db.close);
+  addTearDown(container.dispose);
   return (container, db);
 }
 

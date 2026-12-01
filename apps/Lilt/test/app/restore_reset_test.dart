@@ -1,38 +1,42 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/root_overrides.dart';
 import 'package:lilt/app/stored_data_caches.dart';
+import 'package:lilt/domain/models/name_session.dart';
 import 'package:lilt/domain/models/ranking.dart';
+import 'package:lilt/features/home/home_screen.dart';
 import 'package:lilt/features/matchup/matchup_notifier.dart';
 import 'package:lilt/features/name_detail/name_detail_screen.dart';
 import 'package:lilt/features/results/couple_results_screen.dart';
 import 'package:lilt/features/results/solo_results_screen.dart';
 import 'package:lilt/features/settings/settings_screen.dart';
+import 'package:lilt/features/shortlist/shortlist_screen.dart';
+import 'package:lilt/services/database/database.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widget/navigation/nav_harness.dart';
 
-/// A restore replaces every session and comparison. The result screens read
-/// through plain (not autoDispose) providers keyed by session id, so each
-/// one keeps what it read until something invalidates it. These tests warm
-/// every such cache on the old data, restore a backup, and check that each
-/// one shows the backup, not the data the restore replaced.
+/// A restore replaces every session, round, shortlist entry, and comparison.
+/// Reactive Drift StreamProviders (`allSessionsProvider`,
+/// `clearedSessionsProvider`, `shortlistEntriesProvider`) propagate updates
+/// automatically; one-shot family providers reset via `afterLiltRestore`.
 void main() {
   late NavHarness h;
   late Uint8List backup;
-  late String s, t, gone;
+  late String s, gone, coupleRoundId;
 
   const leader = 'alexander-n'; // The backup's top name in s and t.
   const climber = 'delphine-n'; // Top in s only after the backup was taken.
 
   setUp(() async {
     h = await NavHarness.create();
-    // The backup: three finished sessions, earlier names beat later ones.
-    s = await h.rankedSession();
-    t = await h.rankedSession();
+    // The backup: one finished couple (s, t) plus one solo session c.
+    (s, _) = await h.couple();
+    coupleRoundId = await h.roundIdOf(s);
     final c = await h.rankedSession();
     backup = await h.backup();
 
@@ -48,7 +52,7 @@ void main() {
       }
     }
     await h.sessions.clearAllSessions();
-    await h.sessions.restoreSessions([s, t]);
+    await h.sessions.restoreSessions([s]);
     expect((await h.sessions.clearedSessions()).single.id, c);
     gone = await h.rankedSession();
   });
@@ -58,13 +62,73 @@ void main() {
           String sessionId) =>
       (nameId: climber, sessionAId: sessionId, sessionBId: null);
 
-  test('Recently cleared shows the restored sessions, not the old list',
-      () async {
+  test(
+      'Recently cleared updates reactively on restore without manual '
+      'invalidation', () async {
+    final updates = <List<NameSession>>[];
+    final becameEmpty = Completer<void>();
+    final sub = h.container.listen(clearedSessionsProvider, (_, next) {
+      if (next.hasValue) {
+        updates.add(next.requireValue);
+        if (next.requireValue.isEmpty && !becameEmpty.isCompleted) {
+          becameEmpty.complete();
+        }
+      }
+    }, fireImmediately: true);
+    addTearDown(sub.close);
+
     expect(await h.container.read(clearedSessionsProvider.future),
         hasLength(1));
     await h.restore(backup);
-    expect(await h.container.read(clearedSessionsProvider.future), isEmpty,
+    await becameEmpty.future.timeout(const Duration(seconds: 2));
+    expect(updates.last, isEmpty,
         reason: 'the backup holds no cleared session');
+  });
+
+  test('Home session list and shortlist update reactively on restore',
+      () async {
+    final sessionsUpdated = Completer<List<NameSession>>();
+    final subSessions = h.container.listen(allSessionsProvider, (_, next) {
+      if (next.hasValue &&
+          next.requireValue.length == 3 &&
+          !next.requireValue.any((x) => x.id == gone) &&
+          !sessionsUpdated.isCompleted) {
+        sessionsUpdated.complete(next.requireValue);
+      }
+    }, fireImmediately: true);
+    addTearDown(subSessions.close);
+
+    // Add a shortlist entry after the backup was taken.
+    await h.db.shortlistDao.add(ShortlistEntriesCompanion.insert(
+      id: 'post-backup',
+      nameId: 'alexander-n',
+      addedAt: DateTime(2026),
+    ));
+
+    final shortlistAdded = Completer<void>();
+    final shortlistCleared = Completer<void>();
+    final subShortlist =
+        h.container.listen(shortlistEntriesProvider, (_, next) {
+      if (!next.hasValue) return;
+      if (next.requireValue.length == 1 && !shortlistAdded.isCompleted) {
+        shortlistAdded.complete();
+      } else if (shortlistAdded.isCompleted &&
+          next.requireValue.isEmpty &&
+          !shortlistCleared.isCompleted) {
+        shortlistCleared.complete();
+      }
+    }, fireImmediately: true);
+    addTearDown(subShortlist.close);
+
+    await shortlistAdded.future.timeout(const Duration(seconds: 2));
+    expect(await h.container.read(shortlistEntriesProvider.future),
+        hasLength(1));
+
+    await h.restore(backup);
+    final restoredSessions =
+        await sessionsUpdated.future.timeout(const Duration(seconds: 2));
+    expect(restoredSessions.map((x) => x.id), isNot(contains(gone)));
+    await shortlistCleared.future.timeout(const Duration(seconds: 2));
   });
 
   test('solo results show the restored ranking', () async {
@@ -76,11 +140,12 @@ void main() {
   });
 
   test('couple results show the restored rankings', () async {
-    final ids = (sessionAId: s, sessionBId: t);
-    final before = await h.container.read(coupleResultsProvider(ids).future);
+    final before =
+        await h.container.read(coupleResultsProvider(coupleRoundId).future);
     expect(before.rankingsA.first.id, climber);
     await h.restore(backup);
-    final after = await h.container.read(coupleResultsProvider(ids).future);
+    final after =
+        await h.container.read(coupleResultsProvider(coupleRoundId).future);
     expect(after.rankingsA.first.id, leader);
   });
 

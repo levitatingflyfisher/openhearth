@@ -42,12 +42,12 @@ class InviteRepo {
   Future<PorchState> _load() async =>
       await _env.stateStore.load() ?? PorchState.initial();
 
-  /// Alice mints (§3.5 steps 1–2): register inviteId (foreground — needs
+  /// Alice mints (§3.5 steps 1-2): register inviteId (foreground, needs
   /// the relay by nature), pin the group-encrypted escrow, persist the
   /// pending invite. On relay failure nothing is persisted.
   Future<InviteHandle> mint(String groupUuid, {int ttlHours = 72}) async {
-    final state = await _load();
-    final g = _require(state, groupUuid);
+    final initial = await _load();
+    _require(initial, groupUuid);
     final token = InviteToken.mint(_env.sodium);
     final inviteId = token.inviteId(_env.sodium);
     final now = _env.now();
@@ -55,30 +55,32 @@ class InviteRepo {
     final expiresAt = await _env.relay
         .createInvite(inviteId: inviteId, ttlHours: ttlHours); // may throw
 
-    final kr = g.keyring();
-    final escrow = buildEscrowEnvelope(
-      _env.sodium,
-      token: token,
-      expiresAt: expiresAt,
-      issuedAt: now,
-      epoch: kr.current.epoch,
-      gk: kr.current.gk,
-      senderSign: _env.identity.sign,
-    );
-    Outbox.enqueueBulletin(state, _env.sodium,
-        gk: kr.current.gk,
-        writerSignPk: _env.identity.sign.publicKey,
-        blob: escrow,
-        pinned: true,
-        ttlSec: (expiresAt - now).clamp(1, 259200),
-        now: now);
-    g.pendingInvites.add(PendingInvite(
-        inviteId: inviteId,
-        t: token.t,
+    await _env.stateStore.update((state) {
+      final g = _require(state, groupUuid);
+      final kr = g.keyring();
+      final escrow = buildEscrowEnvelope(
+        _env.sodium,
+        token: token,
         expiresAt: expiresAt,
-        status: InviteStatus.open));
-    await Outbox.drain(state, _env.relay, now: now);
-    await _env.stateStore.save(state);
+        issuedAt: now,
+        epoch: kr.current.epoch,
+        gk: kr.current.gk,
+        senderSign: _env.identity.sign,
+      );
+      Outbox.enqueueBulletin(state, _env.sodium,
+          gk: kr.current.gk,
+          writerSignPk: _env.identity.sign.publicKey,
+          blob: escrow,
+          pinned: true,
+          ttlSec: (expiresAt - now).clamp(1, 259200),
+          now: now);
+      g.pendingInvites.add(PendingInvite(
+          inviteId: inviteId,
+          t: token.t,
+          expiresAt: expiresAt,
+          status: InviteStatus.open));
+    });
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: now);
     return InviteHandle(
         inviteId: inviteId,
         link: token.toLink(_env.sodium),
@@ -111,7 +113,7 @@ class InviteRepo {
   /// Bob completes (§3.5 step 5): take the grant (deleted server-side on
   /// retrieval), verify granter signature + roster provenance, store the
   /// group. Null while the grant has not been posted yet; a grant that
-  /// FAILS VERIFICATION throws — that is an attack, not a "not yet".
+  /// FAILS VERIFICATION throws (that is an attack, not a "not yet").
   Future<StoredGroup?> completeJoin(JoinedInvite joined) async {
     final Uint8List blob;
     try {
@@ -119,115 +121,152 @@ class InviteRepo {
           inviteId: joined.inviteId,
           proof: joined.token.grantProof(_env.sodium));
     } on RelayNotFound {
-      return null; // not granted yet (or expired — inviter regenerates)
+      return null; // not granted yet (or expired: inviter regenerates)
     } on RelayGone {
       return null;
     }
     final grant =
         openGrantBlob(_env.sodium, myBox: _env.identity.box, blob: blob);
     if (grant == null) {
-      throw StateError('grant blob failed verification — refusing to join');
+      throw StateError('grant blob failed verification: refusing to join');
     }
-    final state = await _load();
-    final existing = state.groupByUuid(grant.groupUuid);
-    if (existing != null) return existing;
-    final group = StoredGroup(
-      groupUuid: grant.groupUuid,
-      name: grant.groupName,
-      keys: StoredEpochKey.listFromKeyring(
-          GroupKeyring.fromGrant(epoch: grant.epoch, gk: grant.gk)),
-      roster: grant.roster,
-    );
-    state.groups.add(group);
-    await _env.stateStore.save(state);
-    return group;
+    return _env.stateStore.update((state) {
+      final existing = state.groupByUuid(grant.groupUuid);
+      if (existing != null) return existing;
+      final group = StoredGroup(
+        groupUuid: grant.groupUuid,
+        name: grant.groupName,
+        keys: StoredEpochKey.listFromKeyring(
+            GroupKeyring.fromGrant(epoch: grant.epoch, gk: grant.gk)),
+        roster: grant.roster,
+      );
+      state.groups.add(group);
+      return group;
+    });
   }
 
-  /// Alice (or any member holding the token — incl. via escrow) fulfills
+  /// Alice (or any member holding the token, incl. via escrow) fulfills
   /// (§3.5 steps 4 & 6): fetch the intro, fold + announce the JOIN, post the
   /// sealed grant. Returns how many invites were granted. A join blob that
-  /// cannot be opened voids the invite ("void — regenerate" surfaces it).
+  /// cannot be opened voids the invite.
   Future<int> fulfillPending(String groupUuid) async {
-    final state = await _load();
-    final g = _require(state, groupUuid);
+    final initial = await _load();
+    final initialGroup = _require(initial, groupUuid);
     final now = _env.now();
+    final openInvites = [
+      for (final invite in initialGroup.pendingInvites)
+        if (invite.status == InviteStatus.open && !invite.isExpired(now))
+          (inviteId: invite.inviteId, t: Uint8List.fromList(invite.t)),
+    ];
+
     var granted = 0;
-
-    for (var i = 0; i < g.pendingInvites.length; i++) {
-      final invite = g.pendingInvites[i];
-      if (invite.status != InviteStatus.open) continue;
-      if (invite.isExpired(now)) continue;
-      final token = InviteToken(invite.t);
-
+    for (final item in openInvites) {
+      final token = InviteToken(item.t);
       final blob = await _fetchJoinOrNull(token);
       if (blob == null) continue; // nobody has joined yet
 
       final intro = openJoinBlob(_env.sodium, token: token, blob: blob);
       if (intro == null) {
         // Garbage from someone who saw the bare inviteId: burn the invite.
-        g.pendingInvites[i] = invite.markVoided();
+        await _env.stateStore.updateIfPresent((state) {
+          final g = state.groupByUuid(groupUuid);
+          if (g == null) return;
+          final idx =
+              g.pendingInvites.indexWhere((p) => p.inviteId == item.inviteId);
+          if (idx >= 0 && g.pendingInvites[idx].status == InviteStatus.open) {
+            g.pendingInvites[idx] = g.pendingInvites[idx].markVoided();
+          }
+        });
         continue;
       }
 
-      var current = g.pendingInvites[i] = invite.markJoined();
-      if (g.roster.isMember(intro.signPk)) {
-        // Already on the roster — this handshake completed via someone
-        // else (e.g. an escrow ingested long after the original grant).
-        // Resolve the record; re-granting would only litter the relay.
-        g.pendingInvites[i] = current.markGranted();
+      final latest = await _env.stateStore.load();
+      final gNow = latest?.groupByUuid(groupUuid);
+      if (gNow == null) continue;
+      final idxNow =
+          gNow.pendingInvites.indexWhere((p) => p.inviteId == item.inviteId);
+      if (idxNow < 0 || gNow.pendingInvites[idxNow].status != InviteStatus.open) {
         continue;
       }
-      {
-        final op = JoinOp(
-          senderSignPk: _env.identity.sign.publicKey,
-          seq: 0,
-          issuedAt: now,
-          member: RosterEntry(
-            signPk: intro.signPk,
-            boxPk: intro.boxPk,
-            displayName: intro.displayName,
-            contactNote: intro.contactNote,
-            joinedAt: now,
-            isAdmin: false,
-          ),
-        );
-        _enqueueOp(state, g, op);
-        g.roster = foldRoster(g.roster, [op]).roster;
+
+      if (gNow.roster.isMember(intro.signPk)) {
+        // Already on the roster: this handshake completed via someone else.
+        await _env.stateStore.updateIfPresent((state) {
+          final g = state.groupByUuid(groupUuid);
+          if (g == null) return;
+          final idx =
+              g.pendingInvites.indexWhere((p) => p.inviteId == item.inviteId);
+          if (idx >= 0 && g.pendingInvites[idx].status == InviteStatus.open) {
+            g.pendingInvites[idx] =
+                g.pendingInvites[idx].markJoined().markGranted();
+          }
+        });
+        continue;
       }
 
-      final kr = g.keyring();
+      final op = JoinOp(
+        senderSignPk: _env.identity.sign.publicKey,
+        seq: 0,
+        issuedAt: now,
+        member: RosterEntry(
+          signPk: intro.signPk,
+          boxPk: intro.boxPk,
+          displayName: intro.displayName,
+          contactNote: intro.contactNote,
+          joinedAt: now,
+          isAdmin: false,
+        ),
+      );
+      final nextRoster = foldRoster(gNow.roster, [op]).roster;
+      final kr = gNow.keyring();
       final grantBlob = buildGrantBlob(
         _env.sodium,
         recipientBoxPk: intro.boxPk,
-        groupUuid: g.groupUuid,
-        groupName: g.name,
+        groupUuid: gNow.groupUuid,
+        groupName: gNow.name,
         epoch: kr.current.epoch,
         gk: kr.current.gk,
-        roster: g.roster,
+        roster: nextRoster,
         grantedAt: now,
         granterSign: _env.identity.sign,
       );
       await _env.relay.putGrant(
-          inviteId: invite.inviteId,
+          inviteId: item.inviteId,
           proof: token.fetchProof(_env.sodium),
           blob: grantBlob);
-      g.pendingInvites[i] = current.markGranted();
-      granted++;
+
+      final committed = await _env.stateStore.updateIfPresent((state) {
+        final g = state.groupByUuid(groupUuid);
+        if (g == null) return false;
+        final idx =
+            g.pendingInvites.indexWhere((p) => p.inviteId == item.inviteId);
+        if (idx < 0) return false;
+        if (!g.roster.isMember(intro.signPk)) {
+          _enqueueOp(state, g, op);
+          g.roster = foldRoster(g.roster, [op]).roster;
+        }
+        final cur = g.pendingInvites[idx];
+        if (cur.status == InviteStatus.open) {
+          g.pendingInvites[idx] = cur.markJoined().markGranted();
+        } else if (cur.status == InviteStatus.joined) {
+          g.pendingInvites[idx] = cur.markGranted();
+        }
+        return true;
+      });
+      if (committed == true) granted++;
     }
-    await Outbox.drain(state, _env.relay, now: now);
-    await _env.stateStore.save(state);
+    await Outbox.drainStore(_env.stateStore, _env.relay, now: now);
     return granted;
   }
 
-  /// Mark an invite void (one tap, by anyone — §3.5 step 7).
-  Future<void> voidInvite(String groupUuid, String inviteId) async {
-    final state = await _load();
-    final g = _require(state, groupUuid);
-    final i = g.pendingInvites.indexWhere((p) => p.inviteId == inviteId);
-    if (i < 0) throw StateError('unknown invite $inviteId');
-    g.pendingInvites[i] = g.pendingInvites[i].markVoided();
-    await _env.stateStore.save(state);
-  }
+  /// Mark an invite void (one tap, by anyone, §3.5 step 7).
+  Future<void> voidInvite(String groupUuid, String inviteId) =>
+      _env.stateStore.update((state) {
+        final g = _require(state, groupUuid);
+        final i = g.pendingInvites.indexWhere((p) => p.inviteId == inviteId);
+        if (i < 0) throw StateError('unknown invite $inviteId');
+        g.pendingInvites[i] = g.pendingInvites[i].markVoided();
+      });
 
   /// "void — regenerate": void the old invite and mint a genuinely fresh
   /// one. The old token stays dead; nothing is reused.

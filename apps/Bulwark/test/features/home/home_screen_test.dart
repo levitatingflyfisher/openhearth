@@ -62,11 +62,11 @@ Widget _home({
   );
   return ProviderScope(
     overrides: [
-      activeHabitsProvider.overrideWith((ref) async => habits),
-      graduationEligibleProvider.overrideWith((ref) async => eligible),
-      profileProvider.overrideWith((ref) async => profile),
-      allCheckinsProvider.overrideWith((ref) async => checkins),
-      weakTriggerIdsProvider.overrideWith((ref) async => const {}),
+      activeHabitsProvider.overrideWith((ref) => Stream.value(habits)),
+      graduationEligibleProvider.overrideWith((ref) => Stream.value(eligible)),
+      profileProvider.overrideWith((ref) => Stream.value(profile)),
+      allCheckinsProvider.overrideWith((ref) => Stream.value(checkins)),
+      weakTriggerIdsProvider.overrideWith((ref) => Stream.value(const {})),
       userPrefsProvider.overrideWith((ref) => Stream.value(const UserPrefs())),
       ...backupOverrides(keyStore: keyStore),
     ],

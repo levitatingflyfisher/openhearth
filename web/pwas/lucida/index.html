@@ -150,13 +150,34 @@
       </div>
 
       <div class="card">
-        <h2>Offline Backup &amp; Export</h2>
-        <p class="muted">Save your whole vault (including albums, tags, muted filters, and AES-GCM ciphertext for locked items) into one portable file, or export all unlocked originals as a standard ZIP.</p>
+        <h2>Encrypted Backup &amp; Export (.ohbk)</h2>
+        <p class="muted">Save your whole vault (including albums, tags, muted filters, and Locked Folder items) into a real binary encrypted <code>.ohbk</code> file (OHBK v2). Use a 12/24-word recovery phrase for ChaCha20-Poly1305 interoperability with OpenHearth apps, or a backup passphrase for AES-256-GCM encryption.</p>
+        <div class="field">
+          <label for="backup-mode">Backup Key Mode</label>
+          <select id="backup-mode">
+            <option value="phrase">Recovery Phrase (OHBK v2 ChaCha20-Poly1305)</option>
+            <option value="passphrase">Backup Passphrase (OHBK v2 AES-256-GCM)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="backup-secret" id="backup-secret-label">12 or 24-Word Recovery Phrase</label>
+          <input id="backup-secret" class="input" type="password" autocomplete="off" placeholder="Enter your 12 or 24-word recovery phrase">
+        </div>
         <div class="btn-stack">
-          <button type="button" class="btn btn-primary btn-block" id="export-ohbk-btn">Export Vault Backup (.ohbk.json)</button>
+          <button type="button" class="btn btn-primary btn-block" id="export-ohbk-btn">Export Encrypted Backup (.ohbk)</button>
+          <label class="btn btn-pine btn-block" for="restore-ohbk-input">Restore Encrypted Backup (.ohbk)</label>
+          <input id="restore-ohbk-input" type="file" accept=".ohbk,application/octet-stream" hidden>
           <button type="button" class="btn btn-block" id="export-zip-btn">Export Unlocked Photos (.zip)</button>
-          <label class="btn btn-block" for="restore-input">Restore Vault Backup (.ohbk.json)</label>
-          <input id="restore-input" type="file" accept=".json,.ohbk,application/json" hidden>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Unencrypted Plaintext Export (.json)</h2>
+        <p class="muted"><strong>Warning: UNENCRYPTED.</strong> Plaintext <code>.json</code> files are not encrypted and can be read by anyone with the file. Use encrypted <code>.ohbk</code> above for safe backups.</p>
+        <div class="btn-stack">
+          <button type="button" class="btn btn-block" id="export-json-btn">Export Plaintext JSON (.json)</button>
+          <label class="btn btn-block" for="restore-json-input">Import Plaintext JSON (.json)</label>
+          <input id="restore-json-input" type="file" accept=".json,application/json" hidden>
         </div>
       </div>
 
@@ -233,6 +254,7 @@
 
 <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
+<script src="../shared/ohbk.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -33,7 +33,7 @@ void main() {
       overrides: [
         ...adoptionOverrides(db: db),
         ...backupOverrides(),
-        profileProvider.overrideWith((ref) async => _profile),
+        profileProvider.overrideWith((ref) => Stream.value(_profile)),
       ],
       child: Consumer(
         builder: (context, ref, _) => MaterialApp.router(

@@ -10,62 +10,35 @@ import 'package:lilt/app/theme_toggle.dart';
 
 /// Not autoDispose, so it keeps what it read: it is in storedDataCaches
 /// (lib/app/stored_data_caches.dart), which a restore and an erase reset.
-final coupleResultsProvider = FutureProvider.family<CoupleResultsData,
-    ({String sessionAId, String sessionBId})>((ref, ids) async {
+final coupleResultsProvider =
+    FutureProvider.family<CoupleResultsData, String>((ref, roundId) async {
   final sessionRepo = ref.watch(sessionRepositoryProvider);
   final namesRepo = ref.watch(namesRepositoryProvider);
 
-  final sessionA = await sessionRepo.getSession(ids.sessionAId);
-  final sessionB = await sessionRepo.getSession(ids.sessionBId);
-  if (sessionA == null || sessionB == null) {
-    throw StateError('Session(s) not found');
-  }
-
-  final rankingA = await sessionRepo.ranking(ids.sessionAId);
-  final rankingB = await sessionRepo.ranking(ids.sessionBId);
-
-  final allIds = {...sessionA.poolIds, ...sessionB.poolIds}.toList();
+  final couple = await sessionRepo.coupleRanking(roundId);
+  final allIds = {
+    for (final r in couple.rankingsA) r.id,
+    for (final r in couple.rankingsB) r.id,
+    for (final m in couple.matches) m.nameId,
+  }.toList();
   final names = await namesRepo.getByIds(allIds);
   final nameMap = {for (final n in names) n.id: n};
-
-  final rankingsA = rankingA.ranked
-      .map((i) => nameMap[i.id])
-      .whereType<Name>()
-      .toList();
-  final rankingsB = rankingB.ranked
-      .map((i) => nameMap[i.id])
-      .whereType<Name>()
-      .toList();
-
-  final topAIds = rankingsA.take(20).map((n) => n.id).toSet();
-  final topBIds = rankingsB.take(20).map((n) => n.id).toSet();
-  final overlapIds = topAIds.intersection(topBIds);
-
-  final n = rankingsA.length;
-  final matchNames = overlapIds
-      .map((id) {
-        final rankA = rankingsA.indexWhere((nm) => nm.id == id);
-        final rankB = rankingsB.indexWhere((nm) => nm.id == id);
-        if (rankA < 0 || rankB < 0) return null;
-        final scoreA = (n - rankA).toDouble();
-        final scoreB = (n - rankB).toDouble();
-        final hm = (2 * scoreA * scoreB) / (scoreA + scoreB);
-        return CoupleMatchEntry(
-            name: nameMap[id]!,
-            rankA: rankA,
-            rankB: rankB,
-            harmonicMean: hm);
-      })
-      .whereType<CoupleMatchEntry>()
-      .toList()
-    ..sort((a, b) => b.harmonicMean.compareTo(a.harmonicMean));
+  Name resolve(String id) => nameMap[id] ?? Name.fallbackFromId(id);
 
   return CoupleResultsData(
-    sessionA: sessionA,
-    sessionB: sessionB,
-    rankingsA: rankingsA.take(20).toList(),
-    rankingsB: rankingsB.take(20).toList(),
-    matches: matchNames,
+    sessionA: couple.sessionA,
+    sessionB: couple.sessionB,
+    rankingsA: [for (final r in couple.rankingsA) resolve(r.id)],
+    rankingsB: [for (final r in couple.rankingsB) resolve(r.id)],
+    matches: [
+      for (final m in couple.matches)
+        CoupleMatchEntry(
+          name: resolve(m.nameId),
+          rankA: m.rankA,
+          rankB: m.rankB,
+          harmonicMean: m.harmonicMean,
+        ),
+    ],
   );
 }, retry: noAutoRetry);
 
@@ -74,11 +47,12 @@ class CoupleMatchEntry {
   final int rankA;
   final int rankB;
   final double harmonicMean;
-  const CoupleMatchEntry(
-      {required this.name,
-      required this.rankA,
-      required this.rankB,
-      required this.harmonicMean});
+  const CoupleMatchEntry({
+    required this.name,
+    required this.rankA,
+    required this.rankB,
+    required this.harmonicMean,
+  });
 }
 
 class CoupleResultsData {
@@ -97,16 +71,13 @@ class CoupleResultsData {
 }
 
 class CoupleResultsScreen extends ConsumerWidget {
-  final String sessionAId;
-  final String sessionBId;
+  final String roundId;
 
-  const CoupleResultsScreen(
-      {super.key, required this.sessionAId, required this.sessionBId});
+  const CoupleResultsScreen({super.key, required this.roundId});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final ids = (sessionAId: sessionAId, sessionBId: sessionBId);
-    final data = ref.watch(coupleResultsProvider(ids));
+    final data = ref.watch(coupleResultsProvider(roundId));
 
     return Scaffold(
       appBar: AppBar(
@@ -121,11 +92,11 @@ class CoupleResultsScreen extends ConsumerWidget {
               stackTrace: st,
               title: 'Couldn’t load your matches',
               icon: Icons.error_outline,
-              onRetry: () => ref.invalidate(coupleResultsProvider(ids))),
+              onRetry: () => ref.invalidate(coupleResultsProvider(roundId))),
           data: (d) => _CoupleResultsBody(
             data: d,
-            onOpenName: (nameId) =>
-                context.push('/name/$nameId?a=$sessionAId&b=$sessionBId'),
+            onOpenName: (nameId) => context.push(
+                '/name/$nameId?a=${d.sessionA.id}&b=${d.sessionB.id}'),
           ),
         ),
       ),

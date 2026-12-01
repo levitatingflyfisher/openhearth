@@ -23,6 +23,9 @@ abstract class PartyRepository {
   /// Fetch a party by id, or null if it does not exist.
   Future<Party?> getParty(String id);
 
+  /// Fetch the currently stored ballot for an attributed member, or null.
+  Future<Ballot?> getMemberBallot(String partyId, String memberId);
+
   /// Record one participant's [ballot] for the party with [partyId].
   Future<void> submitBallot(String partyId, Ballot ballot);
 

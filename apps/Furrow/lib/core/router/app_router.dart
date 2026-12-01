@@ -39,13 +39,12 @@ CustomTransitionPage<T> _slideUp<T>(
 
 @riverpod
 GoRouter appRouter(Ref ref) {
-  final db = ref.watch(appDatabaseProvider);
+  final settings = ref.watch(settingsRepositoryProvider);
   return GoRouter(
     initialLocation: '/today',
     redirect: (context, state) async {
       if (state.matchedLocation == '/onboarding') return null;
-      final prefs = await db.select(db.userPrefs).get();
-      if (prefs.isEmpty) return '/onboarding';
+      if (!await settings.isOnboarded()) return '/onboarding';
       return null;
     },
     routes: [

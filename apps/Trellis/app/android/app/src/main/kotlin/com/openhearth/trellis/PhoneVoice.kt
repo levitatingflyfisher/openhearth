@@ -59,10 +59,13 @@ object PhoneVoice {
                     val path = call.argument<String>("path")
                     // How clearly the voice speaks: 1.0 is its own pace.
                     val rate = call.argument<Double>("rate") ?: 1.0
+                    val allowNetwork = call.argument<Boolean>("allowNetwork") ?: false
                     if (text == null || lang == null || path == null) {
                         result.error("arguments", "text, lang and path are needed", null)
                     } else {
-                        withEngine(result) { say(it, text, lang, voice, path, rate, result) }
+                        withEngine(result) {
+                            say(it, text, lang, voice, path, rate, allowNetwork, result)
+                        }
                     }
                 }
                 "openSettings" -> result.success(openSettings())
@@ -156,17 +159,27 @@ object PhoneVoice {
         ))
     }
 
-    /// The voice for [lang]: [name] when it is still installed; else the
-    /// engine's own for the language, unless that one needs the internet
-    /// and one on the phone can say it; null when none can.
-    private fun pick(engine: TextToSpeech, lang: String, name: String?): Voice? {
+    /// The voice for [lang]: [name] when still installed and permitted; else
+    /// an offline voice for the language. Never falls back to a network voice
+    /// (`isNetworkConnectionRequired == true`) unless [allowNetwork] is true,
+    /// enforcing ADR-0003 Law 6 egress consent.
+    private fun pick(
+        engine: TextToSpeech,
+        lang: String,
+        name: String?,
+        allowNetwork: Boolean = false,
+    ): Voice? {
         val wanted = Locale.forLanguageTag(lang).language
-        val mine = installed(engine).filter { it.locale.language == wanted }
+        val mine = installed(engine).filter {
+            it.locale.language == wanted && (allowNetwork || !it.isNetworkConnectionRequired)
+        }
         if (name != null) mine.firstOrNull { it.name == name }?.let { return it }
         val offline = mine.firstOrNull { !it.isNetworkConnectionRequired }
         val available = engine.setLanguage(Locale.forLanguageTag(lang))
         if (available < TextToSpeech.LANG_AVAILABLE) return offline ?: mine.firstOrNull()
-        val own = engine.voice?.takeIf { it.locale.language == wanted }
+        val own = engine.voice?.takeIf {
+            it.locale.language == wanted && (allowNetwork || !it.isNetworkConnectionRequired)
+        }
         if (own != null && !own.isNetworkConnectionRequired) return own
         return offline ?: own ?: mine.firstOrNull()
     }
@@ -178,10 +191,15 @@ object PhoneVoice {
         name: String?,
         path: String,
         rate: Double,
+        allowNetwork: Boolean,
         result: MethodChannel.Result,
     ) {
-        val voice = pick(engine, lang, name)
-            ?: return result.error("no-voice", "No $lang voice is installed", null)
+        val voice = pick(engine, lang, name, allowNetwork = allowNetwork)
+            ?: return result.error(
+                "no-voice",
+                "No offline $lang voice is installed",
+                null,
+            )
         engine.voice = voice
         // Set on every sentence: this engine is the app's own (Read aloud
         // has another), and a rate left from one episode must not carry

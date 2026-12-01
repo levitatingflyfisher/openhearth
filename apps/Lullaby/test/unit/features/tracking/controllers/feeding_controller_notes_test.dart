@@ -8,19 +8,11 @@ import 'package:lullaby/features/settings/presentation/controllers/active_baby_c
 import 'package:lullaby/features/tracking/domain/entities/feeding_log.dart';
 import 'package:lullaby/features/tracking/domain/repositories/feeding_repository.dart';
 import 'package:lullaby/features/tracking/presentation/controllers/feeding_controller.dart';
-import 'package:lullaby/features/tracking/presentation/controllers/timer_controller.dart';
 
 class _NoOpHomeWidgetController extends HomeWidgetController {
   _NoOpHomeWidgetController(super.ref);
   @override
   Future<void> triggerUpdate() async {}
-}
-
-// Keeps the timers notifier from rehydrating against the real database
-// (it would otherwise query sleep logs after the test has finished).
-class _NoRehydrateTimers extends ActiveTimersNotifier {
-  @override
-  List<ActiveTimer> build() => const [];
 }
 
 class _RecordingFeedingRepo implements FeedingRepository {
@@ -116,7 +108,6 @@ void main() {
           .overrideWith((ref) => _NoOpHomeWidgetController(ref)),
       activeBabyProvider.overrideWith((ref) => Stream.value(baby)),
       feedingRepositoryProvider.overrideWithValue(repo),
-      activeTimersProvider.overrideWith(() => _NoRehydrateTimers()),
     ]);
     addTearDown(container.dispose);
     // The app always listens to the active baby (LullabyApp). On riverpod 3

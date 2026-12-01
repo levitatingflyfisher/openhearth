@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/db/curriculum.dart';
 import '../../../core/providers.dart';
 import '../../ranking/data/matches_dao.dart';
 import '../../ranking/data/sessions_dao.dart';
@@ -98,7 +99,10 @@ class FieldGuideController extends Notifier<FieldGuideState> {
           ? AxisTally.nearestArchetype(position, archetypes)
           : null;
 
-      final progress = await _readProgressDao.progressForMember(memberId);
+      final progress = await _readProgressDao.progressForMember(
+        memberId,
+        curriculum: kCurriculumMenswearTutor,
+      );
       if (!ref.mounted) return;
       final learnedIds = progress.map((p) => p.itemId).toSet();
       final lexicon = terms.where((t) => learnedIds.contains(t.id)).toList();

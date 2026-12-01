@@ -70,9 +70,7 @@ Future<int> evictStaleAudio({
   for (final row in await db.queueDao.queueOf(feed.profileId)) {
     immune.add(row.workId);
   }
-  for (final pos in await db.feedsDao.allPlayerPositions()) {
-    if (pos.tMs > 0) immune.add(pos.workId);
-  }
+  immune.addAll(await db.spineDao.allInProgressWorkIds());
   if (currentlyPlayingWorkId != null) immune.add(currentlyPlayingWorkId);
 
   final toEvict = audioEvictionCandidates(

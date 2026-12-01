@@ -3,7 +3,13 @@ import '../../../core/db/database.dart';
 
 part 'members_dao.g.dart';
 
-@DriftAccessor(tables: [Members])
+@DriftAccessor(tables: [
+  Members,
+  RankingSessions,
+  SpotProgress,
+  ReadProgress,
+  DiscoveredThroughlines,
+])
 class MembersDao extends DatabaseAccessor<MantleDatabase>
     with _$MembersDaoMixin {
   MembersDao(super.db);
@@ -66,11 +72,26 @@ class MembersDao extends DatabaseAccessor<MantleDatabase>
         .write(const MembersCompanion(deletedAt: Value(null)));
   }
 
-  /// Permanently delete a member who has already been removed. An active
-  /// member is left alone.
+  /// Permanently delete a member who has already been removed, along with all
+  /// sessions (which cascade to matches), progress rows, and discovered
+  /// through-lines owned by that member. An active member is left alone.
   Future<void> deleteForever(String id) async {
-    await (delete(members)
-          ..where((t) => t.id.equals(id) & t.deletedAt.isNotNull()))
-        .go();
+    await attachedDatabase.transaction(() async {
+      final removedMember = await (select(members)
+            ..where((t) => t.id.equals(id) & t.deletedAt.isNotNull()))
+          .getSingleOrNull();
+      if (removedMember == null) return;
+
+      // Deleting RankingSessions cascades to RankingMatches via FK.
+      await (delete(rankingSessions)..where((t) => t.memberId.equals(id))).go();
+      await (delete(spotProgress)..where((t) => t.memberId.equals(id))).go();
+      await (delete(readProgress)..where((t) => t.memberId.equals(id))).go();
+      await (delete(discoveredThroughlines)
+            ..where((t) => t.memberId.equals(id)))
+          .go();
+      await (delete(members)
+            ..where((t) => t.id.equals(id) & t.deletedAt.isNotNull()))
+          .go();
+    });
   }
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:elo_engine/elo_engine.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/db/curriculum.dart';
 import '../../../core/providers.dart';
 import '../../../core/utils/id.dart';
 import '../../ranking/data/matches_dao.dart';
@@ -31,6 +32,7 @@ class LeanRoundState {
     this.currentPair,
     this.pickCount = 0,
     this.target = kLeanPickTarget,
+    this.canUndo = false,
     this.errorMessage,
     this.error,
   });
@@ -39,6 +41,7 @@ class LeanRoundState {
   final LeanPair? currentPair;
   final int pickCount;
   final int target;
+  final bool canUndo;
   final String? errorMessage;
 
   /// The failure behind [LeanRoundPhase.error], for the Details view only.
@@ -53,6 +56,7 @@ class LeanRoundState {
     Object? currentPair = _absent,
     int? pickCount,
     int? target,
+    bool? canUndo,
     Object? errorMessage = _absent,
     Object? error = _absent,
   }) =>
@@ -63,6 +67,7 @@ class LeanRoundState {
             : currentPair as LeanPair?,
         pickCount: pickCount ?? this.pickCount,
         target: target ?? this.target,
+        canUndo: canUndo ?? this.canUndo,
         errorMessage: identical(errorMessage, _absent)
             ? this.errorMessage
             : errorMessage as String?,
@@ -76,9 +81,8 @@ final leanRoundControllerProvider = NotifierProvider.autoDispose.family<
     ({String memberId, String? roundId})>(LeanRoundController.new);
 
 /// Drives a single-member menswear lean round over the curated lean pool.
-/// Mirrors `RoundController`'s `_processing` double-tap guard and mounted
-/// checks, but is menswear/String-scoped and completes on a pick counter
-/// ([kLeanPickTarget]) rather than the legacy per-domain counter.
+/// Shares the parameterized [RoundService] engine with [RoundController],
+/// configured with [kLeanPickTarget] decisions.
 class LeanRoundController extends Notifier<LeanRoundState> {
   LeanRoundController(({String memberId, String? roundId}) args)
       : memberId = args.memberId,
@@ -98,11 +102,17 @@ class LeanRoundController extends Notifier<LeanRoundState> {
     _matchesDao = ref.watch(matchesDaoProvider);
     _repo = ref.watch(menswearRepositoryProvider);
     _processing = false;
-    unawaited(_init());
+    _lastMatchId = null;
+    final gen = ++_loadGeneration;
+    var active = true;
+    ref.onDispose(() => active = false);
+    unawaited(_init(gen, () => active && ref.mounted && gen == _loadGeneration));
     return const LeanRoundState();
   }
 
   bool _processing = false;
+  int _loadGeneration = 0;
+  String? _lastMatchId;
   late RoundService _service;
   late Map<String, MenswearTerm> _byId;
   late String _roundId;
@@ -110,13 +120,10 @@ class LeanRoundController extends Notifier<LeanRoundState> {
 
   String get roundId => _roundId;
 
-  Future<void> _init() async {
-    // This build's ref. A rebuild or dispose unmounts it, so work begun by an
-    // older build stops instead of writing over the new state.
-    final ref = this.ref;
+  Future<void> _init(int gen, bool Function() isCurrent) async {
     try {
       final pool = await _repo.leanPool();
-      if (!ref.mounted) return;
+      if (!isCurrent()) return;
       if (pool.length < 2) {
         state = state.copyWith(
             phase: LeanRoundPhase.error,
@@ -124,31 +131,45 @@ class LeanRoundController extends Notifier<LeanRoundState> {
         return;
       }
       _byId = {for (final t in pool) t.id: t};
-      _service = RoundService(pool.map((t) => t.id).toList());
-
-      if (_externalRoundId != null) {
-        _roundId = _externalRoundId;
-      } else {
-        _roundId = secureHexId();
-        await _roundsDao.create(
-            id: _roundId, deckVersion: 1, createdAt: DateTime.now());
-        if (!ref.mounted) return;
-      }
-
-      _sessionId = secureHexId();
-      await _sessionsDao.create(
-        id: _sessionId,
-        roundId: _roundId,
-        memberId: memberId,
-        domain: kMenswearDomainKey,
-        createdAt: DateTime.now(),
+      _service = RoundService(
+        pool.map((t) => t.id).toList(),
+        targetDecisions: kLeanPickTarget,
       );
-      if (!ref.mounted) return;
+
+      final roundId = _externalRoundId ?? secureHexId();
+      final sessionId = secureHexId();
+      final now = DateTime.now();
+
+      await _roundsDao.attachedDatabase.transaction(() async {
+        if (_externalRoundId == null) {
+          await _roundsDao.create(
+            id: roundId,
+            deckVersion: 1,
+            curriculum: kCurriculumMenswearTutor,
+            createdAt: now,
+          );
+        }
+        await _sessionsDao.create(
+          id: sessionId,
+          roundId: roundId,
+          memberId: memberId,
+          domain: kMenswearDomainKey,
+          createdAt: now,
+        );
+      });
+      if (!isCurrent()) return;
+
+      _roundId = roundId;
+      _sessionId = sessionId;
 
       state = state.copyWith(
-          phase: LeanRoundPhase.pairing, currentPair: _proposePair());
+        phase: LeanRoundPhase.pairing,
+        target: _service.targetDecisions,
+        currentPair: _proposePair(),
+        canUndo: false,
+      );
     } catch (e) {
-      if (!ref.mounted) return;
+      if (!isCurrent()) return;
       state = state.copyWith(
           phase: LeanRoundPhase.error,
           errorMessage: 'The round couldn’t start. Nothing was lost.',
@@ -159,6 +180,31 @@ class LeanRoundController extends Notifier<LeanRoundState> {
   Future<void> chooseA() => _record(MatchOutcome.aWins);
   Future<void> chooseB() => _record(MatchOutcome.bWins);
   Future<void> skip() => _record(MatchOutcome.skip);
+
+  /// Undoes the last non-skip pick in the current lean round via the shared
+  /// [RoundService] engine and deletes its persisted match row.
+  Future<void> undo() async {
+    if (_processing || state.phase != LeanRoundPhase.pairing) return;
+    final matchId = _lastMatchId;
+    if (matchId == null) return;
+    _processing = true;
+    try {
+      final pairIds = _service.undoLastDecision();
+      if (pairIds == null) return;
+      await _matchesDao.deleteById(matchId);
+      _lastMatchId = null;
+      final termA = _byId[pairIds.$1];
+      final termB = _byId[pairIds.$2];
+      state = state.copyWith(
+        pickCount: _service.decisionCount,
+        currentPair:
+            (termA != null && termB != null) ? LeanPair(termA, termB) : _proposePair(),
+        canUndo: false,
+      );
+    } finally {
+      _processing = false;
+    }
+  }
 
   Future<void> _record(MatchOutcome outcome) async {
     if (_processing) return;
@@ -175,23 +221,32 @@ class LeanRoundController extends Notifier<LeanRoundState> {
         return;
       }
 
+      final matchId = secureHexId();
       await _matchesDao.record(
+        id: matchId,
         sessionId: _sessionId,
         idA: pair.termA.id,
         idB: pair.termB.id,
         outcome: outcome.name,
       );
-      final newCount = state.pickCount + 1;
+      _lastMatchId = matchId;
+      final newCount = _service.decisionCount;
 
-      if (newCount >= state.target) {
+      if (_service.isComplete) {
         await _sessionsDao.markComplete(_sessionId);
+        _lastMatchId = null;
         state = state.copyWith(
-            phase: LeanRoundPhase.complete,
-            pickCount: newCount,
-            currentPair: null);
+          phase: LeanRoundPhase.complete,
+          pickCount: newCount,
+          currentPair: null,
+          canUndo: false,
+        );
       } else {
         state = state.copyWith(
-            pickCount: newCount, currentPair: _proposePair());
+          pickCount: newCount,
+          currentPair: _proposePair(),
+          canUndo: true,
+        );
       }
     } finally {
       _processing = false;

@@ -228,14 +228,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // closed by the time the delete is done.
     final container = ProviderScope.containerOf(context, listen: false);
     await db.transaction(() async {
-      await db.delete(db.members).go();
-      await db.delete(db.rounds).go();
-      await db.delete(db.rankingSessions).go();
+      // Delete children before parents to respect FK constraints cleanly.
       await db.delete(db.rankingMatches).go();
+      await db.delete(db.rankingSessions).go();
       await db.delete(db.charters).go();
       await db.delete(db.readProgress).go();
       await db.delete(db.spotProgress).go();
       await db.delete(db.discoveredThroughlines).go();
+      await db.delete(db.rounds).go();
+      await db.delete(db.members).go();
     });
     forgetCachedData(container.invalidate, undo: mounted ? _undo : null);
   }

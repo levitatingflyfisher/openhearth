@@ -522,15 +522,63 @@ class VersionSegmentMap {
   }
 }
 
-/// Builds a [VersionSegmentMap] using the same sentence iteration and
-/// [spokenFilter] order as `ListenChain` and `storeSpokenEpisode`.
+/// Builds a [VersionSegmentMap]. When [persistedSourceSegIndices] (stored on
+/// `Alignments.sourceSegmentIdx` at synthesis time) is provided and matches
+/// [versionSegmentCount], those exact coordinates are used directly instead of
+/// guessing via count-divergence fallback.
 VersionSegmentMap buildVersionSegmentMap({
   required List<Segment> original,
   required Map<(int, int), String> translations,
   required int versionSegmentCount,
+  List<int>? persistedSourceSegIndices,
   String Function(String)? spokenFilter,
 }) {
   final filter = spokenFilter ?? (String s) => s.trim();
+  final origByIdx = {for (final s in original) s.idx: s};
+  if (persistedSourceSegIndices != null &&
+      persistedSourceSegIndices.isNotEmpty &&
+      (versionSegmentCount == 0 ||
+          persistedSourceSegIndices.length == versionSegmentCount)) {
+    final sentIndices = <List<int>>[];
+    final sentWordCounts = <List<int>>[];
+    final segTokens = <List<String>>[];
+    for (final origIdx in persistedSourceSegIndices) {
+      final seg = origByIdx[origIdx];
+      final indices = <int>[];
+      final counts = <int>[];
+      final spokenBodies = <String>[];
+      if (seg != null) {
+        final sentences = splitSentences(seg.text);
+        for (var i = 0; i < sentences.length; i++) {
+          final body = translations[(origIdx, i)];
+          if (body == null) continue;
+          final spoken = filter(body);
+          if (spoken.isEmpty) continue;
+          final words = tokenizeDocument(
+              [Segment(idx: 0, kind: SegmentKind.prose, text: spoken)]).words;
+          indices.add(i);
+          counts.add(words.length);
+          spokenBodies.add(spoken);
+        }
+      }
+      sentIndices.add(indices.isEmpty ? const [0] : indices);
+      sentWordCounts.add(counts.isEmpty ? const [1] : counts);
+      segTokens.add(spokenBodies.isEmpty
+          ? const []
+          : tokenizeDocument([
+              Segment(
+                  idx: 0,
+                  kind: SegmentKind.prose,
+                  text: joinSentences(spokenBodies))
+            ]).words);
+    }
+    return VersionSegmentMap(
+      versionToOrigSegIdx: persistedSourceSegIndices,
+      versionSentenceIndices: sentIndices,
+      versionSentenceWordCounts: sentWordCounts,
+      versionTokens: segTokens,
+    );
+  }
   final origSegs = <int>[];
   final sentIndices = <List<int>>[];
   final sentWordCounts = <List<int>>[];

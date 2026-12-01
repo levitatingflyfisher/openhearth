@@ -1,3 +1,4 @@
+import 'package:crdt/crdt.dart';
 import 'package:drift/drift.dart';
 
 import '../storage/legacy_photo_files/legacy_photo_files.dart';
@@ -40,6 +41,7 @@ part 'database.g.dart';
     Profiles,
     Appraisals,
     ItemDrafts,
+    SyncMetadata,
   ],
   daos: [
     ItemDao,
@@ -80,7 +82,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 17;
+  int get schemaVersion => 18;
 
   @override
   MigrationStrategy get migration {
@@ -285,6 +287,95 @@ class AppDatabase extends _$AppDatabase {
           // Add Item drafts (device-local, never synced).
           await m.createTable(itemDrafts);
         }
+        if (from < 18) {
+          // v18:
+          // 1. Device-local sync_metadata table for non-secret node_id and hlc.
+          // 2. Explicit deleted_with_item_at on photos and appraisals.
+          // 3. Canonical Item -> Receipt FK (items.receipt_id -> receipts.id)
+          //    and drop reverse FK from receipts.item_id.
+          await m.createTable(syncMetadata);
+
+          Future<bool> hasTable(String name) async {
+            final rows = await customSelect(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+              variables: [Variable<String>(name)],
+            ).get();
+            return rows.isNotEmpty;
+          }
+
+          Future<bool> hasColumn(String table, String column) async {
+            final cols = await customSelect(
+              'SELECT name FROM pragma_table_info(?1)',
+              variables: [Variable<String>(table)],
+            ).get();
+            return cols.any((r) => r.read<String>('name') == column);
+          }
+
+          if (await hasTable('photos') &&
+              !(await hasColumn('photos', 'deleted_with_item_at'))) {
+            await m.addColumn(photos, photos.deletedWithItemAt);
+          }
+          if (await hasTable('appraisals') &&
+              !(await hasColumn('appraisals', 'deleted_with_item_at'))) {
+            await m.addColumn(appraisals, appraisals.deletedWithItemAt);
+          }
+
+          final hasFullItemsTable =
+              await hasTable('items') &&
+              await hasColumn('items', 'name') &&
+              await hasColumn('items', 'receipt_id');
+          final hasReceiptsTable = await hasTable('receipts');
+          if (hasReceiptsTable) {
+            if (hasFullItemsTable) {
+              // Backfill legacy Receipts.item_id links into canonical Items.receipt_id.
+              await customStatement('''
+                UPDATE items
+                SET receipt_id = (
+                  SELECT r.id FROM receipts r
+                  WHERE r.item_id = items.id AND r.is_deleted = 0
+                  ORDER BY r.created_at DESC LIMIT 1
+                )
+                WHERE receipt_id IS NULL
+                  AND EXISTS (
+                    SELECT 1 FROM receipts r
+                    WHERE r.item_id = items.id AND r.is_deleted = 0
+                  )
+              ''');
+              // Clear any dangling receipt_id values before adding the FK.
+              await customStatement('''
+                UPDATE items
+                SET receipt_id = NULL
+                WHERE receipt_id IS NOT NULL
+                  AND receipt_id NOT IN (SELECT id FROM receipts)
+              ''');
+            }
+
+            final receiptFks = await customSelect(
+              'PRAGMA foreign_key_list(receipts)',
+            ).get();
+            if (receiptFks.any((r) => r.read<String>('table') == 'items')) {
+              await m.alterTable(TableMigration(receipts));
+            }
+
+            if (hasFullItemsTable) {
+              final itemFks = await customSelect(
+                'PRAGMA foreign_key_list(items)',
+              ).get();
+              if (!itemFks.any((r) => r.read<String>('table') == 'receipts')) {
+                await m.alterTable(TableMigration(items));
+                final hasFts = await customSelect(
+                  "SELECT name FROM sqlite_master WHERE name = 'items_fts'",
+                ).get();
+                if (hasFts.isNotEmpty) {
+                  await _createFtsTriggers();
+                  await customStatement(
+                    "INSERT INTO items_fts(items_fts) VALUES('rebuild')",
+                  );
+                }
+              }
+            }
+          }
+        }
       },
     );
   }
@@ -356,7 +447,66 @@ class AppDatabase extends _$AppDatabase {
     }
   }
 
-  // ── Product lookup cache helpers ─────────────────────────────────────────
+  // -- Sync metadata helpers (non-secret CRDT clock & node identity) --------
+
+  static const List<String> crdtStampedTables = [
+    'properties',
+    'rooms',
+    'storage_containers',
+    'categories',
+    'items',
+    'tags',
+    'item_tags',
+    'photos',
+    'receipts',
+    'price_history_entries',
+    'policies',
+    'maintenance_logs',
+    'loans',
+    'video_analyses',
+    'profiles',
+    'appraisals',
+  ];
+
+  Future<String?> getSyncMetadata(String key) async {
+    final row = await (select(
+      syncMetadata,
+    )..where((t) => t.key.equals(key))).getSingleOrNull();
+    return row?.value;
+  }
+
+  Future<void> setSyncMetadata(String key, String value) async {
+    await into(syncMetadata).insertOnConflictUpdate(
+      SyncMetadataCompanion.insert(key: key, value: value),
+    );
+  }
+
+  /// Scans all CRDT-stamped tables for the highest valid HLC currently stored.
+  /// Used to initialize and floor the local HLC clock so it can never regress
+  /// behind persisted rows (e.g. after DB open, migration, or backup restore).
+  Future<Hlc?> maxStoredRowHlc() async {
+    Hlc? highest;
+    for (final table in crdtStampedTables) {
+      final rows = await customSelect(
+        "SELECT hlc FROM $table WHERE hlc != ''",
+      ).get();
+      for (final row in rows) {
+        final raw = row.readNullable<String>('hlc');
+        if (raw == null || raw.isEmpty) continue;
+        try {
+          final parsed = Hlc.parse(raw);
+          if (highest == null || parsed.compareTo(highest) > 0) {
+            highest = parsed;
+          }
+        } catch (_) {
+          // Ignore malformed legacy stamps.
+        }
+      }
+    }
+    return highest;
+  }
+
+  // -- Product lookup cache helpers -----------------------------------------
 
   Future<ProductLookupCacheData?> getCachedProduct(String barcode) => (select(
     productLookupCache,

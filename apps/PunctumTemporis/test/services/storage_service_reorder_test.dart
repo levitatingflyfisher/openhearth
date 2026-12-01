@@ -1,14 +1,24 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:punctum_temporis/models/clip.dart';
 import 'package:punctum_temporis/services/storage_service.dart';
 
-// Test notes: StorageService.reorderClips() calls _saveMetadata() which requires
-// filesystem initialization. In a unit test context, this may throw LateInitializationError
-// for _metadataPath. The tests verify that the in-memory reorder logic is correct,
-// catching any persistence errors that may occur.
+class _FakePathProvider extends PathProviderPlatform {
+  _FakePathProvider(this.base);
+  final String base;
+  @override
+  Future<String?> getApplicationDocumentsPath() async => base;
+  @override
+  Future<String?> getApplicationSupportPath() async => base;
+  @override
+  Future<String?> getTemporaryPath() async => '$base/tmp';
+}
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('Clip reordering logic', () {
     test('reorders clip list by ID order', () {
       final clips = [
@@ -143,12 +153,20 @@ void main() {
   });
 
   group('StorageService.reorderClips', () {
+    late Directory tmp;
     late StorageService storage;
 
     setUp(() async {
+      tmp = await Directory.systemTemp.createTemp('pt_reorder_');
+      PathProviderPlatform.instance = _FakePathProvider(tmp.path);
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       storage = StorageService(prefs);
+      await storage.initialize();
+    });
+
+    tearDown(() async {
+      if (await tmp.exists()) await tmp.delete(recursive: true);
     });
 
     test('reorders clips and skips stale IDs without duplication', () async {
@@ -157,13 +175,7 @@ void main() {
       final clip2 = _makeClip('c2', dateStr);
       storage.setClipsForTest({dateStr: [clip1, clip2]});
 
-      // Reorder with a stale ID in the middle
-      // Note: _saveMetadata() may fail in unit test context, but the in-memory reorder should still work
-      try {
-        await storage.reorderClips(dateStr, ['c2', 'stale-id', 'c1']);
-      } catch (_) {
-        // Expected in unit test context; verify in-memory state is still correct by direct access
-      }
+      await storage.reorderClips(dateStr, ['c2', 'stale-id', 'c1']);
 
       final result = storage.getClipsForDate(dateStr);
       expect(result.length, equals(2)); // stale ID skipped, no duplication
@@ -178,12 +190,7 @@ void main() {
       final clip3 = _makeClip('c', dateStr);
       storage.setClipsForTest({dateStr: [clip1, clip2, clip3]});
 
-      // Only reorder a and c, missing b
-      try {
-        await storage.reorderClips(dateStr, ['c', 'a']);
-      } catch (_) {
-        // Expected in unit test context; verify in-memory state
-      }
+      await storage.reorderClips(dateStr, ['c', 'a']);
 
       final result = storage.getClipsForDate(dateStr);
       expect(result.length, equals(3));
@@ -194,26 +201,14 @@ void main() {
       final dateStr = '2026-02-01';
       storage.setClipsForTest({dateStr: []});
 
-      // Empty list will proceed to reorder logic (list is not null)
-      // and will call _saveMetadata(), which may fail in unit test
-      try {
-        await storage.reorderClips(dateStr, ['x', 'y', 'z']);
-      } catch (_) {
-        // Expected: _saveMetadata() fails in unit test context
-      }
+      await storage.reorderClips(dateStr, ['x', 'y', 'z']);
 
       final result = storage.getClipsForDate(dateStr);
       expect(result.length, equals(0));
     });
 
     test('no-op on non-existent date', () async {
-      // Should not throw (early return when list is null)
-      try {
-        await storage.reorderClips('2099-12-31', ['x', 'y']);
-      } catch (_) {
-        // Not expected here since non-existent date returns early
-        rethrow;
-      }
+      await storage.reorderClips('2099-12-31', ['x', 'y']);
     });
   });
 }

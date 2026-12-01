@@ -190,6 +190,7 @@ void main() {
     // catches a regression where the Progress wall/adherence go stale mid-session.
     final container =
         ProviderScope.containerOf(tester.element(find.byType(CheckinScreen)));
+    container.listen(allCheckinsProvider, (_, _) {});
     expect(await container.read(allCheckinsProvider.future), isEmpty);
 
     await tester.tap(find.widgetWithText(ChoiceChip, 'Did it'));

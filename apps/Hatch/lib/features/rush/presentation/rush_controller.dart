@@ -15,14 +15,14 @@ import '../domain/rush_ghost.dart';
 /// [RushController.advance].
 enum RushPhase { assembling, prompt, sweep, teach, done, empty }
 
-/// Drives one Hatch Rush round against the real engine. Every answer is
-/// recorded (and persisted) through [EngineService] the moment it lands, so
-/// killing the app mid-round loses only the current prompt; a fresh launch
-/// simply assembles a fresh round (the engine's requeue debts survive in its
-/// snapshot and lead the next round, law 8).
+/// Drives one Hatch Rush round over [EngineService] and mastery_core's
+/// [RoundCursor]. Every answer is persisted through [EngineService] the moment
+/// it lands, and round sequencing (requeues preserving AskDirection,
+/// prerequisite probes, and personalized MotorBaseline speed tiers) stays in
+/// mastery_core.
 ///
 /// Time flows only through package:clock and is used solely for the ghost
-/// race and the stored best run — it is never surfaced as a clock, countdown
+/// race and the stored best run; it is never surfaced as a clock, countdown
 /// or visible number anywhere (refuse-list).
 class RushController extends ChangeNotifier {
   RushController({
@@ -49,8 +49,7 @@ class RushController extends ChangeNotifier {
   final AnswerStopwatch _stopwatch = AnswerStopwatch();
 
   RushPhase _phase = RushPhase.assembling;
-  final List<RoundEventSpec> _queue = [];
-  int _index = 0;
+  RoundCursor? _cursor;
   int _target = 0;
   int _hatched = 0;
   final List<int> _cumulativeMs = [];
@@ -65,14 +64,14 @@ class RushController extends ChangeNotifier {
 
   RushPhase get phase => _phase;
 
-  RoundEventSpec? get current => _index < _queue.length ? _queue[_index] : null;
+  RoundEventSpec? get current => _cursor?.current;
 
   /// Eggs hatched so far (correct retrievals). Fills the event dots and the
-  /// caterpillar — position in the round, NOT a timer.
+  /// caterpillar: position in the round, NOT a timer.
   int get hatched => _hatched;
 
-  /// Total eggs this round owes: the assembled size, plus any stale requeue
-  /// debt swept in at the end (law-8 closure).
+  /// Total eggs this round owes: the assembled size, plus any prerequisite
+  /// probes or stale requeue debts swept in at the end (law-8 closure).
   int get target => _target;
 
   RushGhost? get ghost => _ghost;
@@ -86,7 +85,7 @@ class RushController extends ChangeNotifier {
   List<int> get cumulativeMs => List.unmodifiable(_cumulativeMs);
 
   /// Prompt orientation respects the asked direction (a reversed ask shows
-  /// b×a — the twin ordering, law 4).
+  /// bxa, the twin ordering, law 4).
   int get promptA {
     final spec = current;
     if (spec == null) return 0;
@@ -108,16 +107,15 @@ class RushController extends ChangeNotifier {
 
   /// The ghost's live track position, or null on a first run (solo race).
   /// Pace-matched against the CURRENT [_target], so a round that grows
-  /// mid-flight (law-8 leftovers swept in at the end) stretches the ghost
-  /// with it rather than handing the child a race she cannot lose.
+  /// mid-flight stretches the ghost with it rather than handing the child a
+  /// race she cannot lose.
   double? get ghostProgress => _ghost?.progressAtFor(elapsedMs, _target);
 
   /// Assembles a bee round and opens the race. Also serves as the instant
-  /// "again?" restart — it re-reads the best run so the ghost the child just
+  /// "again?" restart: it re-reads the best run so the shadow the child just
   /// set immediately races the next round.
   Future<void> begin() async {
-    _queue.clear();
-    _index = 0;
+    _cursor = null;
     _target = 0;
     _hatched = 0;
     _cumulativeMs.clear();
@@ -126,14 +124,14 @@ class RushController extends ChangeNotifier {
     _outcome = null;
     _recording = false;
 
-    final round = _engine.assembleRound(RoundIntent.bee);
-    if (round.events.length < minRoundEvents) {
+    final cursor = _engine.startRound(RoundIntent.bee);
+    if (cursor.events.length < minRoundEvents) {
       _phase = RushPhase.empty;
       _notify();
       return;
     }
-    _queue.addAll(round.events);
-    _target = _queue.length;
+    _cursor = cursor;
+    _target = cursor.events.length;
     final best = await _bestStore.read(_engine.profileId);
     _ghost = best == null || best.isEmpty ? null : RushGhost(best);
     _startedAt = clock.now();
@@ -143,37 +141,51 @@ class RushController extends ChangeNotifier {
     _notify();
   }
 
-  /// First numpad key marks latency (prompt→first keypress, engine law 3).
+  /// First numpad key marks latency (prompt->first keypress, engine law 3).
   void onFirstKey() => _stopwatch.keyPressed();
 
   /// Records the answer against the real engine, then hands the screen a
-  /// sweep (correct) or a teach moment (wrong). A miss transfers the egg's
-  /// obligation to a re-ask appended to the queue — the round cannot
-  /// complete until every miss has been re-retrieved (law 8).
+  /// sweep (correct) or a teach moment (wrong). The [RoundCursor] appends
+  /// typed re-asks on misses and inserts prerequisite probes on chronic misses.
   Future<void> submit(int answer) async {
     if (_phase != RushPhase.prompt || _recording) return;
-    final spec = current;
-    if (spec == null) return;
+    final cursor = _cursor;
+    final spec = cursor?.current;
+    if (cursor == null || spec == null) return;
     _recording = true;
     final latency = _stopwatch.firstKeyLatencyMs;
     final correct = answer == spec.fact.product;
-    await _engine.record(
-      AnswerEvent(
-        fact: spec.fact,
-        direction: spec.direction,
-        kind: spec.kind,
-        rung: spec.rung,
-        correct: correct,
-        latencyMs: latency,
-        production: true,
-        at: clock.now(),
-      ),
+    final now = clock.now();
+    late final RecordResult result;
+    try {
+      result = await _engine.record(
+        AnswerEvent(
+          fact: spec.fact,
+          direction: spec.direction,
+          kind: spec.kind,
+          rung: spec.rung,
+          correct: correct,
+          latencyMs: latency,
+          production: true,
+          at: now,
+        ),
+      );
+    } finally {
+      _recording = false;
+    }
+    final delta = cursor.onAnswerRecorded(
+      _engine.engine,
+      answered: spec,
+      result: result,
+      correct: correct,
+      now: now,
     );
-    _recording = false;
+    _target += delta;
     if (correct) {
       _cumulativeMs.add(elapsedMs);
       _hatched++;
-      _sweepTier = _tierFor(latency);
+      final tier = latency == null ? SpeedTier.medium : result.speedTier;
+      _sweepTier = SweepTier.fromSpeedTier(tier);
       _phase = RushPhase.sweep;
       _playCue(SoundCue.settle);
       _playCue(switch (_sweepTier) {
@@ -184,7 +196,6 @@ class RushController extends ChangeNotifier {
     } else {
       _teach = ShortfallOverflow(a: promptA, b: promptB, answer: answer);
       _teachRung = spec.rung;
-      _queue.add(_reAskSpec(spec.fact, spec.direction));
       _phase = RushPhase.teach;
       _playCue(SoundCue.miss);
     }
@@ -195,22 +206,16 @@ class RushController extends ChangeNotifier {
   /// to the next prompt or closes the round once no requeue debt remains.
   Future<void> advance() async {
     if (_phase != RushPhase.sweep && _phase != RushPhase.teach) return;
+    final cursor = _cursor;
+    if (cursor == null) return;
     _teach = null;
-    _index++;
-    if (_index >= _queue.length) {
-      // Defensive closure: debts the assembler could not seat this round
-      // (e.g. restored ones beyond the size cap) still re-ask before the
-      // round may complete. Their direction is the engine's to know; forward
-      // is the honest default for a debt older than this round.
-      final leftovers = _engine.engine.pendingRequeues;
-      if (leftovers.isEmpty) {
-        await _finish();
-        return;
-      }
-      for (final fact in leftovers) {
-        _queue.add(_reAskSpec(fact, AskDirection.forward));
-      }
-      _target += leftovers.length;
+    final before = cursor.events.length;
+    final next = cursor.advance(_engine.engine, now: clock.now());
+    final added = cursor.events.length - before;
+    if (added > 0) _target += added;
+    if (next == null) {
+      await _finish();
+      return;
     }
     _phase = RushPhase.prompt;
     _stopwatch.promptShown();
@@ -218,28 +223,6 @@ class RushController extends ChangeNotifier {
   }
 
   Future<void> again() => begin();
-
-  /// A miss demotes the fact's rung (law 5), so the re-ask presents at the
-  /// rung the engine holds NOW, not the one that was missed.
-  RoundEventSpec _reAskSpec(Fact fact, AskDirection direction) {
-    final cell = _engine.samplerView()[fact];
-    return RoundEventSpec(
-      fact: fact,
-      direction: direction,
-      kind: EventKind.bee,
-      rung: cell?.rung ?? Rung.labeled,
-      choiceDistractors: const [],
-    );
-  }
-
-  /// Juice never throttles expert tempo: quicker answers earn the shorter
-  /// sweep (the tiers match the pre-rendered sweep clips).
-  SweepTier _tierFor(int? latencyMs) {
-    if (latencyMs == null) return SweepTier.medium;
-    if (latencyMs <= 1500) return SweepTier.fast;
-    if (latencyMs <= 2600) return SweepTier.medium;
-    return SweepTier.slow;
-  }
 
   Future<void> _finish() async {
     final run = RushGhost(_cumulativeMs);

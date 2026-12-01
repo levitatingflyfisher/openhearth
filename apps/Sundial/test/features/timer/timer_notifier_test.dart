@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/timer/data/active_timer_store.dart';
 import 'package:sundial/features/timer/domain/timer_state.dart';
 import 'package:sundial/features/timer/presentation/timer_notifier.dart';
 import 'package:fpdart/fpdart.dart';
@@ -200,17 +201,10 @@ void main() {
     });
   });
 
-  // Two independent stop paths exist in production: the native MethodChannel
-  // push (main.dart -> stopAndSave(fromNative: true)) and the 1s
-  // SharedPreferences-flag ticker (timer_notifier.dart). Both can fire for
-  // the same tap. Without an in-flight latch each call passes the state
-  // guard (state only becomes Idle after several awaits) and persists its
-  // own duplicate session — or, in the reverse interleaving, the loser
-  // throws an uncaught StateError inside the ticker callback.
-  group('TimerNotifier concurrent stop', () {
+  group('TimerNotifier authoritative store & native transitions', () {
     test(
-        'two overlapping stopAndSave calls save exactly one session '
-        'and neither throws', () async {
+        'duplicate native stopped event for the same revision saves exactly '
+        'one session', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final db = AppDatabase(NativeDatabase.memory());
@@ -223,27 +217,110 @@ void main() {
       final notifier = container.read(timerProvider.notifier);
       await notifier.start();
 
-      // Fire both stop paths WITHOUT awaiting between them, exactly as the
-      // native push and the ticker can interleave in production.
-      final f1 = notifier.stopAndSave(fromNative: true);
-      final f2 = notifier.stopAndSave();
-      // Neither future may throw (guards against the reverse-interleaving
-      // StateError); a count-only assertion would green-light a fix that
-      // still throws on the losing path.
-      final results = await Future.wait([f1, f2]);
-      final sessions = [
-        for (final r in results) r.getOrElse((f) => fail('save failed: $f')),
-      ];
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final stoppedJson = ActiveTimerRecord(
+        status: ActiveTimerStatus.stopped,
+        profileId: kEveryoneProfileId,
+        startedAtMs: nowMs - 900000,
+        pausedAtMs: null,
+        stoppedAtMs: nowMs,
+        accumulatedSecs: 900,
+        revision: 2,
+      ).toJsonString();
 
-      expect(sessions[0].id, sessions[1].id,
-          reason: 'both stop paths must resolve to the SAME saved session');
+      await Future.wait([
+        notifier.onNativeStateEvent(stoppedJson),
+        notifier.onNativeStateEvent(stoppedJson),
+      ]);
+
       final rows = await db.select(db.sessions).get();
       expect(rows, hasLength(1),
-          reason: 'concurrent stop paths must not double-save the session');
+          reason: 'duplicate delivery of the same stop revision must not double-save');
+      expect(rows.single.durationSecs, 900);
+      expect(rows.single.endTime, nowMs);
     });
 
-    test('a legitimate stop after a fresh start is not served a stale future',
+    test(
+        'lockscreen stop persisted hours ago logs exact pre-stop duration on '
+        'cold reopen (never post-stop hours)', () async {
+      final sixHoursAgo = DateTime.now()
+          .subtract(const Duration(hours: 6))
+          .millisecondsSinceEpoch;
+      final stoppedAt = sixHoursAgo + const Duration(minutes: 45).inMilliseconds;
+      final stoppedRecord = ActiveTimerRecord(
+        status: ActiveTimerStatus.stopped,
+        profileId: 'default',
+        startedAtMs: sixHoursAgo,
+        pausedAtMs: null,
+        stoppedAtMs: stoppedAt,
+        accumulatedSecs: 45 * 60,
+        revision: 4,
+      );
+      SharedPreferences.setMockInitialValues({
+        ActiveTimerStore.stateKey: stoppedRecord.toJsonString(),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final db = AppDatabase(NativeDatabase.memory());
+      final container = ProviderContainer(overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWith((_) => db),
+      ]);
+      addTearDown(container.dispose);
+
+      container.read(timerProvider);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      final rows = await db.select(db.sessions).get();
+      expect(rows, hasLength(1));
+      expect(rows.single.startTime, sixHoursAgo);
+      expect(rows.single.endTime, stoppedAt);
+      expect(rows.single.durationSecs, 45 * 60);
+      expect(ActiveTimerStore(prefs).read().status, ActiveTimerStatus.idle);
+    });
+
+    test('native pause and resume events adopt exact canonical native timestamps',
         () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final db = AppDatabase(NativeDatabase.memory());
+      final container = ProviderContainer(overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWith((_) => db),
+      ]);
+      addTearDown(container.dispose);
+
+      final notifier = container.read(timerProvider.notifier);
+      await notifier.start();
+
+      final nativePause = ActiveTimerRecord(
+        status: ActiveTimerStatus.paused,
+        profileId: kEveryoneProfileId,
+        startedAtMs: 1700000000000,
+        pausedAtMs: 1700000420000,
+        stoppedAtMs: null,
+        accumulatedSecs: 420,
+        revision: 2,
+      );
+      await notifier.onNativeStateEvent(nativePause.toJsonString());
+      final paused = container.read(timerProvider) as TimerPaused;
+      expect(paused.accumulated.inSeconds, 420);
+
+      final nativeResume = ActiveTimerRecord(
+        status: ActiveTimerStatus.running,
+        profileId: kEveryoneProfileId,
+        startedAtMs: 1700001000000,
+        pausedAtMs: null,
+        stoppedAtMs: null,
+        accumulatedSecs: 420,
+        revision: 3,
+      );
+      await notifier.onNativeStateEvent(nativeResume.toJsonString());
+      final running = container.read(timerProvider) as TimerRunning;
+      expect(running.startTime.millisecondsSinceEpoch, 1700001000000);
+      expect(running.accumulated.inSeconds, 420);
+    });
+
+    test('a second start/stop cycle persists a new session cleanly', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final db = AppDatabase(NativeDatabase.memory());
@@ -261,9 +338,7 @@ void main() {
       final second = (await notifier.stopAndSave())
           .getOrElse((f) => fail('save failed: $f'));
 
-      expect(second.id, isNot(first.id),
-          reason: 'a second start/stop cycle must persist a NEW session, '
-              'not replay the previous stop');
+      expect(second.id, isNot(first.id));
       final rows = await db.select(db.sessions).get();
       expect(rows, hasLength(2));
     });

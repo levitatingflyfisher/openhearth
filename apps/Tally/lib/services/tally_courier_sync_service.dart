@@ -2,19 +2,49 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:oh_courier/oh_courier.dart';
+import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 
 import '../models/receipt.dart';
 import 'hledger_exporter.dart';
 
+/// Thrown when an encrypted Courier bundle cannot be built because the user
+/// has not configured a persistent household recovery phrase or master key.
+class CourierIdentityUnavailableException implements Exception {
+  const CourierIdentityUnavailableException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'CourierIdentityUnavailableException: $message';
+}
+
+/// Persistent household encryption key and Ed25519 device signing identity for
+/// Tally's offline Courier bundle export.
+class TallyCourierCredentials {
+  const TallyCourierCredentials({
+    required this.familyKey,
+    required this.identity,
+  });
+
+  final HearthKey familyKey;
+  final DeviceIdentity identity;
+}
+
 /// Offline encrypted OpenHearth Courier bundle built from Tally receipts using
 /// [HledgerCrdtStore] + Ed25519 [SignedOp] + AES-256-GCM [EncryptedOp].
+///
+/// Note: Glean imports verified plain-text `.journal` files produced by
+/// [HledgerExporter]. Courier bundles carry encrypted CRDT operations for
+/// household key holders using `TallyCourierSyncService.ingestEncryptedBundle`.
 class TallyCourierBundle {
   const TallyCourierBundle({
     required this.receiptCount,
     required this.signedOpCount,
     required this.stateHash,
     required this.mailboxId,
+    required this.devicePubB64,
     required this.envelopes,
     required this.ohbkSnapshotJson,
     required this.bundleJson,
@@ -24,6 +54,7 @@ class TallyCourierBundle {
   final int signedOpCount;
   final String stateHash;
   final String mailboxId;
+  final String devicePubB64;
   final List<EncryptedOp> envelopes;
   final String ohbkSnapshotJson;
   final String bundleJson;
@@ -35,24 +66,107 @@ class TallyCourierBundle {
 /// Ghost-tier OpenHearth Courier CRDT exporter for Tally.
 ///
 /// Converts scanned [Receipt] records into Ed25519-signed `tally.receipt` and
-/// balanced zero-sum `glean.tx` causal operations inside [HledgerCrdtStore],
-/// encrypts each op with [HearthKey] (AES-256-GCM), and exports a self-contained
-/// `.ohbk` + Courier envelope bundle for deterministic sync into Glean and
-/// spouse iPhone Safari PWAs with ZERO `android.permission.INTERNET`.
+/// balanced zero-sum `glean.tx` causal operations inside [HledgerCrdtStore]
+/// using [HledgerExporter.buildBalancedPostings], then encrypts each operation
+/// under a persistent household [HearthKey] (AES-256-GCM) signed by a
+/// persistent [DeviceIdentity].
+///
+/// Direct Glean ingestion uses verified `.journal` files from
+/// [HledgerExporter]; Courier bundles require a configured household recovery
+/// phrase and never mint throwaway ephemeral keys.
 class TallyCourierSyncService {
   const TallyCourierSyncService._();
 
-  /// Builds a deterministic [HledgerCrdtStore] and AES-256-GCM encrypted
-  /// Courier bundle from [receipts].
+  static final Ed25519 _ed25519 = Ed25519();
+
+  /// Resolves the persistent household [HearthKey] and persistent Ed25519
+  /// [DeviceIdentity] from [keyStore] (BIP39 recovery phrase via
+  /// [HearthKey.fromHouseholdSeed]) or the active [masterEncryptionKey] from
+  /// `authNotifierProvider`.
   ///
-  /// Every `glean.tx` posting list is verified zero-sum by [HledgerCrdtStore.ingest]
-  /// before encryption. When [dropDirectory] is supplied, writes every encrypted
-  /// envelope atomically through [FolderBridgeTransport] (zero network sockets).
+  /// Fails closed with [CourierIdentityUnavailableException] when no household
+  /// key is configured on this device.
+  static Future<TallyCourierCredentials> resolvePersistentCredentials({
+    required SecureKeyStore keyStore,
+    Uint8List? masterEncryptionKey,
+    String appDomain = 'tally',
+  }) async {
+    HearthKey? familyKey;
+    final phrase = await keyStore.readMnemonic();
+    if (phrase != null && phrase.trim().isNotEmpty) {
+      final seed64 = await OpenHearthMnemonic.deriveSeed(phrase.trim());
+      familyKey = await HearthKey.fromHouseholdSeed(
+        seed64,
+        appDomain: appDomain,
+      );
+    } else if (masterEncryptionKey != null &&
+        masterEncryptionKey.length == 32) {
+      final derived = await KeyDerivation.deriveKey(
+        masterEncryptionKey,
+        domain: 'openhearth.$appDomain.courier.v1',
+      );
+      familyKey = HearthKey(derived);
+    }
+
+    if (familyKey == null) {
+      throw const CourierIdentityUnavailableException(
+        'Set up your 12-word household recovery phrase in Settings > '
+        'Encrypted backup before exporting an encrypted Courier bundle.',
+      );
+    }
+
+    final deviceId = await ensureDeviceId(keyStore);
+    final identity = await derivePersistentDeviceIdentity(
+      familyKey: familyKey,
+      deviceId: deviceId,
+    );
+    return TallyCourierCredentials(
+      familyKey: familyKey,
+      identity: identity,
+    );
+  }
+
+  /// Deterministically derives a persistent Ed25519 [DeviceIdentity] bound to
+  /// this device's stored [deviceId] and household [familyKey].
+  static Future<DeviceIdentity> derivePersistentDeviceIdentity({
+    required HearthKey familyKey,
+    required String deviceId,
+  }) async {
+    if (deviceId.trim().isEmpty) {
+      throw ArgumentError.value(deviceId, 'deviceId', 'must not be empty');
+    }
+    final material = Uint8List.fromList([
+      ...familyKey.masterBytes,
+      ...utf8.encode('|$deviceId'),
+    ]);
+    final seed32 = await KeyDerivation.deriveKey(
+      material,
+      domain: 'openhearth.tally.courier.device-ed25519.v1',
+    );
+    final keyPair = await _ed25519.newKeyPairFromSeed(seed32);
+    final pub = await keyPair.extractPublicKey();
+    final shortId = deviceId.length >= 8 ? deviceId.substring(0, 8) : deviceId;
+    return DeviceIdentity(
+      label: 'Tally-$shortId',
+      keyPair: keyPair,
+      pubBytes: Uint8List.fromList(pub.bytes),
+    );
+  }
+
+  /// Builds a deterministic [HledgerCrdtStore] and AES-256-GCM encrypted
+  /// Courier bundle from [receipts] using an explicit persistent [familyKey]
+  /// and [identity].
+  ///
+  /// Every `glean.tx` posting list is generated by
+  /// [HledgerExporter.buildBalancedPostings] and verified zero-sum by
+  /// [HledgerCrdtStore.ingest] before encryption. When [dropDirectory] is
+  /// supplied, writes every encrypted envelope atomically through
+  /// [FolderBridgeTransport] (zero network sockets).
   static Future<TallyCourierBundle> buildEncryptedBundle({
     required List<Receipt> receipts,
+    required HearthKey familyKey,
+    required DeviceIdentity identity,
     HledgerExportOptions options = const HledgerExportOptions(),
-    HearthKey? familyKey,
-    DeviceIdentity? identity,
     int epoch = 1,
     Directory? dropDirectory,
   }) async {
@@ -63,9 +177,7 @@ class TallyCourierSyncService {
         return a.id.compareTo(b.id);
       });
 
-    final activeKey = familyKey ?? HearthKey.generate();
-    final activeIdentity = identity ?? await DeviceIdentity.generate('Tally');
-    final epochKeys = await activeKey.deriveEpoch(epoch);
+    final epochKeys = await familyKey.deriveEpoch(epoch);
     final store = HledgerCrdtStore();
     final signedOps = <SignedOp>[];
 
@@ -78,7 +190,7 @@ class TallyCourierSyncService {
 
       // 1. Signed tally.receipt CRDT operation
       final rcptOp = await SignedOp.create(
-        identity: activeIdentity,
+        identity: identity,
         epoch: epoch,
         kind: 'tally.receipt',
         hlcMs: receiptHlc,
@@ -102,10 +214,17 @@ class TallyCourierSyncService {
       }
       signedOps.add(rcptOp);
 
-      // 2. Signed balanced zero-sum glean.tx CRDT operation
-      final postings = _balancedPostingsForReceipt(receipt, options: options);
+      // 2. Signed balanced zero-sum glean.tx CRDT operation using canonical
+      // HledgerExporter posting math.
+      final postings = [
+        for (final posting in HledgerExporter.buildBalancedPostings(
+          receipt,
+          options: options,
+        ))
+          posting.toCourierMap(),
+      ];
       final txOp = await SignedOp.create(
-        identity: activeIdentity,
+        identity: identity,
         epoch: epoch,
         kind: 'glean.tx',
         hlcMs: receiptHlc + 1,
@@ -127,7 +246,7 @@ class TallyCourierSyncService {
 
     final envelopes = <EncryptedOp>[];
     for (final op in signedOps) {
-      envelopes.add(await activeKey.encryptOp(op, epochOverride: epoch));
+      envelopes.add(await familyKey.encryptOp(op, epochOverride: epoch));
     }
 
     final stateHash = await store.stateHash();
@@ -138,6 +257,7 @@ class TallyCourierSyncService {
       'generator': 'OpenHearth Tally Courier',
       'epoch': epoch,
       'mailbox_id': epochKeys.mailboxId,
+      'device_pub': identity.pubB64,
       'receipt_count': active.length,
       'signed_op_count': signedOps.length,
       'state_hash': stateHash,
@@ -175,6 +295,7 @@ class TallyCourierSyncService {
       signedOpCount: signedOps.length,
       stateHash: stateHash,
       mailboxId: epochKeys.mailboxId,
+      devicePubB64: identity.pubB64,
       envelopes: List.unmodifiable(envelopes),
       ohbkSnapshotJson: ohbkSnapshot,
       bundleJson: bundleJson,
@@ -182,7 +303,7 @@ class TallyCourierSyncService {
   }
 
   /// Decrypts and replays an encrypted Courier bundle into a fresh
-  /// [HledgerCrdtStore] (used by Glean / spouse PWA ingest & unit verification).
+  /// [HledgerCrdtStore] using the household's matching [familyKey].
   static Future<HledgerCrdtStore> ingestEncryptedBundle({
     required String bundleJson,
     required HearthKey familyKey,
@@ -200,144 +321,6 @@ class TallyCourierSyncService {
       }
     }
     return store;
-  }
-
-  static List<Map<String, Object?>> _balancedPostingsForReceipt(
-    Receipt receipt, {
-    required HledgerExportOptions options,
-  }) {
-    final postings = <Map<String, Object?>>[];
-    if (receipt.lineItems.isEmpty) {
-      final base = receipt.totalCents - receipt.taxCents - receipt.tipCents;
-      if (!options.allocateTaxProportionally && receipt.taxCents != 0) {
-        if (base != 0) {
-          postings.add({
-            'account': receipt.primaryCategory,
-            'amount_cents': base,
-          });
-        }
-        postings.add({
-          'account': ExpenseCategories.salesTax,
-          'amount_cents': receipt.taxCents,
-        });
-        if (receipt.tipCents != 0) {
-          postings.add({
-            'account': receipt.primaryCategory,
-            'amount_cents': receipt.tipCents,
-          });
-        }
-      } else {
-        postings.add({
-          'account': receipt.primaryCategory,
-          'amount_cents': receipt.totalCents,
-        });
-      }
-      postings.add({
-        'account': receipt.paymentAccount,
-        'amount_cents': -receipt.totalCents,
-      });
-      return postings;
-    }
-
-    final byCategory = <String, int>{};
-    for (final item in receipt.lineItems) {
-      byCategory.update(
-        item.category,
-        (prev) => prev + item.totalCents,
-        ifAbsent: () => item.totalCents,
-      );
-    }
-    final sortedCategories = byCategory.keys.toList()..sort();
-    var runningDebits = 0;
-
-    if (options.allocateTaxProportionally && receipt.taxCents != 0) {
-      final taxMap = _allocateTax(receipt.taxCents, byCategory, sortedCategories);
-      for (final cat in sortedCategories) {
-        final combined = byCategory[cat]! + (taxMap[cat] ?? 0);
-        runningDebits += combined;
-        postings.add({'account': cat, 'amount_cents': combined});
-      }
-    } else {
-      for (final cat in sortedCategories) {
-        final amount = byCategory[cat]!;
-        runningDebits += amount;
-        postings.add({'account': cat, 'amount_cents': amount});
-      }
-      if (receipt.taxCents != 0) {
-        runningDebits += receipt.taxCents;
-        postings.add({
-          'account': ExpenseCategories.salesTax,
-          'amount_cents': receipt.taxCents,
-        });
-      }
-    }
-
-    if (receipt.tipCents != 0) {
-      runningDebits += receipt.tipCents;
-      postings.add({
-        'account': receipt.primaryCategory,
-        'amount_cents': receipt.tipCents,
-      });
-    }
-
-    final discrepancy = receipt.totalCents - runningDebits;
-    if (discrepancy != 0) {
-      runningDebits += discrepancy;
-      postings.add({
-        'account': ExpenseCategories.unitemized,
-        'amount_cents': discrepancy,
-      });
-    }
-
-    postings.add({
-      'account': receipt.paymentAccount,
-      'amount_cents': -runningDebits,
-    });
-    return postings;
-  }
-
-  static Map<String, int> _allocateTax(
-    int taxCents,
-    Map<String, int> weights,
-    List<String> keys,
-  ) {
-    final eligible = [
-      for (final k in keys)
-        if ((weights[k] ?? 0) > 0) k,
-    ];
-    if (eligible.isEmpty) {
-      return keys.isEmpty ? const {} : {keys.first: taxCents};
-    }
-    final totalWeight =
-        eligible.fold<int>(0, (acc, k) => acc + (weights[k] ?? 0));
-    if (totalWeight <= 0) {
-      return {eligible.first: taxCents};
-    }
-    final floors = <String, int>{};
-    final remainders = <String, double>{};
-    var allocated = 0;
-    for (final k in eligible) {
-      final exact = taxCents * (weights[k]! / totalWeight);
-      final floored = exact.truncate();
-      floors[k] = floored;
-      remainders[k] = (exact - floored).abs();
-      allocated += floored;
-    }
-    var leftover = taxCents - allocated;
-    final step = leftover >= 0 ? 1 : -1;
-    final byRem = List<String>.from(eligible)
-      ..sort((a, b) {
-        final cmp = remainders[b]!.compareTo(remainders[a]!);
-        return cmp != 0 ? cmp : a.compareTo(b);
-      });
-    var i = 0;
-    while (leftover != 0) {
-      final k = byRem[i % byRem.length];
-      floors[k] = floors[k]! + step;
-      leftover -= step;
-      i++;
-    }
-    return floors;
   }
 
   static String _isoDate(DateTime d) {

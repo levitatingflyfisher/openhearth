@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:furrow/core/storage/app_database.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/domain/habit_logic.dart';
 import 'package:furrow/shared/extensions/datetime_ext.dart';
@@ -24,21 +25,19 @@ Habit _habit({int mask = kDailyMask}) => Habit(
       targetValue: 1,
       weekdayMask: mask,
       colorValue: 0xFFB07A2E,
-      archived: false,
+      lifecycleState: HabitLifecycleState.active.name,
       sortOrder: 0,
       createdAt: 0,
       updatedAt: 0,
     );
 
-HabitMark _mark(DateTime d) => HabitMark(
-      id: 'h-${d.toDateDay()}',
+HabitEntry _mark(DateTime d) => DailyMarkEntry(DailyMark(
       habitId: 'h',
       dateDay: d.toDateDay(),
       value: 1,
-      completed: true,
       createdAt: 0,
       updatedAt: 0,
-    );
+    ));
 
 /// The old calendar-day streaks, as the reference the new ones must never
 /// fall below ("nothing earned is revoked" for this change).
@@ -69,7 +68,7 @@ int _calendarBest(Set<String> done) {
 void main() {
   final friday = DateTime(2026, 7, 17); // a Friday
 
-  List<HabitMark> monWedFriFor(int weeks, {required DateTime through}) => [
+  List<HabitEntry> monWedFriFor(int weeks, {required DateTime through}) => [
         for (var i = 0; i < weeks * 7; i++)
           if (_monWedFri.includesWeekday(
               DateTime(through.year, through.month, through.day - i).weekday))
@@ -127,7 +126,7 @@ void main() {
     final rng = Random(7);
     for (var trial = 0; trial < 300; trial++) {
       final mask = rng.nextInt(128);
-      final marks = <HabitMark>[];
+      final marks = <HabitEntry>[];
       for (var i = 0; i < 40; i++) {
         if (rng.nextDouble() < 0.6) {
           marks.add(_mark(DateTime(2026, 7, 17 - i)));

@@ -49,68 +49,53 @@ void main() {
 
       final envelope = decode(bytes);
       expect(envelope['app'], 'punctumtemporis');
-      expect(envelope['schemaVersion'], 2);
+      expect(envelope['schemaVersion'], SnapshotSerializer.schemaVersion);
       expect(DateTime.tryParse(envelope['createdAt'] as String), isNotNull,
           reason: 'preview/staleness copy needs the createdAt stamp');
       final payload = envelope['payload'] as Map<String, dynamic>;
       expect((payload['metadata'] as Map)['clips'], isNotEmpty);
       expect((payload['settings'] as Map)['theme_mode'], 2);
+      // Single-encoded canonical envelope: no duplicated top-level body.
+      expect(envelope.containsKey('metadata'), isFalse);
+      expect(envelope.containsKey('settings'), isFalse);
+      expect(envelope.containsKey('snapshotVersion'), isFalse);
     });
   });
 
-  group('dumpAll additive-keys law (old shipped parser compatibility)', () {
-    // The OLD shipped build's snapshot parser (pre-envelope
-    // backup_service.dart) had NO envelope branch. Its exact logic,
-    // reconstructed here verbatim: branch on `snapshotVersion`, else
-    // treat the WHOLE decoded map as raw metadata. New snapshots land in
-    // old builds via the shared vault directory, so dumpAll output must
-    // parse correctly under this logic forever.
-    ({Object? metadata, Object? settings}) oldShippedParse(Uint8List bytes) {
-      final decoded = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-      final metadata = decoded.containsKey('snapshotVersion')
-          ? decoded['metadata']
-          : decoded;
-      final settings = decoded['settings'];
-      return (metadata: metadata, settings: settings);
-    }
-
-    test('the OLD shipped parser reads correct metadata from new dumpAll',
+  group('dumpAll single-encoded canonical envelope + legacy read compat', () {
+    test('dumpAll does not duplicate metadata or settings at top level',
         () async {
       final bytes = await serializer(
-        metadata: {'marker': 'must-survive-downgrade'},
+        metadata: {'marker': 'single-payload-only'},
         settings: {'theme_mode': 2},
       ).dumpAll();
 
-      final parsed = oldShippedParse(bytes);
-      final metadata = parsed.metadata;
-      expect(metadata, isA<Map<String, dynamic>>(),
-          reason: 'old builds must not refuse new snapshots');
-      expect((metadata as Map<String, dynamic>)['marker'],
-          'must-survive-downgrade',
-          reason: 'old parser must NOT see envelope keys as metadata — '
-              'writing {app, schemaVersion, createdAt, payload} over '
-              'metadata.json destroys the journal index');
-      expect(metadata.containsKey('payload'), isFalse,
-          reason: 'envelope keys leaking into metadata is the exact bug');
-      expect((parsed.settings as Map<String, dynamic>)['theme_mode'], 2,
-          reason: 'old parser reads settings at top level');
+      final map = decode(bytes);
+      expect(map.keys.toSet(), {'app', 'schemaVersion', 'createdAt', 'payload'});
+      expect(map['schemaVersion'], 3);
+      final payload = map['payload'] as Map<String, dynamic>;
+      expect((payload['metadata'] as Map)['marker'], 'single-payload-only');
+      expect((payload['settings'] as Map)['theme_mode'], 2);
     });
 
-    test('dumpAll emits legacy top-level keys alongside the envelope keys',
-        () async {
-      final map = decode(await serializer(
-        metadata: {'marker': 'both-shapes'},
-        settings: {'theme_mode': 3},
-      ).dumpAll());
+    test('legacy v2 dual-key envelope still restores cleanly', () async {
+      final s = serializer();
+      final legacyDualKey = Uint8List.fromList(utf8.encode(jsonEncode({
+        'app': 'punctumtemporis',
+        'schemaVersion': 2,
+        'createdAt': '2026-06-01T00:00:00.000Z',
+        'payload': {
+          'metadata': {'marker': 'legacy-v2-envelope'},
+          'settings': {'theme_mode': 1},
+        },
+        'snapshotVersion': 2,
+        'metadata': {'marker': 'legacy-v2-envelope'},
+        'settings': {'theme_mode': 1},
+      })));
 
-      // Envelope keys (the NEW parser branches on schemaVersion first).
-      expect(map['app'], 'punctumtemporis');
-      expect(map['schemaVersion'], 2);
-      // Legacy composite keys (what the OLD parser branches on).
-      expect(map['snapshotVersion'], 2);
-      expect((map['metadata'] as Map<String, dynamic>)['marker'],
-          'both-shapes');
-      expect((map['settings'] as Map<String, dynamic>)['theme_mode'], 3);
+      await s.restoreAll(legacyDualKey);
+      expect(writtenMetadata['marker'], 'legacy-v2-envelope');
+      expect(appliedSettings!['theme_mode'], 1);
     });
   });
 
@@ -203,7 +188,7 @@ void main() {
       final s = serializer();
       final manifest = await s.describeBackup(await s.dumpAll());
       expect(manifest.appId, 'punctumtemporis');
-      expect(manifest.schemaVersion, 2);
+      expect(manifest.schemaVersion, SnapshotSerializer.schemaVersion);
       expect(manifest.createdAt, isNotNull);
     });
 

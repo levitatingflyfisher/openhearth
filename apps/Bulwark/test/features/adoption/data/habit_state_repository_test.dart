@@ -33,7 +33,7 @@ void main() {
       activatedAt: DateTime(2026, 1, 2, 7, 30),
       graduatedAt: null,
       triggerAnchorOverride: 'wake',
-      reminderEnabled: true,
+      forgotNudgeAckAt: DateTime(2026, 1, 3, 20, 0),
       createdAt: created,
     );
     await repo.upsert(s);

@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/sanctuary_backup/backup_config.dart';
+import 'package:glass/features/settings/domain/settings.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/weather/data/locations_repository.dart';
 import 'package:glass/features/weather/data/models.dart';
 import 'package:glass/features/weather/data/open_meteo_client.dart';
@@ -13,7 +16,6 @@ import 'package:glass/features/weather/data/weather_repository.dart';
 import 'package:glass/features/weather/domain/geo.dart';
 import 'package:glass/features/weather/presentation/locations_screen.dart';
 import 'package:glass/shared/theme/app_theme.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// Removing a place is a deliberate tap, so per the fleet delete ruling it
 /// does not ask first: it removes at once and offers an Undo that never
@@ -88,11 +90,9 @@ void main() {
             sortOrder: 0,
             createdAt: 0),
       ];
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
+        settingsProvider.overrideWithBuild((ref, _) => GlassSettings.initial),
         locationsRepositoryProvider.overrideWithValue(fake),
         weatherRepositoryProvider.overrideWithValue(_NoWeather(db)),
       ],
@@ -115,6 +115,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Berlin'), findsOneWidget);
     expect(find.text('Removed Berlin'), findsNothing);
+  });
+
+  testWidgets('afterGlassRestore cancels a live Undo bar on LocationsScreen',
+      (tester) async {
+    final fake = _FakeRepo(db)
+      ..rows = [
+        const SavedLocation(
+            id: 'b',
+            label: 'Berlin',
+            sublabel: null,
+            lat: 52.52,
+            lon: 13.41,
+            isCurrent: false,
+            sortOrder: 0,
+            createdAt: 0),
+      ];
+    late ProviderContainer container;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        settingsProvider.overrideWithBuild((ref, _) => GlassSettings.initial),
+        locationsRepositoryProvider.overrideWithValue(fake),
+        weatherRepositoryProvider.overrideWithValue(_NoWeather(db)),
+      ],
+      child: Consumer(builder: (context, ref, _) {
+        container = ProviderScope.containerOf(context);
+        return MaterialApp(theme: AppTheme.light, home: const LocationsScreen());
+      }),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Remove Berlin'));
+    await tester.pumpAndSettle();
+    expect(find.text('Removed Berlin'), findsOneWidget);
+
+    // Simulate backup restore firing its onAfterRestore hook.
+    final trigger = Provider<void>((ref) => afterGlassRestore(ref));
+    container.read(trigger);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Removed Berlin'), findsNothing);
+    expect(find.text('Undo'), findsNothing);
+    expect(container.read(locationsUndoControllerProvider).pending, isNull);
   });
 }
 

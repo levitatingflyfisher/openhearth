@@ -92,7 +92,12 @@ void main() {
 
   testWidgets('>= 20 relaxed picks names the streetwear archetype', (tester) async {
     await _seedLean(db, 22);
-    await db.readProgressDao.markRead('anonymous', 'hoodie', knewIt: false);
+    await db.readProgressDao.markRead(
+      'anonymous',
+      'hoodie',
+      knewIt: false,
+      curriculum: kCurriculumMenswearTutor,
+    );
     await tester.pumpWidget(_build(db));
     await tester.pumpAndSettle();
 

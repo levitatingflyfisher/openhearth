@@ -31,12 +31,15 @@ void main() {
 
   Uint8List bytes(String s) => Uint8List.fromList(s.codeUnits);
 
-  test('publish, fetch, ballot, and close over real HTTP', () async {
+  test('publish, fetch, ballot, and close over real HTTP with auth tokens',
+      () async {
     expect(await relay.fetchParty('p1'), isNull);
 
-    await relay.publishParty('p1', bytes('PARTY_BLOB'));
-    await relay.submitBallot('p1', 'b1', bytes('BALLOT_1'));
-    await relay.submitBallot('p1', 'b2', bytes('BALLOT_2'));
+    await relay.publishParty('p1', bytes('PARTY_BLOB'), adminToken: 'admin-1');
+    await relay.submitBallot('p1', 'b1', bytes('BALLOT_1'),
+        ballotToken: 'voter-1');
+    await relay.submitBallot('p1', 'b2', bytes('BALLOT_2'),
+        ballotToken: 'voter-2');
 
     final snap = (await relay.fetchParty('p1'))!;
     expect(String.fromCharCodes(snap.party), 'PARTY_BLOB');
@@ -44,7 +47,13 @@ void main() {
     expect(snap.ballots.keys, containsAll(['b1', 'b2']));
     expect(String.fromCharCodes(snap.ballots['b1']!), 'BALLOT_1');
 
-    await relay.close('p1');
+    // Wrong admin token cannot close.
+    await expectLater(
+      relay.close('p1', adminToken: 'wrong-token'),
+      throwsA(anything),
+    );
+
+    await relay.close('p1', adminToken: 'admin-1');
     expect((await relay.fetchParty('p1'))!.closed, isTrue);
   });
 }

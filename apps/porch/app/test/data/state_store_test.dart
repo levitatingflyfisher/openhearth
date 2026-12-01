@@ -300,6 +300,80 @@ void main() {
     blobs.bytes = blobs.bytes!.sublist(0, 8);
     await expectLater(store.load(), throwsA(isA<StateCorruptError>()));
   });
+
+  group('PR-1 concurrency and temp-file safety', () {
+    test('FileStateBlobStore cleans stray tmp once at init, never inside read',
+        () async {
+      // Stray temp files from a prior crash exist before the store starts.
+      final legacyTmp = File('${dir.path}/state.v1.enc.tmp');
+      final nonceTmp = File('${dir.path}/state.v1.enc.0.deadbeef.tmp');
+      await legacyTmp.writeAsBytes([1, 2, 3]);
+      await nonceTmp.writeAsBytes([4, 5, 6]);
+
+      final blobs = FileStateBlobStore(dir.path);
+      expect(legacyTmp.existsSync(), isFalse,
+          reason: 'startup init cleans legacy stray tmp');
+      expect(nonceTmp.existsSync(), isFalse,
+          reason: 'startup init cleans per-write stray tmp');
+
+      await blobs.write(Uint8List.fromList([9, 8, 7]));
+
+      // Simulate an in-flight temp file created after startup; read() must
+      // NEVER delete it out from under a concurrent writer.
+      final inFlight = File('${dir.path}/state.v1.enc.99.cafebabe.tmp');
+      await inFlight.writeAsBytes([1, 1, 1]);
+      expect(await blobs.read(), [9, 8, 7]);
+      expect(inFlight.existsSync(), isTrue,
+          reason: 'read() must never delete .tmp files');
+    });
+
+    test('concurrent FileStateBlobStore reads and writes never throw',
+        () async {
+      final blobs = FileStateBlobStore(dir.path);
+      await blobs.write(Uint8List.fromList([0]));
+      await Future.wait([
+        for (var i = 1; i <= 25; i++) ...[
+          blobs.write(Uint8List.fromList([i, i + 1, i + 2])),
+          blobs.read(),
+        ],
+      ]);
+      final finalBytes = await blobs.read();
+      expect(finalBytes, isNotNull);
+      expect(finalBytes, hasLength(3));
+    });
+
+    test('StateStore.update serializes concurrent mutations with zero lost '
+        'updates and recovers after a thrown error', () async {
+      final store = await makeStore();
+      await store.save(PorchState.initial());
+
+      // Fire 20 concurrent updates adding distinct custom tags.
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          store.update((state) {
+            state.settings.customTags.add('tag-$i');
+          }),
+      ]);
+
+      final loaded = (await store.load())!;
+      expect(loaded.settings.customTags, hasLength(20));
+      expect(loaded.settings.customTags.toSet(),
+          {for (var i = 0; i < 20; i++) 'tag-$i'});
+
+      // A failing update neither persists partial changes nor wedges the queue.
+      await expectLater(
+        store.update((state) {
+          state.profile.displayName = 'ShouldNotPersist';
+          throw StateError('boom');
+        }),
+        throwsStateError,
+      );
+      expect((await store.load())!.profile.displayName, '');
+
+      await store.update((state) => state.profile.displayName = 'Recovered');
+      expect((await store.load())!.profile.displayName, 'Recovered');
+    });
+  });
 }
 
 /// Minimal in-memory [StateBlobStore] standing in for the file / localStorage

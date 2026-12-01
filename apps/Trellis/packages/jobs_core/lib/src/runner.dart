@@ -127,8 +127,9 @@ class JobRunner {
       // included, because that is what the user actually waited.
       eta.addSample(now() - unitStart);
 
-      await store.saveCheckpoint(jobId, task.checkpoint(), unit + 1);
-      job = job.copyWith(checkpoint: task.checkpoint(), doneUnits: unit + 1);
+      final checkpoint = task.checkpoint();
+      await store.saveCheckpoint(jobId, checkpoint, unit + 1);
+      job = job.copyWith(checkpoint: checkpoint, doneUnits: unit + 1);
       onProgress?.call(JobProgress(
         doneUnits: job.doneUnits,
         totalUnits: job.totalUnits,

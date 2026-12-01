@@ -1,8 +1,9 @@
-const CACHE = 'openhearth-folio-v1';
+const CACHE = 'openhearth-folio-v2';
 const ASSETS = [
   './',
   'index.html',
   'style.css',
+  '../shared/ohbk.js',
   'app.js',
   'manifest.webmanifest',
   'icon.svg',

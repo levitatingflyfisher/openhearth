@@ -19,12 +19,11 @@ class ParsedSnapshot {
 }
 
 /// PT's vault-snapshot codec on the fleet-standard [BackupEnvelope]
-/// (C2-backup): new snapshots are wrapped `{app, schemaVersion, createdAt,
-/// payload: {metadata, settings}}` instead of the hand-rolled composite the
-/// app used to write. Reading stays tolerant forever — both legacy on-disk
-/// shapes (the v2 composite `{snapshotVersion, metadata, settings}` and the
-/// original raw metadata map) keep restoring, because a format migration
-/// must never orphan an existing rollback point.
+/// (C2-backup): new snapshots are single-encoded as `{app, schemaVersion,
+/// createdAt, payload: {metadata, settings}}` without duplicating payload
+/// bodies at top level. Reading stays backward-compatible with every older
+/// generation: v2 dual-key envelopes, legacy v2 composites
+/// `{snapshotVersion, metadata, settings}`, and original raw metadata maps.
 ///
 /// File/prefs plumbing is injected as callbacks: [BackupService] stays the
 /// owner of where metadata lives and how settings are applied; this class
@@ -40,39 +39,28 @@ class SnapshotSerializer
 
   static const String appId = 'punctumtemporis';
 
-  /// The composite (metadata + settings) snapshot generation — the same
-  /// "2" the legacy `snapshotVersion` field carried, now as the envelope's
-  /// `schemaVersion`.
-  static const int schemaVersion = 2;
+  /// Current canonical single-payload envelope generation.
+  /// - v1: raw metadata map (no envelope, no settings)
+  /// - v2: legacy composite or dual-key envelope
+  /// - v3: canonical single-payload BackupEnvelope (no duplicated top-level body)
+  static const int schemaVersion = 3;
 
   final Future<Map<String, Object?>> Function() readMetadata;
   final Future<Map<String, Object?>> Function() dumpSettings;
   final Future<void> Function(Map<String, dynamic> metadata) writeMetadata;
   final Future<void> Function(Map<String, dynamic> settings) applySettings;
 
-  /// Additive-keys law: new snapshots carry the fleet envelope keys AND
-  /// the legacy v2 composite keys (`snapshotVersion`/`metadata`/
-  /// `settings`) at top level. The OLD shipped build's snapshot parser
-  /// has no envelope branch — it branches on `snapshotVersion`, else
-  /// treats the whole map as raw metadata, so an envelope-only snapshot
-  /// would make it write `{app, schemaVersion, createdAt, payload}`
-  /// garbage over `metadata.json`. Emitting both shapes means the old
-  /// parser sees exactly the legacy composite it expects, while [parse]
-  /// branches on the envelope keys first.
+  /// Encodes metadata and settings once in the canonical [BackupEnvelope].
   @override
   Future<Uint8List> dumpAll() async {
     final metadata = await readMetadata();
     final settings = await dumpSettings();
-    final envelope = jsonDecode(utf8.decode(BackupEnvelope.wrap(
+    return BackupEnvelope.wrap(
       appId: appId,
       schemaVersion: schemaVersion,
       createdAt: DateTime.now(),
       payload: {'metadata': metadata, 'settings': settings},
-    ))) as Map<String, dynamic>;
-    envelope['snapshotVersion'] = schemaVersion;
-    envelope['metadata'] = metadata;
-    envelope['settings'] = settings;
-    return Uint8List.fromList(utf8.encode(jsonEncode(envelope)));
+    );
   }
 
   @override
@@ -90,10 +78,10 @@ class SnapshotSerializer
   }
 
   /// Decodes and validates any snapshot generation WITHOUT writing:
-  /// envelope-wrapped (validated via [BackupEnvelope.unwrap] — wrong app
-  /// and future schema reject), legacy v2 composite, or legacy raw
-  /// metadata. Throws [FormatException] / `BackupSchemaException` for
-  /// anything unrestorable.
+  /// canonical v3 envelope, legacy v2 dual-key envelope (both validated via
+  /// [BackupEnvelope.unwrap] so wrong app and future schema reject), legacy v2
+  /// composite, or legacy raw metadata. Throws [FormatException] /
+  /// `BackupSchemaException` for anything unrestorable.
   static ParsedSnapshot parse(Uint8List bytes) {
     final Object? decoded;
     try {
@@ -105,7 +93,7 @@ class SnapshotSerializer
       throw const FormatException('Snapshot is not a JSON object');
     }
 
-    // Envelope-wrapped (the only shape that carries schemaVersion).
+    // Envelope-wrapped (v2 dual-key and v3 canonical both carry schemaVersion).
     if (decoded.containsKey('schemaVersion')) {
       final unwrapped = BackupEnvelope.unwrap(
         bytes,

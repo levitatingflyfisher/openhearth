@@ -6,16 +6,16 @@ import 'backup_config.dart';
 import 'backup_repository.dart';
 import 'backup_vault.dart';
 
-/// The string key-value seam under [AppScopedSecureKeyStore], so the store
-/// can be tested without the platform plugin.
+/// String key-value storage abstraction under [AppScopedSecureKeyStore], so
+/// the store can be tested without the platform plugin.
 abstract interface class SecretStorage {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
   Future<void> delete(String key);
 }
 
-/// [SecretStorage] over `flutter_secure_storage` — on web, the origin's
-/// localStorage.
+/// [SecretStorage] over `flutter_secure_storage` (on web, the origin's
+/// localStorage).
 class FlutterSecretStorage implements SecretStorage {
   const FlutterSecretStorage([this._storage = const FlutterSecureStorage()]);
   final FlutterSecureStorage _storage;

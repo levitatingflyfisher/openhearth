@@ -43,7 +43,7 @@ HabitState _active() => HabitState(
       status: HabitStatus.active,
       activatedAt: DateTime(2026, 1, 2),
       triggerAnchorOverride: 'wake',
-      reminderEnabled: true,
+      forgotNudgeAckAt: DateTime(2026, 1, 3, 20, 0),
       createdAt: DateTime(2026, 1, 1),
     );
 
@@ -74,7 +74,7 @@ void main() {
     expect(row!.status, HabitStatus.paused);
     expect(row.activatedAt, DateTime(2026, 1, 2));
     expect(row.triggerAnchorOverride, 'wake');
-    expect(row.reminderEnabled, isTrue);
+    expect(row.forgotNudgeAckAt, DateTime(2026, 1, 3, 20, 0));
     expect(prior, _active());
   });
 

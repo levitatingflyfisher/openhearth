@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
+import '../../../core/db/curriculum.dart';
 import '../../../core/providers.dart';
 import '../../solo/domain/spot_grading.dart';
 import '../../../widgets/plate.dart';
@@ -40,9 +41,12 @@ class _MenswearSpotScreenState extends ConsumerState<MenswearSpotScreen> {
       _chosenSide = side;
       _lastCorrect = correct;
     });
-    await ref
-        .read(spotProgressDaoProvider)
-        .recordAttempt(widget.memberId, _q.id, correct: correct);
+    await ref.read(spotProgressDaoProvider).recordAttempt(
+          widget.memberId,
+          _q.id,
+          correct: correct,
+          curriculum: kCurriculumMenswearTutor,
+        );
     if (mounted) setState(() => _saving = false);
   }
 

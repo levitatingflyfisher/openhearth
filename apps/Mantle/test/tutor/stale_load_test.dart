@@ -50,7 +50,7 @@ void main() {
 
     final provider =
         leanRoundControllerProvider((memberId: 'm1', roundId: null));
-    container.listen(provider, (_, __) {});
+    container.listen(provider, (_, _) {});
     expect(repo.reads, 1);
 
     // Try again while the first read still waits on the disk.

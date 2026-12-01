@@ -45,7 +45,7 @@ void main() {
   testWidgets('models occupying disk show their real byte counts',
       (tester) async {
     final store = FakeModelStore(downloadedIds: {'whisper-tiny-ggml'})
-      ..partial['silero-vad'] = 1200;
+      ..partial['wiktionary-en-en-stardict'] = 1200;
     await pump(tester, store: store);
 
     final whisper = find.byKey(const Key('storage-model-whisper-tiny-ggml'));
@@ -53,8 +53,8 @@ void main() {
     expect(find.descendant(of: whisper, matching: find.text('43.5 MB')),
         findsOneWidget, reason: 'installed = the exact pinned bytes');
 
-    final silero = find.byKey(const Key('storage-model-silero-vad'));
-    expect(find.descendant(of: silero, matching: find.text('1.2 kB')),
+    final dict = find.byKey(const Key('storage-model-wiktionary-en-en-stardict'));
+    expect(find.descendant(of: dict, matching: find.text('1.2 kB')),
         findsOneWidget, reason: 'a paused partial is honest disk usage too');
 
     expect(

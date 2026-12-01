@@ -10,8 +10,6 @@ import 'package:still_life/services/backup/photo_backup_container.dart';
 import 'package:still_life/services/backup/photo_restore_guard.dart';
 import 'package:still_life/services/backup/still_life_backup_serializer.dart';
 import 'package:still_life/services/database/database.dart';
-import 'package:still_life/services/export/import_service.dart';
-import 'package:still_life/services/export/json_export_service.dart';
 
 import '../../../test_setup.dart';
 
@@ -63,10 +61,7 @@ class _PhotoEntryCorruptingStore extends InMemoryVaultStore {
 }
 
 BackupRepository _repo(AppDatabase db) => BackupRepository(
-      StillLifeBackupSerializer(
-        exportService: JsonExportService(db),
-        importService: ImportService(db),
-      ),
+      StillLifeBackupSerializer(db: db),
       EnvelopeCipher(),
       aadContext: 'stilllife-backup/v1',
     );

@@ -169,6 +169,21 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
         _runParse(asExample: false);
         return;
       }
+      final engine = ref.read(ocrEngineProvider);
+      final lowerName = picked.name.toLowerCase();
+      final looksLikeImage = lowerName.endsWith('.jpg') ||
+          lowerName.endsWith('.jpeg') ||
+          lowerName.endsWith('.png') ||
+          lowerName.endsWith('.webp');
+      if (looksLikeImage && !engine.isNativeOcrAvailable) {
+        setState(() {
+          _ocrRunning = false;
+          _ocrNotice =
+              'On-device image OCR is not available in this build for ${picked.name}. '
+              'Import a .txt or .ocr receipt text file, or paste receipt text directly.';
+        });
+        return;
+      }
       if (picked.path != null && picked.path!.isNotEmpty) {
         setState(() => _ocrRunning = false);
         await _runLocalOcrFromPath();
@@ -191,8 +206,11 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
   Future<void> _runLocalOcrFromPath() async {
     final path = _imagePathController.text.trim();
     if (path.isEmpty) {
+      final hasNativeOcr = ref.read(nativeOcrAvailableProvider);
       setState(() {
-        _ocrNotice = 'Enter a local file path (.txt or receipt image) first.';
+        _ocrNotice = hasNativeOcr
+            ? 'Enter a local file path (.txt/.ocr or receipt image) first.'
+            : 'Enter a local .txt or .ocr file path first.';
       });
       return;
     }
@@ -473,6 +491,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
   Widget build(BuildContext context) {
     final current = _buildCurrentReceipt();
     final math = current.mathCheck;
+    final ocrEngine = ref.watch(ocrEngineProvider);
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
     final isEditing = widget.existingReceipt != null;
@@ -519,7 +538,9 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
                     ),
                     const SizedBox(height: OhSpacing.xs),
                     Text(
-                      'Pick a capture file or paste receipt text. Parsing stays offline.',
+                      ocrEngine.isNativeOcrAvailable
+                          ? 'Pick a receipt image or .txt file, or paste receipt text. Parsing stays offline.'
+                          : 'Paste text or pick a .txt/.ocr file. On-device image OCR is not linked in this build.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: OhSpacing.sm),

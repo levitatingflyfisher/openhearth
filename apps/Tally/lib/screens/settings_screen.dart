@@ -210,7 +210,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ),
                           const SizedBox(height: OhSpacing.xs),
                           Text(
-                            'Zero network permissions. All OCR parsing, Glean .journal export, and OpenHearth Courier CRDT encryption run locally.',
+                            'Zero network permissions. All receipt text parsing, Glean .journal export, and household-keyed Courier encryption run locally.',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],

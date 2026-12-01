@@ -61,6 +61,8 @@ class CompilationScreen extends StatefulWidget {
     required DateTime startDate,
     required DateTime endDate,
     required String outputPath,
+    String? assetName,
+    StorageScope? storageScope,
     required List<Clip> clips,
     required double originalVolume,
     required List<AudioSegment> audioSegments,
@@ -69,6 +71,8 @@ class CompilationScreen extends StatefulWidget {
       id: id,
       title:
           '${DateFormat('MMM d').format(startDate)} - ${DateFormat('MMM d, yyyy').format(endDate)}',
+      assetName: assetName,
+      storageScope: storageScope,
       filePath: outputPath,
       clipIds: clips.map((c) => c.id).toList(),
       createdAt: DateTime.now(),
@@ -199,20 +203,28 @@ class _CompilationScreenState extends State<CompilationScreen>
     );
     if (result == null) return;
 
-    String? audioPath;
-    if (kIsWeb) {
-      final bytes = result.files.single.bytes;
-      if (bytes != null) {
-        final ext = result.files.single.extension ?? 'mp3';
-        audioPath =
-            'opfs://audio_${DateTime.now().millisecondsSinceEpoch}.$ext';
-        await FileStorage.writeBytes(audioPath, bytes);
+    final picked = result.files.single;
+    ({String audioAsset, String resolvedPath})? imported;
+    try {
+      if (kIsWeb) {
+        final bytes = picked.bytes;
+        if (bytes != null) {
+          imported = await widget.storageService.importAudioAsset(
+            bytes: bytes,
+            fileName: picked.name,
+          );
+        }
+      } else if (picked.path != null) {
+        imported = await widget.storageService.importAudioAsset(
+          sourcePath: picked.path,
+          fileName: picked.name,
+        );
       }
-    } else {
-      audioPath = result.files.single.path;
+    } catch (e) {
+      debugPrint('Failed to import audio asset: $e');
     }
 
-    if (audioPath == null) {
+    if (imported == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not load audio file')),
@@ -223,8 +235,9 @@ class _CompilationScreenState extends State<CompilationScreen>
 
     setState(() {
       _audioSegments.add(AudioSegment(
-        filePath: audioPath!,
-        fileName: result.files.single.name,
+        audioAsset: imported!.audioAsset,
+        filePath: imported.resolvedPath,
+        fileName: picked.name,
       ));
     });
   }
@@ -376,11 +389,12 @@ class _CompilationScreenState extends State<CompilationScreen>
         clipPathsToConcat = clips.map((c) => c.filePath).toList();
       }
 
-      // Generate output path with date range name
-      final outputPath = widget.storageService.getCompilationPath(
+      // Generate portable compilation target with date range name + typed scope
+      final target = widget.storageService.createCompilationTarget(
         DateFormatUtil.format(_startDate!, DateFormatOption.isoDate),
         DateFormatUtil.format(_endDate!, DateFormatOption.isoDate),
       );
+      final outputPath = target.resolvedPath;
       _renderOutputPath = outputPath;
 
       final result = await _ffmpegService.concatenateClips(
@@ -459,6 +473,8 @@ class _CompilationScreenState extends State<CompilationScreen>
         startDate: _startDate!,
         endDate: _endDate!,
         outputPath: outputPath,
+        assetName: target.assetName,
+        storageScope: target.scope,
         clips: clips,
         originalVolume: _originalVolume,
         audioSegments: _audioSegments,

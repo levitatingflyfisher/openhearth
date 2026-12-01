@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
@@ -15,20 +16,47 @@ import '../utils/date_arithmetic.dart';
 import '../utils/person_name.dart';
 import '../utils/date_format_util.dart';
 
+class _JournalSnapshot {
+  final Map<String, List<Clip>> clips;
+  final List<Compilation> compilations;
+  final List<Removal> pending;
+  final Map<String, List<List<double>>> knownPeople;
+  final Map<String, String> personIds;
+  final Map<String, String> faceImagePaths;
+
+  const _JournalSnapshot({
+    required this.clips,
+    required this.compilations,
+    required this.pending,
+    required this.knownPeople,
+    required this.personIds,
+    required this.faceImagePaths,
+  });
+}
+
 class StorageService {
   final SharedPreferences _prefs;
 
+  StorageRoots? _roots;
   String _clipsDir = '';
   String _thumbnailsDir = '';
   String _compiledDir = '';
   String _appDocDir = '';
-  late String _facesDir;
-  late String _metadataPath;
+  String _facesDir = '';
+  String _metadataPath = '';
 
   final _uuid = const Uuid();
 
+  /// Single-flight async queue serializing all metadata writes and reloads so
+  /// overlapping mutations never race on disk or clobber newer writes.
+  /// Null while idle so no completed Future crosses async zones.
+  Future<void>? _pendingWrite;
+
   Map<String, List<Clip>> _clips = {};
   List<Compilation> _compilations = [];
+  Map<String, List<List<double>>> _knownPeople = {};
+  Map<String, String> _personIds = {};
+  Map<String, String> _faceImagePaths = {};
 
   StorageService(this._prefs, {DateTime Function()? clock})
       : _now = clock ?? DateTime.now;
@@ -59,39 +87,106 @@ class StorageService {
   /// Device-local: backups leave it out and restores keep the device's own.
   static const pendingDeleteKey = 'pendingDelete';
 
-  /// True after a [initialize] with `readOnly`: the move page build, which
+  /// True after an [initialize] with `readOnly`: the move page build, which
   /// reads the journal at the old web address and must write nothing there.
   bool _readOnly = false;
+
+  /// Resolved storage roots after [initialize], or null before initialization.
+  StorageRoots? get roots => _roots;
+
+  /// Enqueues [action] onto the single-flight serialization queue. A failure
+  /// in an earlier queued action never poisons later actions.
+  Future<T> _enqueueWrite<T>(Future<T> Function() action) {
+    final prev = _pendingWrite;
+    final done = Completer<void>();
+    final token = done.future;
+    _pendingWrite = token;
+    return () async {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {
+          // Prior failed write must not stall or reject subsequent operations.
+        }
+      }
+      try {
+        return await action();
+      } finally {
+        if (identical(_pendingWrite, token)) {
+          _pendingWrite = null;
+        }
+        done.complete();
+      }
+    }();
+  }
+
+  _JournalSnapshot _captureState() => _JournalSnapshot(
+        clips: {
+          for (final e in _clips.entries) e.key: List<Clip>.of(e.value),
+        },
+        compilations: List<Compilation>.of(_compilations),
+        pending: List<Removal>.of(_pending),
+        knownPeople: {
+          for (final e in _knownPeople.entries)
+            e.key: [for (final emb in e.value) List<double>.of(emb)],
+        },
+        personIds: Map<String, String>.of(_personIds),
+        faceImagePaths: Map<String, String>.of(_faceImagePaths),
+      );
+
+  void _restoreState(_JournalSnapshot snap) {
+    _clips = snap.clips;
+    _compilations = snap.compilations;
+    _pending = snap.pending;
+    _knownPeople = snap.knownPeople;
+    _personIds = snap.personIds;
+    _faceImagePaths = snap.faceImagePaths;
+  }
+
+  /// Runs an in-memory mutation and persists metadata atomically inside the
+  /// serialized queue. If persistence fails for any reason, in-memory state is
+  /// rolled back to its exact pre-mutation snapshot before rethrowing.
+  Future<T> _runTransaction<T>(
+    T Function() mutate, {
+    bool Function(T result)? shouldSave,
+  }) {
+    return _enqueueWrite(() async {
+      final snapshot = _captureState();
+      try {
+        final result = mutate();
+        if (shouldSave == null || shouldSave(result)) {
+          await _saveMetadataLocked();
+        }
+        return result;
+      } catch (_) {
+        _restoreState(snapshot);
+        rethrow;
+      }
+    });
+  }
 
   /// Initialize storage directories. With [readOnly] it only reads: no
   /// folders are made, no migration runs, and a file it cannot read stays
   /// where it is, with no notice recorded.
   Future<void> initialize({bool readOnly = false}) async {
     _readOnly = readOnly;
-    final appDoc = await FileStorage.appDocDir();
-    _appDocDir = appDoc;
-
-    _clipsDir = '$appDoc/clips';
-    _thumbnailsDir = '$appDoc/thumbnails';
-    _facesDir = '$appDoc/faces';
-    _metadataPath = '$appDoc/metadata.json';
-
-    // Compilations: public Movies dir on Android, app doc fallback (or web)
-    final externalBase = await FileStorage.externalStorageDir();
-    if (externalBase != null) {
-      final basePath = externalBase.split('Android')[0];
-      _compiledDir = '${basePath}Movies/PunctumTemporis/compilations';
-    } else {
-      _compiledDir = '$appDoc/compiled';
-    }
+    final resolved = await FileStorage.resolveRoots();
+    _roots = resolved;
+    _appDocDir = resolved.appDocDir;
+    _clipsDir = resolved.clipsDir;
+    _thumbnailsDir = resolved.thumbnailsDir;
+    _facesDir = resolved.facesDir;
+    _metadataPath = resolved.metadataPath;
+    _compiledDir = resolved.publicCompiledDir;
 
     if (!readOnly) {
       await FileStorage.ensureDir(_clipsDir);
       await FileStorage.ensureDir(_thumbnailsDir);
       await FileStorage.ensureDir(_compiledDir);
+      await FileStorage.ensureDir(resolved.audioDir);
     }
 
-    await _loadMetadata();
+    await _enqueueWrite(_loadMetadataLocked);
     // With the journal unread, a move would mark clips migrated that the
     // empty index never named.
     if (readFailed || readOnly) return;
@@ -99,6 +194,7 @@ class StorageService {
   }
 
   /// One-time migration: move clips from old public dir to app-private dir
+  /// using portable [Clip.mediaAsset] basenames rather than prefix checks.
   Future<void> _migrateClipsToPrivate() async {
     if (kIsWeb) return; // Migration is Android-only
     if (_prefs.getBool(_clipsMigratedKey) == true) return;
@@ -110,25 +206,23 @@ class StorageService {
     }
 
     final basePath = externalBase.split('Android')[0];
-    final oldClipsDir = '${basePath}Movies/OneSecondADay/clips';
+    final oldClipsDir =
+        FileStorage.joinPath(basePath, 'Movies/OneSecondADay/clips');
     if (!await FileStorage.dirExists(oldClipsDir)) {
       await _prefs.setBool(_clipsMigratedKey, true);
       return;
     }
 
     bool migrated = false;
-    for (final date in _clips.keys.toList()) {
-      final clipList = _clips[date]!;
-      for (var i = 0; i < clipList.length; i++) {
-        final clip = clipList[i];
-        if (clip.filePath.startsWith(oldClipsDir)) {
-          if (await FileStorage.exists(clip.filePath)) {
-            final newPath = '$_clipsDir/${clip.filePath.split('/').last}';
-            await FileStorage.copyFile(clip.filePath, newPath);
-            await FileStorage.deleteFile(clip.filePath);
-            clipList[i] = clip.copyWith(filePath: newPath);
-            migrated = true;
-          }
+    for (final clipList in _clips.values) {
+      for (final clip in clipList) {
+        final targetPath = resolveClipPath(clip);
+        if (await FileStorage.exists(targetPath)) continue;
+        final legacyPath = FileStorage.joinPath(oldClipsDir, clip.mediaAsset);
+        if (await FileStorage.exists(legacyPath)) {
+          await FileStorage.copyFile(legacyPath, targetPath);
+          await FileStorage.deleteFile(legacyPath);
+          migrated = true;
         }
       }
     }
@@ -166,10 +260,15 @@ class StorageService {
     _changed();
   }
 
-  Future<void> _loadMetadata() async {
+  Future<void> _loadMetadataLocked() async {
     _setAsidePending = false;
     _readError = null;
     _readErrorStack = null;
+    _clips = {};
+    _compilations = [];
+    _knownPeople = {};
+    _personIds = {};
+    _faceImagePaths = {};
     _pending = [];
     _undatedRows = false;
     // The read and the parse are apart on purpose. A read that fails says
@@ -177,7 +276,6 @@ class StorageService {
     // Only a file that was read and will not parse is set aside.
     final Uint8List? bytes;
     try {
-      if (!await FileStorage.exists(_metadataPath)) return;
       bytes = await FileStorage.readBytes(_metadataPath);
     } catch (e, st) {
       debugPrint('metadata.json could not be read (${e.runtimeType}); '
@@ -185,6 +283,8 @@ class StorageService {
       _clips = {};
       _compilations = [];
       _knownPeople = {};
+      _personIds = {};
+      _faceImagePaths = {};
       _readError = e;
       _readErrorStack = st;
       return;
@@ -220,6 +320,7 @@ class StorageService {
             final good = rows
                 .map((e) => readRow(e, Clip.fromJson))
                 .whereType<Clip>()
+                .map(resolveClip)
                 .toList();
             // A day whose rows were all bad must not show as a captured day.
             if (good.isNotEmpty) _clips[entry.key] = good;
@@ -230,6 +331,7 @@ class StorageService {
           _compilations = (data['compilations'] as List)
               .map((e) => readRow(e, Compilation.fromJson))
               .whereType<Compilation>()
+              .map(resolveCompilation)
               .toList();
         }
 
@@ -248,7 +350,7 @@ class StorageService {
             final removal = readRow(row, (json) {
               final r = Removal.fromJson(json, loadedAt);
               if (json['deletedAt'] == null) _undatedRows = true;
-              return r;
+              return _resolveRemoval(r);
             });
             if (removal == null) continue;
             if (live.contains(removal.id)) continue;
@@ -267,6 +369,20 @@ class StorageService {
                     .toList(),
               ));
         }
+
+        final rawPersonIds = data['knownPersonIds'];
+        if (rawPersonIds is Map) {
+          for (final entry in rawPersonIds.entries) {
+            final k = entry.key;
+            final v = entry.value;
+            if (k is String &&
+                v is String &&
+                isSafePersonName(k) &&
+                isSafeAssetToken(v)) {
+              _personIds[k] = v;
+            }
+          }
+        }
       } catch (e) {
         // The type only: a parse error's message quotes the file, which
         // holds place names and tags, and this goes to the device log.
@@ -275,9 +391,13 @@ class StorageService {
         _clips = {};
         _compilations = [];
         _knownPeople = {};
+        _personIds = {};
+        _faceImagePaths = {};
         if (!_readOnly) await _setAsideMetadata(keepLiveFile: false);
         return;
       }
+
+      await _refreshAvailableFaceImages();
 
       if (badRows > 0) {
         debugPrint('metadata.json has $badRows unreadable rows; '
@@ -291,6 +411,35 @@ class StorageService {
         }
       }
     }
+  }
+
+  Removal _resolveRemoval(Removal removal) => switch (removal) {
+        ClipRemoval r => ClipRemoval(
+            resolveClip(r.clip),
+            r.index,
+            deletedAt: r.deletedAt,
+            keptAt: r.keptAt,
+          ),
+        CompilationRemoval r => CompilationRemoval(
+            resolveCompilation(r.compilation),
+            r.index,
+            deletedAt: r.deletedAt,
+            keptAt: r.keptAt,
+          ),
+        SetAsideFiles r => r,
+      };
+
+  /// Asynchronously checks which face reference images exist (UUID-based
+  /// first, legacy display-name fallback second) without calling any
+  /// synchronous filesystem API.
+  Future<void> _refreshAvailableFaceImages() async {
+    final next = <String, String>{};
+    final names = <String>{..._knownPeople.keys, ..._personIds.keys};
+    for (final name in names) {
+      final path = await resolveFaceImagePath(name);
+      if (path != null) next[name] = path;
+    }
+    _faceImagePaths = next;
   }
 
   /// Where the last copy of a file with bad rows went (prefs key).
@@ -377,7 +526,7 @@ class StorageService {
     }
   }
 
-  Future<void> _saveMetadata() async {
+  Future<void> _ensureWritableLocked() async {
     if (_readError != null) {
       // The journal in memory is empty because the read failed, not because
       // the file is. Writing it would replace the whole journal.
@@ -394,30 +543,194 @@ class StorageService {
       }
       _setAsidePending = false;
     }
+  }
+
+  /// Writes metadata.json while already holding the [_saveQueue] lock.
+  Future<void> _saveMetadataLocked() async {
+    await _ensureWritableLocked();
     final data = {
       'clips': _clips.map(
           (key, value) => MapEntry(key, value.map((c) => c.toJson()).toList())),
       'compilations': _compilations.map((e) => e.toJson()).toList(),
       'knownPeople': _knownPeople,
+      if (_personIds.isNotEmpty) 'knownPersonIds': _personIds,
       if (_pending.isNotEmpty)
         pendingDeleteKey: _pending.map((r) => r.toJson()).toList(),
     };
     await FileStorage.writeString(_metadataPath, jsonEncode(data));
   }
 
+  Future<void> _saveMetadata() => _enqueueWrite(_saveMetadataLocked);
+
   String get clipsPath => _clipsDir;
   String get thumbnailsPath => _thumbnailsDir;
   String get compiledPath => _compiledDir;
+  String get privateCompiledPath =>
+      _roots?.privateCompiledDir ?? FileStorage.joinPath(_appDocDir, 'compiled');
+  String get audioPath =>
+      _roots?.audioDir ?? FileStorage.joinPath(_appDocDir, 'audio');
 
   String generateId() => _uuid.v4();
 
-  String getClipPath(String clipId) => '$_clipsDir/$clipId.mp4';
-  String getThumbnailPath(String clipId) => '$_thumbnailsDir/$clipId.jpg';
+  String getClipPath(String clipId) {
+    final r = _roots;
+    if (r != null) {
+      return FileStorage.resolveScopePath(
+        r,
+        StorageScope.clips,
+        '$clipId.mp4',
+        fallback: 'clip.mp4',
+      );
+    }
+    return FileStorage.joinPath(_clipsDir, safeAssetBasename('$clipId.mp4', 'clip.mp4'));
+  }
 
-  /// Generate compilation path using date range + timestamp for unique filenames
-  String getCompilationPath(String startDate, String endDate) {
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
-    return '$_compiledDir/${startDate}_to_${endDate}_$timestamp.mp4';
+  String getThumbnailPath(String clipId) {
+    final r = _roots;
+    if (r != null) {
+      return FileStorage.resolveScopePath(
+        r,
+        StorageScope.thumbnails,
+        '$clipId.jpg',
+        fallback: 'thumb.jpg',
+      );
+    }
+    return FileStorage.joinPath(
+        _thumbnailsDir, safeAssetBasename('$clipId.jpg', 'thumb.jpg'));
+  }
+
+  /// Generates a portable compilation target (basename + scope + resolved
+  /// path) using date range + timestamp for unique filenames.
+  ({String assetName, StorageScope scope, String resolvedPath})
+      createCompilationTarget(String startDate, String endDate) {
+    final timestamp = _now().millisecondsSinceEpoch;
+    final assetName = '${startDate}_to_${endDate}_$timestamp.mp4';
+    final r = _roots;
+    final scope = (r != null && r.hasExternalCompiledDir)
+        ? StorageScope.publicMovies
+        : StorageScope.privateApp;
+    final resolvedPath = r != null
+        ? FileStorage.resolveScopePath(r, scope, assetName,
+            fallback: 'montage.mp4')
+        : FileStorage.joinPath(_compiledDir, assetName);
+    return (assetName: assetName, scope: scope, resolvedPath: resolvedPath);
+  }
+
+  /// Generate compilation path using date range + timestamp for unique filenames.
+  String getCompilationPath(String startDate, String endDate) =>
+      createCompilationTarget(startDate, endDate).resolvedPath;
+
+  /// Copies or writes an audio file into app-managed [StorageScope.audio]
+  /// storage and returns its portable asset ID and resolved physical path.
+  Future<({String audioAsset, String resolvedPath})> importAudioAsset({
+    String? sourcePath,
+    Uint8List? bytes,
+    required String fileName,
+  }) async {
+    final ext = _safeAudioExtension(fileName, sourcePath);
+    final assetName = '${generateId()}.$ext';
+    final r = _roots;
+    final dir = r?.audioDir ?? FileStorage.joinPath(_appDocDir, 'audio');
+    await FileStorage.ensureDir(dir);
+    final destPath = r != null
+        ? FileStorage.resolveScopePath(r, StorageScope.audio, assetName,
+            fallback: 'audio.mp3')
+        : FileStorage.joinPath(dir, assetName);
+    if (bytes != null) {
+      await FileStorage.writeBytes(destPath, bytes);
+    } else if (sourcePath != null) {
+      await FileStorage.copyFile(sourcePath, destPath);
+    } else {
+      throw ArgumentError('Either bytes or sourcePath must be provided');
+    }
+    return (audioAsset: assetName, resolvedPath: destPath);
+  }
+
+  static String _safeAudioExtension(String fileName, String? sourcePath) {
+    for (final candidate in [fileName, sourcePath ?? '']) {
+      final dot = candidate.lastIndexOf('.');
+      if (dot > 0 && dot < candidate.length - 1) {
+        final raw = candidate.substring(dot + 1).toLowerCase();
+        if (RegExp(r'^[a-z0-9]{1,8}$').hasMatch(raw)) {
+          return raw;
+        }
+      }
+    }
+    return 'mp3';
+  }
+
+  /// Resolves [clip]'s physical video path at the [FileStorage] boundary.
+  String resolveClipPath(Clip clip) {
+    final r = _roots;
+    if (r == null) return clip.filePath;
+    return FileStorage.resolveScopePath(
+      r,
+      StorageScope.clips,
+      clip.mediaAsset,
+      fallback: '${clip.id}.mp4',
+    );
+  }
+
+  /// Resolves [clip]'s physical thumbnail path at the [FileStorage] boundary.
+  String? resolveThumbnailPath(Clip clip) {
+    final thumb = clip.thumbnailAsset;
+    if (thumb == null) return null;
+    final r = _roots;
+    if (r == null) return clip.thumbnailPath;
+    return FileStorage.resolveScopePath(
+      r,
+      StorageScope.thumbnails,
+      thumb,
+      fallback: '${clip.id}.jpg',
+    );
+  }
+
+  /// Returns [clip] with physical paths resolved for the active sandbox.
+  Clip resolveClip(Clip clip) {
+    if (_roots == null) return clip;
+    return clip.withResolvedPaths(
+      filePath: resolveClipPath(clip),
+      thumbnailPath: resolveThumbnailPath(clip),
+    );
+  }
+
+  /// Resolves an [AudioSegment]'s physical audio path at the [FileStorage]
+  /// boundary.
+  String resolveAudioSegmentPath(AudioSegment seg) {
+    final r = _roots;
+    if (r == null) return seg.filePath;
+    return FileStorage.resolveScopePath(
+      r,
+      StorageScope.audio,
+      seg.audioAsset,
+      fallback: safeAssetBasename(seg.fileName, 'audio.mp3'),
+    );
+  }
+
+  /// Resolves a [Compilation]'s physical montage path at the [FileStorage]
+  /// boundary.
+  String resolveCompilationPath(Compilation comp) {
+    final r = _roots;
+    if (r == null) return comp.filePath;
+    return FileStorage.resolveScopePath(
+      r,
+      comp.storageScope,
+      comp.assetName,
+      fallback: '${comp.id}.mp4',
+    );
+  }
+
+  /// Returns [comp] (and its recipe's audio segments) with physical paths
+  /// resolved for the active sandbox.
+  Compilation resolveCompilation(Compilation comp) {
+    if (_roots == null) return comp;
+    final resolvedSegments = comp.audioSegments
+        ?.map((s) => s.withResolvedPath(resolveAudioSegmentPath(s)))
+        .toList();
+    return comp.withResolvedPaths(
+      filePath: resolveCompilationPath(comp),
+      audioSegments: resolvedSegments,
+    );
   }
 
   Map<String, List<Clip>> get clips => Map.unmodifiable(_clips);
@@ -434,20 +747,23 @@ class StorageService {
   bool hasClipForDate(String date) => _clips.containsKey(date);
 
   Future<void> addClip(Clip clip) async {
-    _clips.putIfAbsent(clip.date, () => []);
-    _clips[clip.date]!.add(clip);
-    await _saveMetadata();
+    await _runTransaction(() {
+      final resolved = resolveClip(clip);
+      _clips.putIfAbsent(resolved.date, () => []);
+      _clips[resolved.date]!.add(resolved);
+    });
     _updateWidget();
   }
 
   void _updateWidget() {
     if (kIsWeb) return;
-    // Fire-and-forget by design — but the plugin calls return futures, so a
-    // channel failure surfaces ASYNCHRONOUSLY and sails past a plain
+    // Fire-and-forget by design, but the plugin calls return futures, so a
+    // channel failure surfaces asynchronously and sails past a plain
     // try/catch as an unhandled error. Each future needs its own handler.
     try {
       final streak = getCurrentStreak();
-      final today = DateFormatUtil.format(DateTime.now(), DateFormatOption.isoDate);
+      final today =
+          DateFormatUtil.format(DateTime.now(), DateFormatOption.isoDate);
       final capturedToday = _clips.containsKey(today);
       HomeWidget.saveWidgetData<int>('streak', streak).catchError((_) => null);
       HomeWidget.saveWidgetData<bool>('captured_today', capturedToday)
@@ -461,17 +777,20 @@ class StorageService {
   }
 
   Future<void> updateClip(Clip clip) async {
-    final list = _clips[clip.date];
-    if (list != null) {
-      final index = list.indexWhere((c) => c.id == clip.id);
-      if (index >= 0) {
-        list[index] = clip;
-        await _saveMetadata();
-      }
-    }
+    await _runTransaction<bool>(
+      () {
+        final list = _clips[clip.date];
+        if (list == null) return false;
+        final index = list.indexWhere((c) => c.id == clip.id);
+        if (index < 0) return false;
+        list[index] = resolveClip(clip);
+        return true;
+      },
+      shouldSave: (updated) => updated,
+    );
   }
 
-  // ── Soft delete ─────────────────────────────────────────────────────────
+  // -- Soft delete -----------------------------------------------------------
   //
   // A deliberate delete does not ask; it happens at once and offers an Undo
   // that never times out (fleet delete ruling).
@@ -543,32 +862,41 @@ class StorageService {
   /// Takes the clip off the calendar and keeps it, row and files, as a
   /// pending delete. Returns null when no clip has [clipId].
   Future<ClipRemoval?> removeClip(String clipId) async {
-    for (final date in _clips.keys.toList()) {
-      final list = _clips[date]!;
-      final index = list.indexWhere((c) => c.id == clipId);
-      if (index < 0) continue;
-      final clip = list.removeAt(index);
-      if (list.isEmpty) _clips.remove(date);
-      final removal = ClipRemoval(clip, index, deletedAt: _now());
-      _pending.add(removal);
-      await _saveMetadata();
+    final removal = await _runTransaction<ClipRemoval?>(
+      () {
+        for (final date in _clips.keys.toList()) {
+          final list = _clips[date]!;
+          final index = list.indexWhere((c) => c.id == clipId);
+          if (index < 0) continue;
+          final clip = list.removeAt(index);
+          if (list.isEmpty) _clips.remove(date);
+          final next = ClipRemoval(clip, index, deletedAt: _now());
+          _pending.add(next);
+          return next;
+        }
+        return null;
+      },
+      shouldSave: (r) => r != null,
+    );
+    if (removal != null) {
       _updateWidget();
       _changed();
-      return removal;
     }
-    return null;
+    return removal;
   }
 
   /// Puts a removed clip back where it was in its day (a day's first clip is
   /// its thumbnail on the calendar, so the position matters).
   Future<void> restoreClip(ClipRemoval removal) async {
-    final id = removal.clip.id;
-    _pending.removeWhere((r) => r.id == id);
-    final list = _clips.putIfAbsent(removal.clip.date, () => []);
-    if (!list.any((c) => c.id == id)) {
-      list.insert(removal.index.clamp(0, list.length), removal.clip);
-    }
-    await _saveMetadata();
+    await _runTransaction(() {
+      final resolved = resolveClip(removal.clip);
+      final id = resolved.id;
+      _pending.removeWhere((r) => r.id == id);
+      final list = _clips.putIfAbsent(resolved.date, () => []);
+      if (!list.any((c) => c.id == id)) {
+        list.insert(removal.index.clamp(0, list.length), resolved);
+      }
+    });
     _updateWidget();
     _changed();
   }
@@ -577,48 +905,67 @@ class StorageService {
   /// only after the owner confirmed "Delete for good". A file that a live
   /// clip or montage, or another pending row, still names is never touched.
   Future<void> deleteForGood(Removal removal) async {
-    final id = removal.id;
-    final pending = _pending.where((r) => r.id == id).firstOrNull;
-    if (pending == null) return;
-    final keep = <String>{
-      for (final list in _clips.values)
-        for (final c in list) ..._clipFiles(c),
-      for (final c in _compilations) c.filePath,
-      for (final r in _pending)
-        if (r.id != id) ...r.files,
-    };
-    for (final path in pending.files) {
-      if (keep.contains(path)) continue;
-      await FileStorage.deleteFile(path);
-    }
-    _pending.removeWhere((r) => r.id == id);
-    await _saveMetadata();
-    _changed();
+    final deleted = await _enqueueWrite<bool>(() async {
+      final id = removal.id;
+      final pending = _pending.where((r) => r.id == id).firstOrNull;
+      if (pending == null) return false;
+      await _ensureWritableLocked();
+      final keep = <String>{
+        for (final list in _clips.values)
+          for (final c in list) ..._clipFiles(c),
+        for (final c in _compilations) c.filePath,
+        for (final r in _pending)
+          if (r.id != id) ...r.files,
+      };
+      final filesToDelete = [
+        for (final path in pending.files)
+          if (!keep.contains(path)) path,
+      ];
+      final snapshot = _captureState();
+      try {
+        _pending.removeWhere((r) => r.id == id);
+        await _saveMetadataLocked();
+      } catch (_) {
+        _restoreState(snapshot);
+        rethrow;
+      }
+      for (final path in filesToDelete) {
+        await FileStorage.deleteFile(path);
+      }
+      return true;
+    });
+    if (deleted) _changed();
   }
 
   /// Takes a montage off the list and keeps it, row and file, as a pending
   /// delete. Returns null when no montage has [id].
   Future<CompilationRemoval?> removeCompilation(String id) async {
-    final index = _compilations.indexWhere((c) => c.id == id);
-    if (index < 0) return null;
-    final compilation = _compilations.removeAt(index);
-    final removal =
-        CompilationRemoval(compilation, index, deletedAt: _now());
-    _pending.add(removal);
-    await _saveMetadata();
-    _changed();
+    final removal = await _runTransaction<CompilationRemoval?>(
+      () {
+        final index = _compilations.indexWhere((c) => c.id == id);
+        if (index < 0) return null;
+        final compilation = _compilations.removeAt(index);
+        final next = CompilationRemoval(compilation, index, deletedAt: _now());
+        _pending.add(next);
+        return next;
+      },
+      shouldSave: (r) => r != null,
+    );
+    if (removal != null) _changed();
     return removal;
   }
 
   /// Puts a removed montage back where it was in the list.
   Future<void> restoreCompilation(CompilationRemoval removal) async {
-    final id = removal.compilation.id;
-    _pending.removeWhere((r) => r.id == id);
-    if (!_compilations.any((c) => c.id == id)) {
-      _compilations.insert(
-          removal.index.clamp(0, _compilations.length), removal.compilation);
-    }
-    await _saveMetadata();
+    await _runTransaction(() {
+      final resolved = resolveCompilation(removal.compilation);
+      final id = resolved.id;
+      _pending.removeWhere((r) => r.id == id);
+      if (!_compilations.any((c) => c.id == id)) {
+        _compilations.insert(
+            removal.index.clamp(0, _compilations.length), resolved);
+      }
+    });
     _changed();
   }
 
@@ -650,7 +997,7 @@ class StorageService {
       for (final c in _compilations) c.filePath,
     };
     final clipDirs = [_clipsDir, _thumbnailsDir];
-    final montageDirs = [_compiledDir, '$_appDocDir/compiled'];
+    final montageDirs = [_compiledDir, privateCompiledPath];
     bool inside(String path, List<String> dirs) => dirs.any((d) {
           if (!path.startsWith('$d/')) return false;
           final rest = path.substring(d.length + 1);
@@ -675,13 +1022,16 @@ class StorageService {
         deletedAt: group?.deletedAt ?? _now(),
       );
     }
-    for (final entry in groups.values) {
-      if (_pending.any((r) => r.id == entry.id)) continue;
-      _pending.add(entry);
+    if (groups.isNotEmpty) {
+      await _runTransaction(() {
+        for (final entry in groups.values) {
+          if (_pending.any((r) => r.id == entry.id)) continue;
+          _pending.add(entry);
+        }
+      });
     }
     // The entries land in metadata.json before the old list goes, so a
     // kill between the two loses nothing.
-    if (groups.isNotEmpty) await _saveMetadata();
     await _prefs.remove(_pendingRemovalsKey);
     if (groups.isNotEmpty) _changed();
   }
@@ -704,10 +1054,11 @@ class StorageService {
     final ids = {for (final r in items) r.id};
     if (ids.isEmpty) return;
     final at = _now();
-    _pending = [
-      for (final r in _pending) ids.contains(r.id) ? r.withKeep(at) : r,
-    ];
-    await _saveMetadata();
+    await _runTransaction(() {
+      _pending = [
+        for (final r in _pending) ids.contains(r.id) ? r.withKeep(at) : r,
+      ];
+    });
     _changed();
   }
 
@@ -773,7 +1124,8 @@ class StorageService {
       Set.unmodifiable(_prefs.getStringList(_pinnedLocationsKey)?.toSet() ?? {});
 
   Set<String> get allTagsWithPinned => {...allTags, ...pinnedTags};
-  Set<String> get allLocationsWithPinned => {...allLocations, ...pinnedLocations};
+  Set<String> get allLocationsWithPinned =>
+      {...allLocations, ...pinnedLocations};
 
   Future<void> pinTag(String tag) async =>
       await _prefs.setStringList(_pinnedTagsKey, [...pinnedTags, tag]);
@@ -781,11 +1133,12 @@ class StorageService {
   Future<void> unpinTag(String tag) async => await _prefs.setStringList(
       _pinnedTagsKey, pinnedTags.where((t) => t != tag).toList());
 
-  Future<void> pinLocation(String location) async =>
-      await _prefs.setStringList(_pinnedLocationsKey, [...pinnedLocations, location]);
+  Future<void> pinLocation(String location) async => await _prefs.setStringList(
+      _pinnedLocationsKey, [...pinnedLocations, location]);
 
-  Future<void> unpinLocation(String location) async => await _prefs.setStringList(
-      _pinnedLocationsKey, pinnedLocations.where((l) => l != location).toList());
+  Future<void> unpinLocation(String location) async =>
+      await _prefs.setStringList(_pinnedLocationsKey,
+          pinnedLocations.where((l) => l != location).toList());
 
   List<Clip> getClipsInRangeFiltered(
     String startDate,
@@ -819,26 +1172,37 @@ class StorageService {
   List<Compilation> get compilations => List.unmodifiable(_compilations);
 
   Future<void> addCompilation(Compilation compilation) async {
-    _compilations.add(compilation);
-    await _saveMetadata();
-    // Gallery refresh is a courtesy on top of an already-saved row — a
+    final resolved = await _runTransaction<Compilation>(() {
+      final r = resolveCompilation(compilation);
+      _compilations.add(r);
+      return r;
+    });
+    // Gallery refresh is a courtesy on top of an already-saved row: a
     // scanner hiccup (or a montage restored into the private dir, which
-    // the gallery can't index anyway) must never surface as a failure.
+    // the gallery cannot index anyway) must never surface as a failure.
     if (!kIsWeb) {
       try {
-        await MediaScanner.loadMedia(path: compilation.filePath);
+        await MediaScanner.loadMedia(path: resolved.filePath);
       } catch (_) {}
     }
   }
 
   Future<void> deleteCompilation(String id) async {
-    final index = _compilations.indexWhere((c) => c.id == id);
-    if (index >= 0) {
+    await _enqueueWrite(() async {
+      final index = _compilations.indexWhere((c) => c.id == id);
+      if (index < 0) return;
+      await _ensureWritableLocked();
       final compilation = _compilations[index];
+      final snapshot = _captureState();
+      try {
+        _compilations.removeAt(index);
+        await _saveMetadataLocked();
+      } catch (_) {
+        _restoreState(snapshot);
+        rethrow;
+      }
       await FileStorage.deleteFile(compilation.filePath);
-      _compilations.removeAt(index);
-      await _saveMetadata();
-    }
+    });
   }
 
   int get totalClips => _clips.values.fold(0, (sum, list) => sum + list.length);
@@ -848,13 +1212,14 @@ class StorageService {
     var streak = 0;
     // Walk backward in UTC-midnight space (see utcMidnight): subtracting
     // 24h from a local DateTime drifts an hour across a DST transition, and
-    // the walk can then skip a wall-clock day entirely — silently breaking
-    // a real streak. In UTC every step lands exactly one calendar day back,
-    // and the formatted day key is unchanged (yyyy-MM-dd reads the fields).
+    // the walk can then skip a wall-clock day entirely, breaking a real
+    // streak. In UTC every step lands exactly one calendar day back, and
+    // the formatted day key is unchanged (yyyy-MM-dd reads the fields).
     var date = utcMidnight(now ?? DateTime.now());
     // If today has no clip yet, start counting from yesterday so a
     // multi-day streak is not broken before the day's clip is recorded.
-    if (!_clips.containsKey(DateFormatUtil.format(date, DateFormatOption.isoDate))) {
+    if (!_clips
+        .containsKey(DateFormatUtil.format(date, DateFormatOption.isoDate))) {
       date = date.subtract(const Duration(days: 1));
     }
     while (true) {
@@ -927,6 +1292,7 @@ class StorageService {
     final stored = _prefs.getInt(_accentKey) ?? 0xFF00FF00;
     return stored == 0xFFFF6B6B ? 0xFFFF8C69 : stored;
   }
+
   Future<void> setAccentColor(int color) => _prefs.setInt(_accentKey, color);
 
   bool getCrtEffects() => _prefs.getBool(_crtKey) ?? true;
@@ -956,8 +1322,8 @@ class StorageService {
   Future<void> setVisualStyle(String style) =>
       _prefs.setString(_visualStyleKey, style);
 
-  /// Whether backups carry the montage MP4s themselves (ON by default —
-  /// montages are the point of the app; the recipe alone can't reproduce
+  /// Whether backups carry the montage MP4s themselves (ON by default:
+  /// montages are the point of the app; the recipe alone cannot reproduce
   /// one whose music file is gone). Device-local, like the migration
   /// flags: deliberately NOT in the settings allowlist that travels.
   bool getIncludeMontagesInBackup() =>
@@ -965,21 +1331,33 @@ class StorageService {
   Future<void> setIncludeMontagesInBackup(bool enabled) =>
       _prefs.setBool(_includeMontagesInBackupKey, enabled);
 
-  Map<String, List<List<double>>> _knownPeople = {};
   Map<String, List<List<double>>> get knownPeople =>
       Map.unmodifiable(_knownPeople);
 
+  /// Portable UUID identifiers for known people (keyed by display name).
+  Map<String, String> get knownPersonIds => Map.unmodifiable(_personIds);
+
+  /// Returns the portable UUID assigned to [name], if any.
+  String? personIdFor(String name) => _personIds[name];
+
   Future<void> addPersonEmbedding(String name, List<double> embedding) async {
-    _knownPeople.putIfAbsent(name, () => []);
-    if (_knownPeople[name]!.length < 5) {
-      _knownPeople[name]!.add(embedding);
-    }
-    await _saveMetadata();
+    await _runTransaction(() {
+      _knownPeople.putIfAbsent(name, () => []);
+      if (_knownPeople[name]!.length < 5) {
+        _knownPeople[name]!.add(embedding);
+      }
+      if (isSafePersonName(name)) {
+        _personIds.putIfAbsent(name, generateId);
+      }
+    });
   }
 
   Future<void> removePerson(String name) async {
-    _knownPeople.remove(name);
-    await _saveMetadata();
+    await _runTransaction(() {
+      _knownPeople.remove(name);
+      _personIds.remove(name);
+      _faceImagePaths.remove(name);
+    });
   }
 
   List<String> get knownPeopleNames => _knownPeople.keys.toList()..sort();
@@ -1083,40 +1461,52 @@ class StorageService {
 
   Future<void> replaceClipFile(String clipId, String newFilePath,
       {double? newDuration}) async {
-    for (final date in _clips.keys) {
-      final list = _clips[date]!;
-      final index = list.indexWhere((c) => c.id == clipId);
-      if (index >= 0) {
+    await _enqueueWrite(() async {
+      for (final date in _clips.keys) {
+        final list = _clips[date]!;
+        final index = list.indexWhere((c) => c.id == clipId);
+        if (index < 0) continue;
         final clip = list[index];
-        if (await FileStorage.exists(newFilePath)) {
-          await FileStorage.copyFile(newFilePath, clip.filePath);
-          if (newFilePath != clip.filePath) {
-            await FileStorage.deleteFile(newFilePath);
-          }
+        if (!await FileStorage.exists(newFilePath)) return;
+        await _ensureWritableLocked();
+        await FileStorage.copyFile(newFilePath, clip.filePath);
+        if (newFilePath != clip.filePath) {
+          await FileStorage.deleteFile(newFilePath);
+        }
+        final snapshot = _captureState();
+        try {
           if (newDuration != null) {
             list[index] = clip.copyWith(duration: newDuration);
           }
-          await _saveMetadata();
+          await _saveMetadataLocked();
+        } catch (_) {
+          _restoreState(snapshot);
+          rethrow;
         }
         return;
       }
-    }
+    });
   }
 
   Future<void> reorderClips(String date, List<String> clipIdsInOrder) async {
-    final list = _clips[date];
-    if (list == null) return;
-    final reordered = <Clip>[];
-    for (final id in clipIdsInOrder) {
-      final clip = list.where((c) => c.id == id).firstOrNull;
-      if (clip == null) continue; // skip stale IDs rather than duplicating
-      reordered.add(clip);
-    }
-    for (final clip in list) {
-      if (!clipIdsInOrder.contains(clip.id)) reordered.add(clip);
-    }
-    _clips[date] = reordered;
-    await _saveMetadata();
+    await _runTransaction<bool>(
+      () {
+        final list = _clips[date];
+        if (list == null) return false;
+        final reordered = <Clip>[];
+        for (final id in clipIdsInOrder) {
+          final clip = list.where((c) => c.id == id).firstOrNull;
+          if (clip == null) continue; // skip stale IDs rather than duplicating
+          reordered.add(clip);
+        }
+        for (final clip in list) {
+          if (!clipIdsInOrder.contains(clip.id)) reordered.add(clip);
+        }
+        _clips[date] = reordered;
+        return true;
+      },
+      shouldSave: (changed) => changed,
+    );
   }
 
   static const _celebratedMilestonesKey = 'celebrated_milestones';
@@ -1141,30 +1531,69 @@ class StorageService {
   Future<void> setOnboardingComplete(bool complete) =>
       _prefs.setBool(_onboardingCompleteKey, complete);
 
-  /// Returns the face reference image path, or null if not found.
+  /// Returns the cached face reference image path verified asynchronously
+  /// during [initialize] or [saveFaceImage], or null if none exists.
+  /// Never performs synchronous filesystem I/O.
   String? getFaceImagePath(String name) {
-    if (!isSafePersonName(name)) return null; // never resolve outside faces/
-    final path = '$_facesDir/$name.jpg';
-    if (FileStorage.existsSync(path)) return path;
+    if (!isSafePersonName(name)) return null;
+    return _faceImagePaths[name];
+  }
+
+  /// Asynchronously resolves the face reference image path for [name].
+  /// Checks the UUID-based asset (`faces/<personId>.jpg`) first, then falls
+  /// back to legacy display-name files (`faces/<name>.jpg`) for pre-upgrade
+  /// installs and legacy backups.
+  Future<String?> resolveFaceImagePath(String name) async {
+    final r = _roots;
+    if (r == null) return null;
+    final pid = _personIds[name];
+    if (pid != null && isSafeAssetToken(pid)) {
+      final uuidPath = FileStorage.resolveScopePath(
+        r,
+        StorageScope.faces,
+        '$pid.jpg',
+        fallback: 'face.jpg',
+      );
+      if (await FileStorage.exists(uuidPath)) return uuidPath;
+    }
+    if (isSafePersonName(name)) {
+      final legacyPath = FileStorage.resolveScopePath(
+        r,
+        StorageScope.faces,
+        '$name.jpg',
+        fallback: 'face.jpg',
+      );
+      if (await FileStorage.exists(legacyPath)) return legacyPath;
+    }
     return null;
   }
 
-  /// Save a cropped face image as a reference for a named person.
-  /// A name that is not a safe basename is refused before any file op —
-  /// '$_facesDir/$name.jpg' with a '/' or '..' in the name would write
-  /// outside the faces dir.
+  /// Save a cropped face image as a reference for a named person using a
+  /// portable person UUID filename (`faces/<uuid>.jpg`) rather than a raw
+  /// display name. Unsafe names are still refused before any file operation.
   Future<void> saveFaceImage(
       String name, String sourceImagePath, Rect boundingBox) async {
     if (!isSafePersonName(name)) {
       debugPrint('Refusing unsafe person name for face image: $name');
       return;
     }
+    final r = _roots;
+    if (r == null) return;
     try {
       await FileStorage.ensureDir(_facesDir);
-      final destPath = '$_facesDir/$name.jpg';
+      final existingId = _personIds[name];
+      final personId = (existingId != null && isSafeAssetToken(existingId))
+          ? existingId
+          : generateId();
+      final destPath = FileStorage.resolveScopePath(
+        r,
+        StorageScope.faces,
+        '$personId.jpg',
+        fallback: 'face.jpg',
+      );
       // Store only the detected face, not the whole frame (privacy): crop the
-      // source to the bounding box. Fall back to copying if the source can't be
-      // read/decoded so a face isn't lost.
+      // source to the bounding box. Fall back to copying if the source cannot
+      // be read/decoded so a face is not lost.
       final sourceBytes = await FileStorage.readBytes(sourceImagePath);
       final cropped =
           sourceBytes != null ? cropFaceJpg(sourceBytes, boundingBox) : null;
@@ -1173,12 +1602,21 @@ class StorageService {
       } else {
         await FileStorage.copyFile(sourceImagePath, destPath);
       }
+      if (existingId != personId && !_readOnly && !readFailed) {
+        await _runTransaction(() {
+          _personIds[name] = personId;
+          _faceImagePaths[name] = destPath;
+        });
+      } else {
+        _personIds[name] = personId;
+        _faceImagePaths[name] = destPath;
+      }
     } catch (e) {
       debugPrint('Failed to save face image: $e');
     }
   }
 
-  /// For tests only — directly seeds the in-memory clip map.
+  /// For tests only: directly seeds the in-memory clip map.
   @visibleForTesting
   void setClipsForTest(Map<String, List<Clip>> clips) {
     _clips = Map.from(clips);

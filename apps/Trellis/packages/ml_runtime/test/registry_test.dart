@@ -585,21 +585,21 @@ void main() {
     final starter = ModelRegistry.starter();
 
     test(
-        'carries the pinned v1 catalog: whisper tiny/base ggml, silero '
-        'vad, the English voice, the Babel '
-        'starter translation pair, the Wiktionary StarDict dictionary',
+        'carries the pinned v1 catalog: whisper tiny/base ggml, the English '
+        'voice, the Babel starter translation pair, the Wiktionary StarDict '
+        'dictionary (and excludes unwired silero-vad)',
         () {
       expect(
         starter.specs.map((s) => s.id),
         containsAll([
           'whisper-tiny-ggml',
           'whisper-base-ggml',
-          'silero-vad',
           'pocket-en',
           'opus-mt-en-es',
           'wiktionary-en-en-stardict',
         ]),
       );
+      expect(starter.byId('silero-vad'), isNull);
     });
 
     test(
@@ -657,11 +657,9 @@ void main() {
           'English-English Wiktionary dictionary.dict.dz');
     });
 
-    test(
-        'the tier ladder matches the proposal-2 ML plan: T1 = tiny+vad, T2 = base',
+    test('the tier ladder matches the proposal-2 ML plan: T1 = tiny, T2 = base',
         () {
       expect(starter.byId('whisper-tiny-ggml')!.minTier, DeviceTier.t1);
-      expect(starter.byId('silero-vad')!.minTier, DeviceTier.t1);
       expect(starter.byId('whisper-base-ggml')!.minTier, DeviceTier.t2);
     });
 
@@ -680,17 +678,18 @@ void main() {
           'whisper-tiny-ggml');
       expect(starter.pickModel(ModelTask.asr, DeviceTier.t2)?.id,
           'whisper-base-ggml');
-      expect(starter.pickModel(ModelTask.vad, DeviceTier.t1)?.id, 'silero-vad');
     });
 
-    test('whisper small is on offer but is nobody’s default on a phone: it '
-        'is registered above the phone tiers, so only a choice reaches it',
-        () {
-      expect(starter.byId('whisper-small-ggml')!.minTier, DeviceTier.t3);
-      expect(starter.byId('whisper-small-ggml')!.licenses, ['MIT']);
+    test('whisper small is opt-in only via autoSelect: false at honest t2', () {
+      final small = starter.byId('whisper-small-ggml')!;
+      expect(small.minTier, DeviceTier.t2);
+      expect(small.autoSelect, isFalse);
+      expect(small.licenses, ['MIT']);
       expect(starter.pickModel(ModelTask.asr, DeviceTier.t1)?.id,
           'whisper-tiny-ggml');
       expect(starter.pickModel(ModelTask.asr, DeviceTier.t2)?.id,
+          'whisper-base-ggml');
+      expect(starter.pickModel(ModelTask.asr, DeviceTier.t3)?.id,
           'whisper-base-ggml');
     });
 
@@ -705,12 +704,11 @@ void main() {
     });
 
     test('sizes carry the research packet size classes', () {
-      // ~41MB tiny / ~77MB base / ~2MB vad (research-ml.md).
+      // ~41MB tiny / ~77MB base (research-ml.md).
       expect(starter.byId('whisper-tiny-ggml')!.sizeBytes,
           closeTo(41000000, 5000000));
       expect(starter.byId('whisper-base-ggml')!.sizeBytes,
           closeTo(77000000, 8000000));
-      expect(starter.byId('silero-vad')!.sizeBytes, closeTo(2000000, 1000000));
       // ~151MB for a Pocket TTS language, the shared 41MB decoder
       // counted in (ADR-0022: int8 flow transformer and flow net).
       expect(starter.byId('pocket-en')!.sizeBytes,
@@ -759,13 +757,6 @@ void main() {
             'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin',
             '49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f',
             264464607,
-          ),
-        ],
-        'silero-vad': [
-          (
-            'https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx',
-            '1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3',
-            2327524,
           ),
         ],
         // Campaign 4 Phase 3: verified 2026-08-15 by downloading directly

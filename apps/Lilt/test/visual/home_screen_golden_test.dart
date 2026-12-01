@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/theme.dart';
 import 'package:lilt/core/providers/database_provider.dart';
+import 'package:lilt/core/providers/repository_providers.dart';
 import 'package:lilt/core/providers/settings_providers.dart';
+import 'package:lilt/domain/models/name.dart';
 import 'package:lilt/domain/repositories/names_repository.dart';
 import 'package:lilt/domain/repositories/session_repository.dart';
 import 'package:lilt/features/home/home_screen.dart';
@@ -34,16 +36,14 @@ import 'visual_golden_helper.dart';
 Future<(AppDatabase, ProviderContainer)> _seed() async {
   final db = AppDatabase.forTesting(NativeDatabase.memory());
 
-  await db.namesDao.insertNames([
-    NameEntriesCompanion.insert(
-        id: 'a-m', display: 'Alexander', gender: 'm', variants: '[]'),
-    NameEntriesCompanion.insert(
-        id: 'b-m', display: 'Benjamin', gender: 'm', variants: '[]'),
-    NameEntriesCompanion.insert(
-        id: 'c-m', display: 'Charlie', gender: 'm', variants: '[]'),
-  ]);
-
-  final namesRepo = NamesRepository(db.namesDao);
+  final namesRepo = NamesRepository(
+    db.namesDao,
+    initialCatalog: const [
+      Name(id: 'a-m', display: 'Alexander', gender: NameGender.male),
+      Name(id: 'b-m', display: 'Benjamin', gender: NameGender.male),
+      Name(id: 'c-m', display: 'Charlie', gender: NameGender.male),
+    ],
+  );
   final sessionRepo =
       SessionRepository(db.sessionDao, db.eloMatchesDao, namesRepo);
   final pool = ['a-m', 'b-m', 'c-m'];
@@ -57,24 +57,25 @@ Future<(AppDatabase, ProviderContainer)> _seed() async {
       poolIds: pool, genderFilter: 'm', poolSize: 30);
   await sessionRepo.markComplete(solo.id);
 
-  // Completed couple pair. Insert with explicit, distinct createdAt so A
-  // strictly precedes B — `_HomeBody` only pairs a Partner A created *before*
-  // a Partner B, and back-to-back DateTime.now() calls can collide in tests.
-  await db.sessionDao.insertSession(SessionsCompanion.insert(
-    id: 'partner-a',
-    participantLabel: const Value('Partner A'),
+  // Completed couple round.
+  await db.sessionDao.insertRound(RankingRoundsCompanion.insert(
+    id: 'couple-round',
     poolIds: '["a-m","b-m","c-m"]',
     genderFilter: 'm',
     poolSize: 120,
     createdAt: DateTime(2026, 1, 1, 10),
   ));
+  await db.sessionDao.insertSession(SessionsCompanion.insert(
+    id: 'partner-a',
+    roundId: 'couple-round',
+    participantLabel: const Value('Partner A'),
+    createdAt: DateTime(2026, 1, 1, 10),
+  ));
   await db.sessionDao.markComplete('partner-a');
   await db.sessionDao.insertSession(SessionsCompanion.insert(
     id: 'partner-b',
+    roundId: 'couple-round',
     participantLabel: const Value('Partner B'),
-    poolIds: '["a-m","b-m","c-m"]',
-    genderFilter: 'm',
-    poolSize: 120,
     createdAt: DateTime(2026, 1, 1, 11),
   ));
   await db.sessionDao.markComplete('partner-b');
@@ -84,6 +85,7 @@ Future<(AppDatabase, ProviderContainer)> _seed() async {
 
   final container = ProviderContainer(overrides: [
     databaseProvider.overrideWithValue(db),
+    namesRepositoryProvider.overrideWithValue(namesRepo),
     sharedPreferencesProvider.overrideWithValue(prefs),
     // No backup words yet, so Home shows its Finish setup line.
     secureKeyStoreProvider.overrideWithValue(InMemorySecureKeyStore()),
@@ -107,8 +109,11 @@ void main() {
 
   setUp(() async {
     (db, container) = await _seed();
-    // Warm the sessions provider so the first frame shows the populated body.
+    // Keep a subscription active while warming the StreamProvider so Riverpod 3
+    // does not pause it before the first Drift emission lands.
+    final sub = container.listen(allSessionsProvider, (_, _) {});
     await container.read(allSessionsProvider.future);
+    sub.close();
   });
 
   tearDown(() async {

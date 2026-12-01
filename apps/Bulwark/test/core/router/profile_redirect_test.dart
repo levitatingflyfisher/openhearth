@@ -63,13 +63,11 @@ void main() {
 
     await tester.runAsync(
         () => ProfileRepository(db).save(_profile(onboarded: true)));
-    container.invalidate(profileProvider);
     await settle();
     expect(where(), '/');
 
     await tester.runAsync(
         () => ProfileRepository(db).save(_profile(onboarded: false)));
-    container.invalidate(profileProvider);
     await settle();
     expect(where(), '/onboarding');
     expect(tester.takeException(), isNull);
@@ -90,8 +88,8 @@ void main() {
       overrides: [
         ...adoptionOverrides(db: db),
         ...backupOverrides(),
-        profileProvider
-            .overrideWith((ref) async => throw Exception('disk read failed')),
+        profileProvider.overrideWith(
+            (ref) => Stream.error(Exception('disk read failed'))),
       ],
       child: Consumer(builder: (context, ref, _) {
         container = ProviderScope.containerOf(context);

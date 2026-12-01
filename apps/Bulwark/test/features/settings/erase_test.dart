@@ -2,7 +2,6 @@ import 'package:bulwark/core/providers/core_providers.dart';
 import 'package:bulwark/core/storage/app_database.dart' hide UserPrefs;
 import 'package:bulwark/features/adoption/data/checkin_repository.dart';
 import 'package:bulwark/features/adoption/data/habit_state_repository.dart';
-import 'package:bulwark/features/adoption/data/nudge_repository.dart';
 import 'package:bulwark/features/adoption/data/profile_repository.dart';
 import 'package:bulwark/features/adoption/data/pulse_repository.dart';
 import 'package:bulwark/features/adoption/data/shopping_repository.dart';
@@ -16,7 +15,6 @@ import 'package:bulwark/features/settings/data/local_settings_repository.dart';
 import 'package:bulwark/features/adoption/presentation/providers.dart';
 import 'package:bulwark/features/settings/presentation/settings_actions.dart';
 import 'package:bulwark/shared/widgets/undo_host.dart';
-import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,7 +80,7 @@ class _Runner extends ConsumerWidget {
 void main() {
   late AppDatabase db;
 
-  setUp(() => db = AppDatabase(NativeDatabase.memory()));
+  setUp(() => db = memoryDatabase());
   tearDown(() => db.close());
 
   test('AppDatabase.eraseUserData clears every user-data table', () async {
@@ -91,17 +89,21 @@ void main() {
     await _expectAllEmpty(db);
   });
 
-  test('eraseUserData clears the forgot-nudge answers, keeps preferences',
+  test('eraseUserData clears forgotNudgeAckAt with HabitStates, keeps UserPrefs',
       () async {
     final settings = LocalSettingsRepository(db);
     await settings.setThemeMode(OhThemeModePreference.dark);
     await settings.setRemindersEnabled(true);
-    await NudgeRepository(db).ackForgot('a', DateTime(2026, 1, 3));
+    await HabitStateRepository(db).upsert(HabitState(
+      interventionId: 'a',
+      status: HabitStatus.active,
+      forgotNudgeAckAt: DateTime(2026, 1, 3, 20, 0),
+      createdAt: DateTime(2026, 1, 1),
+    ));
 
     await db.eraseUserData();
 
-    expect(await NudgeRepository(db).forgotAcks(), isEmpty,
-        reason: 'the answers record what the household did: its data');
+    expect(await HabitStateRepository(db).getAll(), isEmpty);
     final prefs = await settings.getUserPrefs();
     expect(prefs.themeMode, OhThemeModePreference.dark);
     expect(prefs.remindersEnabled, isTrue);
@@ -178,7 +180,8 @@ void main() {
     final container =
         ProviderScope.containerOf(tester.element(find.text('erase')));
 
-    // Warm the keepAlive list: the household sees one habit set aside.
+    // Subscribe so Riverpod 3 keeps the Drift StreamProvider live.
+    container.listen(pausedHabitsProvider, (_, _) {});
     final before = await tester
         .runAsync(() => container.read(pausedHabitsProvider.future));
     expect(before!.map((h) => h.interventionId), ['sleep-window']);

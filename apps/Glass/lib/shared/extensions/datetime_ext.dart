@@ -39,30 +39,7 @@ int daysBetweenDates(DateTime a, DateTime b) {
   return ub.difference(ua).inDays;
 }
 
-/// Parses a wall-clock string that carries no offset ("2026-03-08T02:00", as
-/// Open-Meteo sends a place's local time) without involving the device's zone.
-///
-/// `DateTime.parse` would read it as a device-local time, and a wall time that
-/// falls in the device zone's spring-forward gap is moved an hour on (02:00
-/// becomes 03:00, so the hourly strip shows 3 AM twice). The result is flagged
-/// UTC only so no zone can touch it: read `.hour`, `.day` and so on, never
-/// `.toLocal()` or an instant comparison with a real clock reading.
-DateTime parseWallTime(String s) {
-  // Reading the fields out of a local parse is too late: the gap hour is
-  // already gone. Naming the string UTC up front keeps the zone out of it.
-  // Open-Meteo wall times never carry an offset, so "Z" is only appended to
-  // those; a string that already has one is parsed as it stands.
-  if (!s.contains('T')) return DateTime.parse('${s}T00:00:00Z');
-  final hasOffset = RegExp(r'(Z|[+-]\d\d(:?\d\d)?)$').hasMatch(s);
-  return DateTime.parse(hasOffset ? s : '${s}Z');
-}
-
-/// The same wall-clock fields as [t], zone-free (see [parseWallTime]), so a
-/// wall time can be compared with another whichever way each was built.
-DateTime asWallTime(DateTime t) =>
-    DateTime.utc(t.year, t.month, t.day, t.hour, t.minute);
-
-/// Minutes-since-midnight ⇄ display helper for time fields that persist as
+/// Minutes-since-midnight display helper for time fields that persist as
 /// `int` minutes.
 String minutesToLabel(int minutes) {
   final h24 = (minutes ~/ 60) % 24;

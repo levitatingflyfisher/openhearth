@@ -102,7 +102,7 @@ void main() {
           reason: 'the unsafe name must be rejected before any file op');
     });
 
-    test('saveFaceImage still writes a safe name into the faces dir',
+    test('saveFaceImage writes a safe name under a portable person UUID in faces dir',
         () async {
       await storage.initialize();
       final src = File('${tmp.path}/src.jpg');
@@ -111,7 +111,15 @@ void main() {
       await storage.saveFaceImage(
           'Alice', src.path, const Rect.fromLTWH(0, 0, 1, 1));
 
-      expect(File('${tmp.path}/faces/Alice.jpg').existsSync(), isTrue);
+      final personId = storage.personIdFor('Alice');
+      expect(personId, isNotNull);
+      expect(personId, isNot('Alice'),
+          reason: 'face image should use a portable person UUID, not raw display name');
+      final expectedFile = File('${tmp.path}/faces/$personId.jpg');
+      expect(expectedFile.existsSync(), isTrue);
+      expect(File('${tmp.path}/faces/Alice.jpg').existsSync(), isFalse);
+      expect(storage.getFaceImagePath('Alice'), expectedFile.path);
+      expect(await storage.resolveFaceImagePath('Alice'), expectedFile.path);
     });
 
     test('createBackup does not read (or pack) a face path for an unsafe '

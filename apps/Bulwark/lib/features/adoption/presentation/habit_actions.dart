@@ -1,10 +1,10 @@
 // Write-side habit transitions shared by the Detail, Queue, Home, and Progress
-// screens. Each persists a HabitState change, then refreshes the keepAlive read
-// models the value screens watch (the invalidate-then-await pattern the core
-// loop already uses). Advisory only — no gate is enforced here; screens decide
-// when to call. A transition changes only the fields it owns and carries every
-// other persisted field forward untouched (the row upsert overwrites all
-// columns, so an omitted field would silently reset to its default).
+// screens. Each persists a HabitState change; Drift `.watch()` streams update
+// every read model automatically without manual invalidation. Advisory only:
+// no gate is enforced here; screens decide when to call. A transition changes
+// only the fields it owns and carries every other persisted field forward
+// untouched (the row upsert overwrites all columns, so an omitted field would
+// silently reset to its default).
 //
 // Every transition returns the row it replaced (null when the habit had
 // none), so a screen can offer Undo through [restoreHabitState].
@@ -26,31 +26,28 @@ import 'package:bulwark/features/notifications/notification_providers.dart';
 /// valid for as long as the app runs.
 final habitActionsProvider = Provider<HabitActions>(HabitActions.new);
 
-/// Activates [interventionId] now: status → active, `activatedAt` = now, and it
-/// leaves the queue (`queuePosition` cleared). Every other field —
-/// `triggerAnchorOverride`, `reminderEnabled`, `graduatedAt`, `createdAt` — is
-/// carried forward from the existing row, so promoting a queued item or
-/// repointing a graduated one does not discard the user's per-habit settings.
+/// Activates [interventionId] now: status -> active, `activatedAt` = now, and
+/// it leaves the queue (`queuePosition` cleared). Every other field
+/// (`triggerAnchorOverride`, `forgotNudgeAckAt`, `graduatedAt`, `createdAt`)
+/// is carried forward from the existing row.
 Future<HabitState?> activateHabit(WidgetRef ref, String interventionId) =>
     ref.read(habitActionsProvider).activate(interventionId);
 
-/// Appends [interventionId] to the end of the queue. Idempotent-ish: re-queuing
-/// an already-queued item just rewrites it at a fresh tail position. Carries the
+/// Appends [interventionId] to the end of the queue. Re-queuing an
+/// already-queued item rewrites it at a fresh tail position. Carries the
 /// existing per-habit fields forward untouched.
 Future<HabitState?> queueHabit(WidgetRef ref, String interventionId) =>
     ref.read(habitActionsProvider).queue(interventionId);
 
-/// Graduates [interventionId]: status → graduated, `graduatedAt` = now. This is
-/// the payoff of the adoption loop — the habit sets a stone on the wall and
-/// starts owing a weekly maintenance pulse. Never automatic: a screen calls this
-/// only after the user confirms. Every other field (`activatedAt`,
-/// `triggerAnchorOverride`, `reminderEnabled`, `createdAt`) is preserved, so the
-/// wall can still show when the habit was first taken up.
+/// Graduates [interventionId]: status -> graduated, `graduatedAt` = now. Never
+/// automatic: a screen calls this only after the user confirms. Every other
+/// field (`activatedAt`, `triggerAnchorOverride`, `forgotNudgeAckAt`,
+/// `createdAt`) is preserved.
 Future<HabitState?> graduateHabit(WidgetRef ref, String interventionId) =>
     ref.read(habitActionsProvider).graduate(interventionId);
 
-/// Sets [interventionId] aside: status → paused. It leaves Today and the
-/// check-in, keeps every field (activation date, anchor override, reminder),
+/// Sets [interventionId] aside: status -> paused. It leaves Today and the
+/// check-in, keeps every field (activation date, anchor override, nudge ack),
 /// and is one Activate away from active again. Nothing about it is deleted.
 Future<HabitState?> setAsideHabit(WidgetRef ref, String interventionId) =>
     ref.read(habitActionsProvider).setAside(interventionId);
@@ -83,7 +80,7 @@ class HabitActions {
   Future<HabitState?> activate(String interventionId) async {
     final repo = _ref.read(habitStateRepositoryProvider);
     final existing = await repo.byInterventionId(interventionId);
-    final now = DateTime.now();
+    final now = _ref.read(nowClockProvider)();
     await repo.upsert(HabitState(
       interventionId: interventionId,
       status: HabitStatus.active,
@@ -91,10 +88,10 @@ class HabitActions {
       queuePosition: null,
       graduatedAt: existing?.graduatedAt,
       triggerAnchorOverride: existing?.triggerAnchorOverride,
-      reminderEnabled: existing?.reminderEnabled ?? false,
+      forgotNudgeAckAt: existing?.forgotNudgeAckAt,
       createdAt: existing?.createdAt ?? now,
     ));
-    await _refresh();
+    await _replanReminders();
     return existing;
   }
 
@@ -104,7 +101,7 @@ class HabitActions {
     final queued = await repo.byStatus(HabitStatus.queued);
     final maxPos = queued.fold<int>(-1,
         (m, s) => (s.queuePosition ?? -1) > m ? (s.queuePosition ?? -1) : m);
-    final now = DateTime.now();
+    final now = _ref.read(nowClockProvider)();
     await repo.upsert(HabitState(
       interventionId: interventionId,
       status: HabitStatus.queued,
@@ -112,17 +109,17 @@ class HabitActions {
       activatedAt: existing?.activatedAt,
       graduatedAt: existing?.graduatedAt,
       triggerAnchorOverride: existing?.triggerAnchorOverride,
-      reminderEnabled: existing?.reminderEnabled ?? false,
+      forgotNudgeAckAt: existing?.forgotNudgeAckAt,
       createdAt: existing?.createdAt ?? now,
     ));
-    await _refresh();
+    await _replanReminders();
     return existing;
   }
 
   Future<HabitState?> graduate(String interventionId) async {
     final repo = _ref.read(habitStateRepositoryProvider);
     final existing = await repo.byInterventionId(interventionId);
-    final now = DateTime.now();
+    final now = _ref.read(nowClockProvider)();
     await repo.upsert(HabitState(
       interventionId: interventionId,
       status: HabitStatus.graduated,
@@ -130,10 +127,10 @@ class HabitActions {
       activatedAt: existing?.activatedAt,
       queuePosition: null,
       triggerAnchorOverride: existing?.triggerAnchorOverride,
-      reminderEnabled: existing?.reminderEnabled ?? false,
+      forgotNudgeAckAt: existing?.forgotNudgeAckAt,
       createdAt: existing?.createdAt ?? now,
     ));
-    await _refresh();
+    await _replanReminders();
     return existing;
   }
 
@@ -148,10 +145,10 @@ class HabitActions {
       queuePosition: null,
       graduatedAt: existing.graduatedAt,
       triggerAnchorOverride: existing.triggerAnchorOverride,
-      reminderEnabled: existing.reminderEnabled,
+      forgotNudgeAckAt: existing.forgotNudgeAckAt,
       createdAt: existing.createdAt,
     ));
-    await _refresh();
+    await _replanReminders();
     return existing;
   }
 
@@ -160,6 +157,7 @@ class HabitActions {
     final repo = _ref.read(habitStateRepositoryProvider);
     final existing = await repo.byInterventionId(interventionId);
     if (existing == null) return null;
+    final now = _ref.read(nowClockProvider)();
     await repo.upsert(HabitState(
       interventionId: interventionId,
       status: existing.status,
@@ -167,21 +165,17 @@ class HabitActions {
       activatedAt: existing.activatedAt,
       graduatedAt: existing.graduatedAt,
       triggerAnchorOverride: anchor?.name,
-      reminderEnabled: existing.reminderEnabled,
+      forgotNudgeAckAt: now,
       createdAt: existing.createdAt,
     ));
-    await _ref
-        .read(nudgeRepositoryProvider)
-        .ackForgot(interventionId, DateTime.now());
-    await _refresh();
+    await _replanReminders();
     return existing;
   }
 
   Future<void> ackForgotNudge(String interventionId) async {
     await _ref
-        .read(nudgeRepositoryProvider)
-        .ackForgot(interventionId, DateTime.now());
-    _ref.invalidate(weakTriggerIdsProvider);
+        .read(habitStateRepositoryProvider)
+        .setForgotNudgeAckAt(interventionId, _ref.read(nowClockProvider)());
   }
 
   Future<void> restore(String interventionId, HabitState? prior) async {
@@ -191,27 +185,11 @@ class HabitActions {
     } else {
       await repo.upsert(prior);
     }
-    await _refresh();
+    await _replanReminders();
   }
 
-  /// Reloads every habit-derived read model, then awaits the id-keyed map so
-  /// the caller can navigate knowing the new state is visible. Covers the full
-  /// set a status transition can move a habit between: the Today/Queue/Wall
-  /// lists, the id-keyed lookup, the pulse-due list a fresh graduation joins,
-  /// the graduation-eligibility list a graduation drops out of, and the
-  /// weak-trigger offers. Then re-plans the day's reminders: only active
-  /// habits get one, so every transition changes the plan (a set-aside or
-  /// graduated habit must stop reminding; an activated one must start).
-  Future<void> _refresh() async {
-    _ref.invalidate(activeHabitsProvider);
-    _ref.invalidate(queuedHabitsProvider);
-    _ref.invalidate(pausedHabitsProvider);
-    _ref.invalidate(graduatedHabitsProvider);
-    _ref.invalidate(habitStatesByIdProvider);
-    _ref.invalidate(pulseDueProvider);
-    _ref.invalidate(graduationEligibleProvider);
-    _ref.invalidate(weakTriggerIdsProvider);
-    await _ref.read(habitStatesByIdProvider.future);
-    await rescheduleNotificationsFrom(_ref.read);
-  }
+  /// Re-plans the day's reminders: only active habits get one, so every
+  /// transition changes the plan (a set-aside or graduated habit stops
+  /// reminding; an activated one starts).
+  Future<void> _replanReminders() => rescheduleNotificationsFrom(_ref.read);
 }

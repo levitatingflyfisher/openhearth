@@ -1,9 +1,7 @@
 import 'package:bulwark/core/providers/core_providers.dart';
-import 'package:bulwark/core/storage/app_database.dart' hide UserPrefs;
 import 'package:bulwark/features/sanctuary_backup/backup_config.dart';
 import 'package:bulwark/features/sanctuary_backup/data/backup_serializer.dart';
 import 'package:bulwark/main.dart';
-import 'package:drift/native.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +10,8 @@ import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/adoption_harness.dart';
 
 /// On the web the household's records live in the browser, and clearing the
 /// browser's website data erases them. The family opens the app in a phone
@@ -25,7 +25,7 @@ void main() {
   Future<int> noticesShown(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    final db = AppDatabase(NativeDatabase.memory());
+    final db = memoryDatabase();
     addTearDown(db.close);
     await tester.pumpWidget(
       ProviderScope(

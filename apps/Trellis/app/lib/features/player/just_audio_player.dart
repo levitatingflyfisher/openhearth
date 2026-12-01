@@ -55,7 +55,8 @@ class JustAudioEpisodePlayer implements EpisodePlayer, SessionClient {
     LocalMediaProxy? localProxy,
   })  : _player = player ?? AudioPlayer(),
         _session = session,
-        _localProxy = localProxy ?? LocalMediaProxy() {
+        _ownsLocalProxy = localProxy != null,
+        _localProxy = localProxy ?? _sharedLocalProxy {
     // Every change of state, a seek included, and the play flag and speed,
     // which the engine reports apart from its events.
     _subs
@@ -65,8 +66,11 @@ class JustAudioEpisodePlayer implements EpisodePlayer, SessionClient {
       ..add(_player.speedStream.listen((_) => _report()));
   }
 
+  static final LocalMediaProxy _sharedLocalProxy = LocalMediaProxy();
+
   final AudioPlayer _player;
   final PlaybackSession _session;
+  final bool _ownsLocalProxy;
   final LocalMediaProxy _localProxy;
   final _subs = <StreamSubscription<Object?>>[];
 
@@ -199,7 +203,9 @@ class JustAudioEpisodePlayer implements EpisodePlayer, SessionClient {
       _shown = false;
       _session.detach(this);
     }
-    unawaited(_localProxy.close());
+    if (_ownsLocalProxy) {
+      unawaited(_localProxy.close());
+    }
     await _player.dispose();
   }
 }

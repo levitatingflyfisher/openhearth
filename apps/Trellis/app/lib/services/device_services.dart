@@ -21,6 +21,7 @@ import 'package:stardict_core/stardict_core.dart';
 import 'package:whisper_ffi/whisper_ffi.dart';
 
 import '../app_version.dart';
+import '../db/database.dart' show AppDatabase;
 import '../features/backup/backup_custody.dart';
 import '../features/models/model_store.dart';
 import '../features/reader/speech/phone_voice.dart';
@@ -374,6 +375,10 @@ class DeviceServices {
         supportDir: supportDir,
         modelStore: DiskModelStore(
           baseDir: Directory('${supportDir.path}/models'),
+          dio: DioAudioFetcher.guarded(
+            userAgent: trellisUserAgent,
+            allow: isPublicOrLocalNetworkAddress,
+          ).dio,
         ),
         registry: ModelRegistry.starter(),
         decoder: _isAndroid ? FfmpegDecoder() : WavPassthroughDecoder(),
@@ -407,6 +412,10 @@ class DeviceServices {
         supportDir: supportDir,
         modelStore: DiskModelStore(
           baseDir: Directory('${supportDir.path}/models'),
+          dio: DioAudioFetcher.guarded(
+            userAgent: trellisUserAgent,
+            allow: isPublicOrLocalNetworkAddress,
+          ).dio,
         ),
         registry: ModelRegistry.starter(),
         decoder: WavPassthroughDecoder(),
@@ -567,9 +576,12 @@ class DeviceServices {
   /// kept: each share empties it first.
   Directory get shareTempDir => Directory('${supportDir.path}/share-temp');
 
-  /// Where a deleted transcript or translation waits 30 days to be
-  /// restored (1.5.9). Null on the web tier, which has no files to keep it
-  /// in; its deletes ask first instead.
+  /// Transactional SQLite-backed recently deleted bin (works identically on
+  /// both native and web, clears on backup restore, and cascades with works).
+  RecentlyDeleted recentlyDeletedFor(AppDatabase db) =>
+      RecentlyDeleted.database(db);
+
+  /// Legacy directory-backed accessor kept for callers without a DB handle.
   RecentlyDeleted? get recentlyDeleted => localMlAvailable
       ? RecentlyDeleted(Directory('${supportDir.path}/recently_deleted'))
       : null;
@@ -701,7 +713,19 @@ class DeviceServices {
   /// downloaded yet, or the word truly isn't in it) — the sheet shows one
   /// calm empty state regardless of which.
   StarDictDictionary? _dictionary;
-  bool _dictionaryLoadAttempted = false;
+  RandomAccessFile? _dictionaryRaf;
+  bool _dictionaryCorrupt = false;
+
+  /// Releases any cached dictionary handle (called when a dictionary model is
+  /// installed or deleted so lookups immediately see the new state).
+  void resetDictionaryCache() {
+    _dictionary = null;
+    _dictionaryCorrupt = false;
+    try {
+      _dictionaryRaf?.closeSync();
+    } catch (_) {}
+    _dictionaryRaf = null;
+  }
 
   Future<String?> lookupDefinition(String word) async {
     final dict = await _openDictionary();
@@ -713,28 +737,39 @@ class DeviceServices {
 
   Future<StarDictDictionary?> _openDictionary() async {
     if (_dictionary != null) return _dictionary;
-    if (_dictionaryLoadAttempted) return null; // tried once, nothing there
-    _dictionaryLoadAttempted = true;
+    if (_dictionaryCorrupt) return null;
     if (!localMlAvailable) return null;
     final spec = registry.pickModel(ModelTask.dictionary, tier);
     if (spec == null) return null;
     final layout = spec.dictionaryArchiveLayout;
     if (layout == null) return null;
+    // Never latch failure when the dictionary is simply not downloaded yet:
+    // downloading it later in the same session must work immediately.
     if (!await modelStore.isDownloaded(spec)) return null;
     final dir = modelStore.dictionaryDirOf(spec);
+    RandomAccessFile? raf;
     try {
       final ifoRaw = await File('$dir/${layout.ifoFileName}').readAsString();
       final idxBytes = await File('$dir/${layout.idxFileName}').readAsBytes();
-      final dictBytes =
-          await File('$dir/${layout.dictFileName}').readAsBytes();
-      StarDictIfo.parse(ifoRaw); // validated, but only entries/body matter
+      StarDictIfo.parse(ifoRaw);
       final entries = parseIdx32(idxBytes);
-      _dictionary =
-          StarDictDictionary(entries: entries, body: DictzipBody(dictBytes));
+      // Open .dict.dz with a RandomAccessFile ByteRangeReader so only the
+      // needed compressed chunks are read and inflated, never the whole file.
+      raf = File('$dir/${layout.dictFileName}').openSync(mode: FileMode.read);
+      final body = DictzipBody.fromReader(_FileByteRangeReader(raf));
+      _dictionaryRaf = raf;
+      _dictionary = StarDictDictionary(entries: entries, body: body);
       return _dictionary;
     } on FormatException {
-      return null; // a corrupt/partial dictionary reads as "none available"
+      try {
+        raf?.closeSync();
+      } catch (_) {}
+      _dictionaryCorrupt = true;
+      return null;
     } on FileSystemException {
+      try {
+        raf?.closeSync();
+      } catch (_) {}
       return null;
     }
   }
@@ -804,5 +839,33 @@ class DeviceServices {
     final ext =
         dot < 0 || sourceName.length - dot > 6 ? '' : sourceName.substring(dot);
     return File('${audiobookDirFor(workId).path}/$fileIdx$ext');
+  }
+
+  /// Resolves a stored [AudiobookFiles.path] (either portable relative key
+  /// `audiobooks/<workId>/<name>` or legacy absolute path) onto this device.
+  File resolveAudiobookFile(String storedPath) {
+    if (storedPath.startsWith('/') ||
+        RegExp(r'^[A-Za-z]:[/\\]').hasMatch(storedPath)) {
+      return File(storedPath);
+    }
+    return File('${supportDir.path}/$storedPath');
+  }
+}
+
+/// Random-access [ByteRangeReader] over an open [RandomAccessFile] so
+/// [DictzipBody] reads only the compressed chunk(s) a lookup touches instead
+/// of loading the entire `.dict.dz` archive into RAM.
+class _FileByteRangeReader implements ByteRangeReader {
+  _FileByteRangeReader(this._raf);
+
+  final RandomAccessFile _raf;
+
+  @override
+  int get length => _raf.lengthSync();
+
+  @override
+  Uint8List readRange(int offset, int count) {
+    _raf.setPositionSync(offset);
+    return _raf.readSync(count);
   }
 }

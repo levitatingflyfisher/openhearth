@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -14,6 +16,8 @@ import '../../../../core/errors/result.dart';
 class FeedingLogScreen extends ConsumerStatefulWidget {
   const FeedingLogScreen({super.key});
 
+  static const Duration notesDebounceDuration = Duration(milliseconds: 400);
+
   @override
   ConsumerState<FeedingLogScreen> createState() => _FeedingLogScreenState();
 }
@@ -23,7 +27,10 @@ class _FeedingLogScreenState extends ConsumerState<FeedingLogScreen> {
   BreastSide _side = BreastSide.left;
   final _amountController = TextEditingController();
   final _notesController = TextEditingController();
-  String? _activeLogId;
+  String? _startedLogId;
+  String? _observedActiveLogId;
+  Timer? _notesDebounce;
+  FeedingController? _feedingController;
 
   FeedingLogEntity? _existing;
   DateTime _startTime = DateTime.now();
@@ -38,15 +45,29 @@ class _FeedingLogScreenState extends ConsumerState<FeedingLogScreen> {
 
   String? _lastSavedNotes;
 
-  /// While a breast feed started here is open, keep its notes saved as they
-  /// are typed: the Home timer card can stop the feed without this form, and
-  /// its Stop carries no notes. Only the notes column is written.
+  /// While a breast feed is open, keep its notes saved with a short debounce so
+  /// rapid typing coalesces into one write instead of firing on every
+  /// keystroke, while still surviving a Stop from the Home timer card.
   void _saveNotesToOpenFeed() {
-    final logId = _activeLogId;
+    final logId = _observedActiveLogId;
     final text = _notesController.text;
     if (logId == null || text == _lastSavedNotes) return;
+    _notesDebounce?.cancel();
+    _notesDebounce = Timer(FeedingLogScreen.notesDebounceDuration, () {
+      _flushPendingNotes(logId);
+    });
+  }
+
+  void _flushPendingNotes(String logId) {
+    final text = _notesController.text;
+    if (text == _lastSavedNotes) return;
     _lastSavedNotes = text;
-    ref.read(feedingControllerProvider.notifier).saveFeedNotes(logId, text);
+    final controller = _feedingController;
+    if (controller != null) {
+      unawaited(controller.saveFeedNotes(logId, text));
+    } else if (mounted) {
+      unawaited(ref.read(feedingControllerProvider.notifier).saveFeedNotes(logId, text));
+    }
   }
 
   @override
@@ -72,6 +93,12 @@ class _FeedingLogScreenState extends ConsumerState<FeedingLogScreen> {
 
   @override
   void dispose() {
+    final pendingLogId = _observedActiveLogId;
+    final hasPending = _notesDebounce?.isActive ?? false;
+    _notesDebounce?.cancel();
+    if (hasPending && pendingLogId != null) {
+      _flushPendingNotes(pendingLogId);
+    }
     _notesController.removeListener(_saveNotesToOpenFeed);
     _amountController.dispose();
     _notesController.dispose();
@@ -114,9 +141,7 @@ class _FeedingLogScreenState extends ConsumerState<FeedingLogScreen> {
           : () => null,
       startTime: _startTime,
       endTime: _endTime != null ? () => _endTime : () => null,
-      durationMinutes: _endTime != null
-          ? () => _endTime!.difference(_startTime).inMinutes
-          : () => null,
+      durationMinutes: _endTime != null ? () => null : null,
       notes: _notesController.text.isNotEmpty ? () => _notesController.text : () => null,
     );
     await ref.read(feedingControllerProvider.notifier).updateLog(updated);
@@ -264,10 +289,12 @@ class _FeedingLogScreenState extends ConsumerState<FeedingLogScreen> {
   }
 
   Widget _buildCreateMode(BuildContext context) {
+    _feedingController = ref.read(feedingControllerProvider.notifier);
     final timers = ref.watch(activeTimersProvider);
     final feedingTimer = timers
-        .where((t) => t.type == TimerType.feeding && t.logId == _activeLogId)
+        .where((t) => t.type == TimerType.feeding)
         .firstOrNull;
+    _observedActiveLogId = feedingTimer?.logId ?? _startedLogId;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Log Feeding')),
@@ -304,15 +331,22 @@ class _FeedingLogScreenState extends ConsumerState<FeedingLogScreen> {
                 Center(
                   child: FilledButton.icon(
                     onPressed: () {
-                      ref
-                          .read(feedingControllerProvider.notifier)
-                          .stopBreastFeeding(
-                            _activeLogId!,
-                            notes: _notesController.text.isNotEmpty
-                                ? _notesController.text
-                                : null,
-                          );
-                      setState(() => _activeLogId = null);
+                      _notesDebounce?.cancel();
+                      final logId = feedingTimer.logId ?? _startedLogId;
+                      if (logId != null) {
+                        ref
+                            .read(feedingControllerProvider.notifier)
+                            .stopBreastFeeding(
+                              logId,
+                              notes: _notesController.text.isNotEmpty
+                                  ? _notesController.text
+                                  : null,
+                            );
+                      }
+                      setState(() {
+                        _startedLogId = null;
+                        _observedActiveLogId = null;
+                      });
                       if (mounted) Navigator.pop(context);
                     },
                     style: FilledButton.styleFrom(
@@ -335,10 +369,13 @@ class _FeedingLogScreenState extends ConsumerState<FeedingLogScreen> {
                                 ? _notesController.text
                                 : null,
                           );
-                      if (log != null) {
+                      if (log != null && mounted) {
                         // Start already stored whatever was typed so far.
                         _lastSavedNotes = _notesController.text;
-                        setState(() => _activeLogId = log.id);
+                        setState(() {
+                          _startedLogId = log.id;
+                          _observedActiveLogId = log.id;
+                        });
                       }
                     },
                     icon: const Icon(Icons.play_arrow),

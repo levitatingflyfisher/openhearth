@@ -18,7 +18,10 @@ class HabitState {
   /// user re-anchors a habit; null keeps the content default.
   final String? triggerAnchorOverride;
 
-  final bool reminderEnabled;
+  /// When the user last waved off or re-anchored a weak-trigger nudge for this
+  /// habit. Forgets on or before this timestamp no longer re-trigger the offer.
+  final DateTime? forgotNudgeAckAt;
+
   final DateTime createdAt;
 
   const HabitState({
@@ -28,7 +31,7 @@ class HabitState {
     this.activatedAt,
     this.graduatedAt,
     this.triggerAnchorOverride,
-    this.reminderEnabled = false,
+    this.forgotNudgeAckAt,
     required this.createdAt,
   });
 
@@ -38,7 +41,7 @@ class HabitState {
     DateTime? activatedAt,
     DateTime? graduatedAt,
     String? triggerAnchorOverride,
-    bool? reminderEnabled,
+    DateTime? forgotNudgeAckAt,
   }) =>
       HabitState(
         interventionId: interventionId,
@@ -48,7 +51,7 @@ class HabitState {
         graduatedAt: graduatedAt ?? this.graduatedAt,
         triggerAnchorOverride:
             triggerAnchorOverride ?? this.triggerAnchorOverride,
-        reminderEnabled: reminderEnabled ?? this.reminderEnabled,
+        forgotNudgeAckAt: forgotNudgeAckAt ?? this.forgotNudgeAckAt,
         createdAt: createdAt,
       );
 
@@ -61,7 +64,7 @@ class HabitState {
       other.activatedAt == activatedAt &&
       other.graduatedAt == graduatedAt &&
       other.triggerAnchorOverride == triggerAnchorOverride &&
-      other.reminderEnabled == reminderEnabled &&
+      other.forgotNudgeAckAt == forgotNudgeAckAt &&
       other.createdAt == createdAt;
 
   @override
@@ -72,7 +75,7 @@ class HabitState {
         activatedAt,
         graduatedAt,
         triggerAnchorOverride,
-        reminderEnabled,
+        forgotNudgeAckAt,
         createdAt,
       );
 }

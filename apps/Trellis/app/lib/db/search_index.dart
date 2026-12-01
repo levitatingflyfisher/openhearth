@@ -224,31 +224,63 @@ Future<bool> _hasTable(GeneratedDatabase db, String name) async => (await db
     .isNotEmpty;
 
 Future<String?> _setting(GeneratedDatabase db, String key) async {
+  if (await _hasTable(db, 'jobs')) {
+    final rows = await db.customSelect(
+        'SELECT checkpoint AS value FROM jobs WHERE id = ?',
+        variables: [Variable.withString('queue:$key')]).get();
+    if (rows.isNotEmpty) return rows.single.readNullable<String>('value');
+  }
+  if (!await _hasTable(db, 'device_settings')) return null;
   final rows = await db.customSelect(
       'SELECT value FROM device_settings WHERE key = ?',
       variables: [Variable.withString(key)]).get();
   return rows.isEmpty ? null : rows.single.read<String>('value');
 }
 
-Future<void> _setSetting(GeneratedDatabase db, String key, String value) =>
-    db.customStatement(
-        'INSERT INTO device_settings(key, value) VALUES (?, ?) '
-        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-        [key, value]);
+Future<void> _setSetting(GeneratedDatabase db, String key, String value) async {
+  if (await _hasTable(db, 'jobs')) {
+    await db.customStatement(
+      "INSERT INTO jobs(id, kind, state, checkpoint, total_units, done_units, "
+      "created_at_ms, payload_json) VALUES (?, 'queue_state', 'running', ?, 0, 0, ?, '{}') "
+      'ON CONFLICT(id) DO UPDATE SET checkpoint = excluded.checkpoint',
+      ['queue:$key', value, DateTime.now().millisecondsSinceEpoch],
+    );
+    return;
+  }
+  await db.customStatement(
+      'INSERT INTO device_settings(key, value) VALUES (?, ?) '
+      'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      [key, value]);
+}
 
-Future<void> _clearSetting(GeneratedDatabase db, String key) => db
-    .customStatement('DELETE FROM device_settings WHERE key = ?', [key]);
+Future<void> _clearSetting(GeneratedDatabase db, String key) async {
+  if (await _hasTable(db, 'jobs')) {
+    await db.customStatement('DELETE FROM jobs WHERE id = ?', ['queue:$key']);
+  }
+  if (await _hasTable(db, 'device_settings')) {
+    await db.customStatement('DELETE FROM device_settings WHERE key = ?', [key]);
+  }
+}
 
 /// Whether a pending fill stopped on an error this launch.
 Future<bool> searchBackfillStalled(GeneratedDatabase db) async =>
-    await _hasTable(db, 'device_settings') &&
     await _setting(db, searchBackfillErrorKey) != null;
 
 Future<void> _clearBackfill(GeneratedDatabase db) async {
-  if (!await _hasTable(db, 'device_settings')) return;
-  await db.customStatement(
-      'DELETE FROM device_settings WHERE key IN (?, ?, ?)',
-      [searchBackfillAfterKey, searchBackfillThroughKey, searchBackfillErrorKey]);
+  if (await _hasTable(db, 'jobs')) {
+    await db.customStatement(
+        'DELETE FROM jobs WHERE id IN (?, ?, ?)',
+        [
+          'queue:$searchBackfillAfterKey',
+          'queue:$searchBackfillThroughKey',
+          'queue:$searchBackfillErrorKey',
+        ]);
+  }
+  if (await _hasTable(db, 'device_settings')) {
+    await db.customStatement(
+        'DELETE FROM device_settings WHERE key IN (?, ?, ?)',
+        [searchBackfillAfterKey, searchBackfillThroughKey, searchBackfillErrorKey]);
+  }
 }
 
 /// Every trigger any version installed, so a rebuild leaves none of an
@@ -322,9 +354,7 @@ Future<void> rebuildSearchIndex(GeneratedDatabase db) async {
           .customSelect('SELECT COALESCE(MAX(id), 0) AS n FROM works')
           .getSingle())
       .read<int>('n');
-  // device_settings arrives in the v21 hop; an older file's v25 rebuild
-  // fills in full, as there is nowhere to keep a place.
-  if (!await _hasTable(db, 'device_settings')) {
+  if (!await _hasTable(db, 'jobs') && !await _hasTable(db, 'device_settings')) {
     for (final s in _backfill(withNotes: withNotes)) {
       await db.customStatement(s);
     }
@@ -337,7 +367,6 @@ Future<void> rebuildSearchIndex(GeneratedDatabase db) async {
 /// How far a deferred backfill has come, 0 to 100; null when none is
 /// pending.
 Future<int?> searchBackfillPercent(GeneratedDatabase db) async {
-  if (!await _hasTable(db, 'device_settings')) return null;
   final after = int.tryParse(await _setting(db, searchBackfillAfterKey) ?? '');
   final through =
       int.tryParse(await _setting(db, searchBackfillThroughKey) ?? '');
@@ -376,17 +405,7 @@ class SearchBackfill {
   Future<bool> step() => retryWhileBusy(budget: busyBudget, _step);
 
   Future<bool> _step() => db.transaction(() async {
-        // The write lock first, as ingest takes it: a transaction that
-        // read before writing can't take the lock once another
-        // connection has committed since (SQLITE_BUSY_SNAPSHOT), and no
-        // retry inside it helps.
-        await db.customStatement(
-            'UPDATE device_settings SET value = value WHERE key = ?',
-            [searchBackfillAfterKey]);
-        // A batch that lands answers the last launch's failure. Inside
-        // the transaction, not before it: a lone write that lost the lock
-        // left its statement open on the measured host, and every later
-        // commit failed with "SQL statements in progress".
+        // Clear any prior launch error inside the transaction.
         await _clearSetting(db, searchBackfillErrorKey);
         final after =
             int.tryParse(await _setting(db, searchBackfillAfterKey) ?? '');

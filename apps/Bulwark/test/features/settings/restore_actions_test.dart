@@ -49,7 +49,9 @@ void main() {
     await ProfileRepository(db).save(_profile);
     final container = makeContainer();
 
-    // Warm the keepAlive providers with a stale read.
+    // Subscribe so Riverpod 3 keeps the Drift StreamProvider active (as a
+    // watching widget does).
+    container.listen(profileProvider, (_, _) {});
     final before = await container.read(profileProvider.future);
     expect(before?.goal, Goal.general);
 
@@ -58,6 +60,9 @@ void main() {
     await ProfileRepository(db).save(_profile.copyWith(goal: Goal.sleep));
 
     await afterBackupRestore(container.read(_refProvider));
+    for (var i = 0; i < 5; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
 
     final after = await container.read(profileProvider.future);
     expect(after?.goal, Goal.sleep, reason: 'profileProvider must refresh');
@@ -112,7 +117,8 @@ void main() {
     await ProfileRepository(db).save(_profile);
     final container = makeContainer();
 
-    // Warm the keepAlive list before the restore: nothing set aside yet.
+    // Subscribe so Riverpod 3 keeps the Drift StreamProvider active.
+    container.listen(pausedHabitsProvider, (_, _) {});
     expect(await container.read(pausedHabitsProvider.future), isEmpty);
 
     // The restore writes a set-aside habit straight into the database.
@@ -123,6 +129,9 @@ void main() {
     ));
 
     await afterBackupRestore(container.read(_refProvider));
+    for (var i = 0; i < 5; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
 
     final paused = await container.read(pausedHabitsProvider.future);
     expect(paused.map((h) => h.interventionId), ['sleep-window'],

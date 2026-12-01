@@ -1,70 +1,138 @@
 import 'dart:convert';
-import 'package:drift/drift.dart';
 import 'package:flutter/services.dart';
 import 'package:lilt/services/database/daos/names_dao.dart';
-import 'package:lilt/services/database/database.dart' show NameEntriesCompanion, NameEntryRow;
+import 'package:lilt/services/database/database.dart'
+    show CustomNameRow, CustomNamesCompanion;
 import '../models/name.dart';
 
+/// Unifies two distinct name sources:
+/// 1. The read-only bundled catalog (`assets/data/names.json`), loaded into
+///    memory on startup so app updates propagate automatically and backup
+///    restores never overwrite or suppress bundled names.
+/// 2. User-authored custom names persisted in the SQLite `CustomNames` table.
 class NamesRepository {
   final NamesDao _dao;
+  final Future<String> Function() _loadAsset;
 
-  const NamesRepository(this._dao);
+  List<Name> _bundledList;
+  Map<String, Name> _bundledById;
+  bool _catalogLoaded;
 
-  /// Returns true if the name table has been populated.
-  Future<bool> isLoaded() async => (await _dao.countNames()) > 0;
+  NamesRepository(
+    this._dao, {
+    Future<String> Function()? loadAsset,
+    List<Name>? initialCatalog,
+  })  : _loadAsset = loadAsset ?? _defaultLoadAsset,
+        _bundledList = initialCatalog == null
+            ? const []
+            : List<Name>.unmodifiable(initialCatalog),
+        _bundledById = initialCatalog == null
+            ? const {}
+            : Map<String, Name>.unmodifiable(
+                {for (final n in initialCatalog) n.id: n},
+              ),
+        _catalogLoaded = initialCatalog != null;
 
-  /// Loads names from the bundled JSON asset into SQLite on first launch.
-  /// Safe to call repeatedly — uses insertOrIgnore, no-op if already loaded.
+  static Future<String> _defaultLoadAsset() =>
+      rootBundle.loadString('assets/data/names.json');
+
+  /// Returns true once the bundled catalog has been loaded into memory.
+  /// Independent of whether [CustomNames] in SQLite already has rows.
+  Future<bool> isLoaded() async => _catalogLoaded;
+
+  /// Loads the bundled catalog from `assets/data/names.json` into memory.
+  /// Idempotent and independent of SQLite contents.
   Future<void> ensureLoaded() async {
-    if (await isLoaded()) return;
-    final jsonStr = await rootBundle.loadString('assets/data/names.json');
+    if (_catalogLoaded) return;
+    final jsonStr = await _loadAsset();
     final data = jsonDecode(jsonStr) as Map<String, dynamic>;
     final list = (data['names'] as List).cast<Map<String, dynamic>>();
-    final companions = list
-        .map((n) => NameEntriesCompanion.insert(
-              id: n['id'] as String,
-              display: n['display'] as String,
-              gender: n['gender'] as String,
-              variants: jsonEncode(n['variants'] ?? <dynamic>[]),
-            ))
-        .toList();
-    await _dao.insertNames(companions);
+    final parsed = <Name>[
+      for (final n in list)
+        Name(
+          id: n['id'] as String,
+          display: n['display'] as String,
+          gender: Name.genderFromCode(n['gender'] as String),
+          variants:
+              ((n['variants'] as List?) ?? const <dynamic>[]).cast<String>(),
+          isCustom: false,
+        ),
+    ];
+    _bundledList = List<Name>.unmodifiable(parsed);
+    _bundledById = Map<String, Name>.unmodifiable(
+      {for (final n in parsed) n.id: n},
+    );
+    _catalogLoaded = true;
   }
 
+  /// Synchronous lookup in the in-memory bundled catalog.
+  Name? getBundledById(String id) => _bundledById[id];
+
+  /// Converts a persisted [CustomNameRow] into a domain [Name].
+  static Name fromCustomRow(CustomNameRow row) => Name(
+        id: row.id,
+        display: row.display,
+        gender: Name.genderFromCode(row.gender),
+        variants: (jsonDecode(row.variants) as List).cast<String>(),
+        isCustom: true,
+      );
+
   Future<List<Name>> getAll() async {
-    final rows = await _dao.getAllNames();
-    return rows.map(_toModel).toList();
+    final customRows = await _dao.getAllCustomNames();
+    return _merge(_bundledList, customRows.map(fromCustomRow));
   }
 
   /// Returns names filtered by [gender]. If null, returns all genders.
   Future<List<Name>> getForFilter({NameGender? gender}) async {
-    final rows = gender == null
-        ? await _dao.getAllNames()
-        : await _dao.getNamesByGender(Name.genderToCode(gender));
-    return rows.map(_toModel).toList();
+    final bundled = gender == null
+        ? _bundledList
+        : _bundledList.where((n) => n.gender == gender);
+    final customRows = gender == null
+        ? await _dao.getAllCustomNames()
+        : await _dao.getCustomNamesByGender(Name.genderToCode(gender));
+    return _merge(bundled, customRows.map(fromCustomRow));
   }
 
   Future<List<Name>> getByIds(List<String> ids) async {
-    final rows = await _dao.getNamesByIds(ids);
-    return rows.map(_toModel).toList();
+    if (ids.isEmpty) return const [];
+    final found = <String, Name>{};
+    final missingFromCatalog = <String>[];
+    for (final id in ids) {
+      final bundled = _bundledById[id];
+      if (bundled != null) {
+        found[id] = bundled;
+      } else {
+        missingFromCatalog.add(id);
+      }
+    }
+    if (missingFromCatalog.isNotEmpty) {
+      final customRows = await _dao.getCustomNamesByIds(missingFromCatalog);
+      for (final row in customRows) {
+        found[row.id] = fromCustomRow(row);
+      }
+    }
+    return [
+      for (final id in ids.toSet())
+        if (found.containsKey(id)) found[id]!,
+    ];
   }
 
   Future<void> addCustomName(Name name) => _dao.insertCustomName(
-        NameEntriesCompanion.insert(
+        CustomNamesCompanion.insert(
           id: name.id,
           display: name.display,
           gender: Name.genderToCode(name.gender),
           variants: jsonEncode(name.variants),
-          isCustom: const Value(true),
         ),
       );
 
-  Name _toModel(NameEntryRow row) => Name(
-        id: row.id,
-        display: row.display,
-        gender: Name.genderFromCode(row.gender),
-        variants:
-            (jsonDecode(row.variants) as List).cast<String>(),
-        isCustom: row.isCustom,
-      );
+  List<Name> _merge(Iterable<Name> bundled, Iterable<Name> custom) {
+    final byId = <String, Name>{
+      for (final n in bundled) n.id: n,
+    };
+    for (final n in custom) {
+      byId[n.id] = n;
+    }
+    return byId.values.toList();
+  }
 }

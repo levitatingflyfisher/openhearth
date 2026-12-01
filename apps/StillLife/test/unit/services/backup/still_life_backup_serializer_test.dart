@@ -7,8 +7,6 @@ import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:still_life/services/backup/still_life_backup_serializer.dart';
 import 'package:still_life/services/database/database.dart';
-import 'package:still_life/services/export/import_service.dart';
-import 'package:still_life/services/export/json_export_service.dart';
 
 import '../../../test_setup.dart';
 
@@ -64,10 +62,7 @@ void main() {
 
   setUp(() {
     db = AppDatabase.memory();
-    serializer = StillLifeBackupSerializer(
-      exportService: JsonExportService(db),
-      importService: ImportService(db),
-    );
+    serializer = StillLifeBackupSerializer(db: db);
   });
 
   tearDown(() => db.close());
@@ -80,13 +75,13 @@ void main() {
     expect(envelope['photosIncluded'], false);
   });
 
-  group('envelope v2 keys (BACKUP_RETENTION_SPEC §2.F, additive)', () {
-    test('dumpAll adds createdAt (ISO8601 UTC) + int schemaVersion 1', () async {
+  group('envelope v2 keys (typed integer-cent snapshot)', () {
+    test('dumpAll adds createdAt (ISO8601 UTC) + int schemaVersion 2', () async {
       await _seedItem(db);
       final bytes = await serializer.dumpAll();
       final envelope = json.decode(utf8.decode(bytes)) as Map<String, dynamic>;
 
-      expect(envelope['schemaVersion'], 1);
+      expect(envelope['schemaVersion'], StillLifeBackupSerializer.currentSchemaVersion);
       final createdAt = envelope['createdAt'];
       expect(createdAt, isA<String>());
       final parsed = DateTime.parse(createdAt as String);
@@ -126,10 +121,7 @@ void main() {
 
       final fresh = AppDatabase.memory();
       addTearDown(fresh.close);
-      final freshSerializer = StillLifeBackupSerializer(
-        exportService: JsonExportService(fresh),
-        importService: ImportService(fresh),
-      );
+      final freshSerializer = StillLifeBackupSerializer(db: fresh);
       await freshSerializer.restoreAll(legacyBytes);
 
       final items = await fresh.select(fresh.items).get();
@@ -137,20 +129,29 @@ void main() {
     });
   });
 
-  // The gating regression guard (advisor): a metadata restore must NOT wipe
-  // photo BLOBs the backup deliberately omits.
-  test('restoreAll preserves existing photo BLOBs (upsert, not wipe)', () async {
+  // A metadata-only (.ohbk) restore wipes post-backup records while keeping
+  // existing photo BLOBs for photo rows that exist in the backup.
+  test('restoreAll wipes post-backup records and preserves matching photo BLOBs', () async {
     await _seedItem(db);
     await _seedPhotoWithBytes(db, [1, 2, 3, 4, 5]);
 
     final dump = await serializer.dumpAll();
+
+    await _seedItem(db, suffix: 'post_backup');
+    expect((await db.select(db.items).get()).map((i) => i.id),
+        containsAll(['item_a', 'item_post_backup']));
+
     await serializer.restoreAll(dump);
+
+    final itemsAfter = await db.select(db.items).get();
+    expect(itemsAfter.map((i) => i.id), ['item_a'],
+        reason: 'point-in-time restore must remove post-backup items');
 
     final photo = await (db.select(db.photos)
           ..where((p) => p.id.equals('photo_1')))
         .getSingle();
     expect(photo.bytes, Uint8List.fromList([1, 2, 3, 4, 5]),
-        reason: 'metadata restore must not null out photo bytes');
+        reason: 'metadata restore preserves photo bytes for backed-up rows');
   });
 
   test('round-trips inventory into a fresh database', () async {
@@ -159,10 +160,7 @@ void main() {
 
     final fresh = AppDatabase.memory();
     addTearDown(fresh.close);
-    final freshSerializer = StillLifeBackupSerializer(
-      exportService: JsonExportService(fresh),
-      importService: ImportService(fresh),
-    );
+    final freshSerializer = StillLifeBackupSerializer(db: fresh);
     await freshSerializer.restoreAll(dump);
 
     final items = await fresh.select(fresh.items).get();
@@ -228,7 +226,7 @@ void main() {
           .describeBackup(await serializer.dumpAll());
 
       expect(manifest.appId, 'still_life');
-      expect(manifest.schemaVersion, 1);
+      expect(manifest.schemaVersion, StillLifeBackupSerializer.currentSchemaVersion);
       expect(manifest.createdAt, isNotNull);
       expect(manifest.tableCounts['items'], 1);
       expect(manifest.tableCounts['rooms'], 1);
@@ -276,10 +274,7 @@ void main() {
 
       final fresh = AppDatabase.memory();
       addTearDown(fresh.close);
-      final freshSerializer = StillLifeBackupSerializer(
-        exportService: JsonExportService(fresh),
-        importService: ImportService(fresh),
-      );
+      final freshSerializer = StillLifeBackupSerializer(db: fresh);
       await (freshSerializer as PreviewableBackupSerializer)
           .describeBackup(dump);
 

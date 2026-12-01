@@ -1,14 +1,12 @@
 /// Personal Knowledge Notebook and 1-tap reading capture store.
 ///
 /// Captures quotes/facts (Keep), 1-tap recall cards, and open questions
-/// flagged for your Steward ("Ask Steward") without requiring a Drift schema
-/// migration: per-profile entries live as JSON in [DeviceSettingsDao], while
-/// instant recall cards write straight into the reader's My cards course with
-/// passage provenance.
+/// flagged for your Steward ("Ask Steward") in the versioned, backed-up
+/// `knowledge_captures` Drift table, while instant recall cards also write
+/// straight into the reader's My cards course with passage provenance.
 library;
 
-import 'dart:convert';
-
+import 'package:drift/drift.dart';
 import 'package:study_core/study_core.dart' as study;
 
 import '../../db/database.dart';
@@ -267,31 +265,51 @@ class KnowledgeNotebookStore {
 
   final AppDatabase db;
 
-  static String storageKey(int profileId) => 'knowledge_notebook_v1_$profileId';
+  static KnowledgeCapture _fromRow(KnowledgeCaptureRow row) => KnowledgeCapture(
+        id: row.id,
+        kind: switch (row.kind) {
+          'card' => CaptureKind.card,
+          'question' => CaptureKind.question,
+          _ => CaptureKind.note,
+        },
+        text: row.textBody,
+        highlight: row.highlight,
+        question: row.question,
+        workId: row.workId,
+        workTitle: row.workTitle,
+        segmentIdx: row.segmentIdx,
+        topic: row.topic,
+        cardItemId: row.cardItemId,
+        createdAtMs: row.createdAtMs,
+        resolved: row.resolved,
+      );
 
   Future<List<KnowledgeCapture>> entriesOf(int profileId) async {
-    final raw = await db.deviceSettingsDao.read(storageKey(profileId));
-    if (raw == null || raw.trim().isEmpty) return const [];
-    try {
-      final decoded = json.decode(raw);
-      if (decoded is! List) return const [];
-      final out = <KnowledgeCapture>[];
-      for (final item in decoded) {
-        final parsed = KnowledgeCapture.fromJson(item);
-        if (parsed != null) out.add(parsed);
-      }
-      out.sort((a, b) => b.createdAtMs.compareTo(a.createdAtMs));
-      return out;
-    } on FormatException {
-      return const [];
-    }
+    final rows = await (db.select(db.knowledgeCaptures)
+          ..where((k) => k.profileId.equals(profileId))
+          ..orderBy([(k) => OrderingTerm.desc(k.createdAtMs)]))
+        .get();
+    return [for (final r in rows) _fromRow(r)];
   }
 
-  Future<void> _saveEntries(
-      int profileId, List<KnowledgeCapture> entries) async {
-    final encoded = json.encode([for (final e in entries) e.toJson()]);
-    await db.deviceSettingsDao.write(storageKey(profileId), encoded);
-  }
+  Future<void> _insertEntry(int profileId, KnowledgeCapture entry) =>
+      db.into(db.knowledgeCaptures).insertOnConflictUpdate(
+            KnowledgeCapturesCompanion.insert(
+              id: entry.id,
+              profileId: profileId,
+              kind: entry.kind.name,
+              textBody: entry.text,
+              highlight: Value(entry.highlight),
+              question: Value(entry.question),
+              workId: Value(entry.workId),
+              workTitle: entry.workTitle,
+              segmentIdx: Value(entry.segmentIdx),
+              topic: entry.topic,
+              cardItemId: Value(entry.cardItemId),
+              createdAtMs: entry.createdAtMs,
+              resolved: Value(entry.resolved),
+            ),
+          );
 
   String _nextId(String prefix, int nowMs, Set<String> taken) {
     final base = '$prefix-$nowMs';
@@ -328,7 +346,7 @@ class KnowledgeNotebookStore {
       topic: _resolveTopic(topic, workTitle),
       createdAtMs: ts,
     );
-    await _saveEntries(profileId, [entry, ...current]);
+    await _insertEntry(profileId, entry);
     return entry;
   }
 
@@ -383,7 +401,7 @@ class KnowledgeNotebookStore {
       cardItemId: cardItemId,
       createdAtMs: ts,
     );
-    await _saveEntries(profileId, [entry, ...current]);
+    await _insertEntry(profileId, entry);
     return entry;
   }
 
@@ -420,28 +438,23 @@ class KnowledgeNotebookStore {
       topic: _resolveTopic(topic, workTitle),
       createdAtMs: ts,
     );
-    await _saveEntries(profileId, [entry, ...current]);
+    await _insertEntry(profileId, entry);
     return entry;
   }
 
   /// Marks an "Ask Steward" question resolved or open again.
   Future<void> setQuestionResolved(
       int profileId, String id, bool resolved) async {
-    final current = await entriesOf(profileId);
-    final updated = [
-      for (final e in current)
-        if (e.id == id) e.copyWith(resolved: resolved) else e,
-    ];
-    await _saveEntries(profileId, updated);
+    await (db.update(db.knowledgeCaptures)
+          ..where((k) => k.profileId.equals(profileId) & k.id.equals(id)))
+        .write(KnowledgeCapturesCompanion(resolved: Value(resolved)));
   }
 
   /// Deletes a notebook entry by id.
   Future<void> removeEntry(int profileId, String id) async {
-    final current = await entriesOf(profileId);
-    await _saveEntries(
-      profileId,
-      [for (final e in current) if (e.id != id) e],
-    );
+    await (db.delete(db.knowledgeCaptures)
+          ..where((k) => k.profileId.equals(profileId) & k.id.equals(id)))
+        .go();
   }
 
   /// Aggregates highlights, notes, open questions, and mastered concepts

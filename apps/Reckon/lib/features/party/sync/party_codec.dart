@@ -84,6 +84,7 @@ class PartyCodec {
         'method': b.method.name,
         'approvals': b.approvals.toList(),
         'ranking': b.ranking,
+        'revision': b.revision,
         if (b.memberId != null)
           'member': {
             'id': b.memberId,
@@ -98,12 +99,14 @@ class PartyCodec {
     final id = j['id'] as String;
     final method = j['method'] as String;
     final memberId = ((j['member'] as Map?)?['id']) as String?;
+    final revision = (j['revision'] as int?) ?? 0;
     if (method == VotingMethod.ranked.name) {
       return Ballot.ranked(
         id: id,
         party: party,
         rankedOptionIds: (j['ranking'] as List).cast<String>(),
         memberId: memberId,
+        revision: revision,
       );
     }
     return Ballot.approval(
@@ -111,6 +114,7 @@ class PartyCodec {
       party: party,
       approvedOptionIds: (j['approvals'] as List).cast<String>(),
       memberId: memberId,
+      revision: revision,
     );
   }
 

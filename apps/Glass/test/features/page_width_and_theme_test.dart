@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glass/core/providers/core_providers.dart';
 import 'package:glass/core/storage/app_database.dart';
+import 'package:glass/features/settings/domain/settings.dart';
 import 'package:glass/features/settings/presentation/privacy_screen.dart';
 import 'package:glass/features/settings/presentation/settings_screen.dart';
+import 'package:glass/features/settings/settings_controller.dart';
 import 'package:glass/features/weather/data/models.dart';
 import 'package:glass/features/weather/presentation/forecast_view.dart';
 import 'package:glass/features/weather/presentation/home_screen.dart';
@@ -15,7 +17,6 @@ import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import 'package:sanctuary_backup_ui/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 const _loc = SavedLocation(
   id: 'berlin',
@@ -29,10 +30,11 @@ const _loc = SavedLocation(
 );
 
 Forecast _forecast() {
-  final base = DateTime(2026, 6, 25);
+  const baseDate = WallDate(2026, 6, 25);
+  const baseTime = WallDateTime(2026, 6, 25);
   return Forecast(
-    current: CurrentConditions(
-        time: DateTime(2026, 6, 25, 14),
+    current: const CurrentConditions(
+        time: WallDateTime(2026, 6, 25, 14),
         temperatureC: 23.6,
         apparentC: 24.8,
         weatherCode: 0,
@@ -43,7 +45,7 @@ Forecast _forecast() {
     hourly: [
       for (var i = 0; i < 48; i++)
         HourlyPoint(
-            time: base.add(Duration(hours: i)),
+            time: baseTime.addHours(i),
             temperatureC: 18,
             precipProbability: 0,
             weatherCode: 0),
@@ -51,7 +53,7 @@ Forecast _forecast() {
     daily: [
       for (var i = 0; i < 7; i++)
         DailyPoint(
-            date: base.add(Duration(days: i)),
+            date: baseDate.addDays(i),
             weatherCode: 0,
             highC: 25,
             lowC: 14,
@@ -64,18 +66,17 @@ Forecast _forecast() {
 Future<void> _pump(WidgetTester tester, Widget home,
     {List<SavedLocation> places = const [_loc],
     Size size = const Size(1024, 800)}) async {
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(ProviderScope(
     overrides: [
-      sharedPreferencesProvider.overrideWithValue(prefs),
+      settingsProvider
+          .overrideWithBuild((ref, _) => GlassSettings.initial),
       appDatabaseProvider
           .overrideWith((_) => AppDatabase(NativeDatabase.memory())),
       savedLocationsProvider.overrideWith((ref) => Stream.value(places)),
-      forecastProvider(_loc.id).overrideWith((ref) => _forecast()),
+      forecastProvider(_loc.id).overrideWithBuild((ref, _) => _forecast()),
       secureKeyStoreProvider.overrideWithValue(InMemorySecureKeyStore()),
       cryptoServiceProvider.overrideWithValue(FakeCryptoService()),
       sanctuaryAppDomainProvider.overrideWithValue('weatherglass'),
@@ -173,16 +174,15 @@ void main() {
   testWidgets('Home clears the overlay by its top-only height',
       (tester) async {
     Future<double> insetWith(double bottom) async {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(360, 740);
       addTearDown(tester.view.reset);
       await tester.pumpWidget(ProviderScope(
         overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
+          settingsProvider.overrideWithBuild(
+              (ref, _) => GlassSettings.initial),
           savedLocationsProvider.overrideWith((ref) => Stream.value([_loc])),
-          forecastProvider(_loc.id).overrideWith((ref) => _forecast()),
+          forecastProvider(_loc.id).overrideWithBuild((ref, _) => _forecast()),
         ],
         child: MaterialApp(
           theme: AppTheme.light,
@@ -218,18 +218,17 @@ void main() {
         isCurrent: false,
         sortOrder: 1,
         createdAt: 0);
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 740);
     addTearDown(tester.view.reset);
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
+        settingsProvider
+            .overrideWithBuild((ref, _) => GlassSettings.initial),
         savedLocationsProvider
             .overrideWith((ref) => Stream.value(const [_loc, london])),
-        forecastProvider(_loc.id).overrideWith((ref) => _forecast()),
-        forecastProvider(london.id).overrideWith((ref) => _forecast()),
+        forecastProvider(_loc.id).overrideWithBuild((ref, _) => _forecast()),
+        forecastProvider(london.id).overrideWithBuild((ref, _) => _forecast()),
       ],
       child: MaterialApp(
         theme: AppTheme.light,

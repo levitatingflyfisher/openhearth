@@ -255,6 +255,56 @@ void main() {
               departedPk: alice.sign.publicKey),
           isTrue,
           reason: 'bob is the deterministic successor of the departed admin');
+
+      // Mailbox-only delivery (departedPk omitted): the post-roster drops
+      // Alice, so validateRotation elects Bob as successor automatically.
+      expect(
+          validateRotation(bundle, localRoster: abc, currentEpoch: 1),
+          isTrue,
+          reason: 'mailbox-only admin-departure rotation must validate');
+    });
+
+    test('mailbox-only admin-departure rejects non-successor and rejects '
+        'successor when admin is still in post-roster', () {
+      final postWithoutAdmin = foldRoster(abc, [
+        LeaveOp(senderSignPk: alice.sign.publicKey, seq: 20, issuedAt: 2000),
+      ]).roster;
+      // Carol is NOT the successor (Bob joined earlier): rejected even without
+      // departedPk.
+      final rogueCarol = buildRotation(sodium,
+          groupUuid: 'g1',
+          newEpoch: 2,
+          newGk: mintGroupKey(sodium),
+          postRoster: postWithoutAdmin,
+          rotatorSign: carol.sign,
+          issuedAt: 2001,
+          oldEpoch: 1,
+          oldGk: gk1);
+      final carolBundle = openRotationBundle(sodium,
+          myBox: bob.box,
+          sealed: rogueCarol
+              .mailboxBlobs[deriveMailboxId(sodium, bob.sign.publicKey)]!)!;
+      expect(
+          validateRotation(carolBundle, localRoster: abc, currentEpoch: 1),
+          isFalse);
+
+      // Bob IS the successor, but Alice is still in the post-roster: rejected.
+      final rogueBob = buildRotation(sodium,
+          groupUuid: 'g1',
+          newEpoch: 2,
+          newGk: mintGroupKey(sodium),
+          postRoster: abc,
+          rotatorSign: bob.sign,
+          issuedAt: 2001,
+          oldEpoch: 1,
+          oldGk: gk1);
+      final bobBundle = openRotationBundle(sodium,
+          myBox: carol.box,
+          sealed: rogueBob
+              .mailboxBlobs[deriveMailboxId(sodium, carol.sign.publicKey)]!)!;
+      expect(
+          validateRotation(bobBundle, localRoster: abc, currentEpoch: 1),
+          isFalse);
     });
 
     test('a bundle from anyone but the expected rotator is rejected', () {

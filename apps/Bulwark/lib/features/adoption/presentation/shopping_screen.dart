@@ -37,8 +37,6 @@ class _ShoppingScreenState extends ConsumerState<ShoppingScreen> {
           purchased: purchased,
           purchasedAt: purchased ? DateTime.now() : null,
         );
-    ref.invalidate(shoppingStatesProvider);
-    await ref.read(shoppingStatesProvider.future);
   }
 
   @override

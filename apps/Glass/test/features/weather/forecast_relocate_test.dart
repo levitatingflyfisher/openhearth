@@ -11,7 +11,6 @@ import 'package:glass/features/weather/data/weather_repository.dart';
 import 'package:glass/features/weather/domain/geo.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// Relocating "My location" (re-resolving current into a new rounded cell)
 /// updates the saved row's coords and clears its cached forecast. The Home page
@@ -32,12 +31,9 @@ void main() {
 
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(overrides: [
       appDatabaseProvider.overrideWithValue(db),
       openMeteoProvider.overrideWithValue(OpenMeteo(client: mock)),
-      sharedPreferencesProvider.overrideWithValue(prefs),
     ]);
     addTearDown(container.dispose);
 
@@ -46,7 +42,7 @@ void main() {
         await repo.upsertCurrent(label: 'My location', lat: 12.5, lon: 55.5);
 
     // Home watches the forecast; keep it alive so a relocate can recompute it.
-    container.listen(forecastProvider(id), (_, __) {}, fireImmediately: true);
+    container.listen(forecastProvider(id), (_, _) {}, fireImmediately: true);
     await container.read(forecastProvider(id).future);
     final firstLat = requestedLats.isNotEmpty ? requestedLats.first : null;
     expect(firstLat, isNotNull);

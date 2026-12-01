@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lilt/app/router.dart';
-import 'package:lilt/domain/repositories/names_repository.dart';
 import 'package:lilt/domain/repositories/shortlist_repository.dart';
 
 import '../../navigation/nav_harness.dart';
@@ -14,8 +13,7 @@ void main() {
   late ShortlistRepository shortlist;
   setUp(() async {
     h = await NavHarness.create();
-    shortlist =
-        ShortlistRepository(h.db.shortlistDao, NamesRepository(h.db.namesDao));
+    shortlist = ShortlistRepository(h.db.shortlistDao, h.namesRepo);
   });
   tearDown(() async => h.dispose());
 

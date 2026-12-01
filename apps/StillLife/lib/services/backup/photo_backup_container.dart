@@ -6,6 +6,8 @@ import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
 import '../database/database.dart';
 import '../storage/photo_bytes.dart';
+import '../sync/crdt_manager.dart';
+import 'still_life_backup_serializer.dart';
 
 /// Rough size of a full photos-included backup, for the "Include photos"
 /// confirmation.
@@ -13,8 +15,7 @@ class BlobBackupEstimate {
   final int photoCount;
   final int receiptCount;
 
-  /// Sum of the plaintext BLOB lengths (pre-encryption, pre-zip). The container
-  /// is a little larger (AEAD + zip overhead) but this is the honest headline.
+  /// Sum of the plaintext BLOB lengths (pre-encryption, pre-zip).
   final int totalBytes;
 
   const BlobBackupEstimate({
@@ -55,37 +56,28 @@ class ContainerImportResult {
   });
 }
 
-/// The `.ohbkz` photos-included backup container (SANCTUARY-BRIEF §4.W3 — the
-/// night's chunked-media format pilot).
+/// Canonical full-snapshot `.ohbkz` backup container.
 ///
 /// A `.ohbkz` is a ZIP holding:
 /// ```
-///   metadata.ohbk           # the inventory metadata (context stilllife-backup/v1)
-///   photos/<photoId>.ohbk   # each full-size photo BLOB (context stilllife-photo/v1)
+///   metadata.ohbk           # typed integer-cent inventory snapshot (stilllife-backup/v1)
+///   photos/<photoId>.ohbk   # each full-size photo BLOB (stilllife-photo/v1|photo|<id>)
 ///   receipts/<receiptId>.ohbk
 /// ```
-/// Every entry is an individual OHBK blob (≤ 10 MB) — the container never
-/// exceeds sanctuary's single-blob format; large media is chunked across
-/// entries instead. Photo thumbnails are best-effort/derived and are NOT
-/// backed up (they regenerate); the full-resolution bytes are.
-///
-/// The metadata entry is produced/consumed by the same [BackupRepository] the
-/// bare-`.ohbk` flow uses, so the two formats share one code path for the
-/// inventory. Only the zip assembly, magic-byte detection, and bomb guards are
-/// new here.
+/// Every entry is an individual OHBK blob (<= 10 MB). Restoring a `.ohbkz`
+/// performs a true point-in-time wipe-and-replace transaction: every user
+/// table is cleared and replaced with the backup's records and media BLOBs in
+/// one atomic SQLite transaction. Any corrupt or tampered entry rolls back the
+/// entire transaction so prior data stays untouched.
 class PhotoBackupContainer {
   final AppDatabase _db;
   final BackupRepository _metadataRepo;
   final EnvelopeCipher _cipher;
+  final CrdtManager? _crdtManager;
+  final Future<String?> Function()? _photoRootResolver;
 
-  /// Base AEAD context for individual photo/receipt BLOB entries — distinct
+  /// Base AEAD context for individual photo/receipt BLOB entries, distinct
   /// from the metadata context so a photo blob can never be opened as metadata.
-  ///
-  /// The per-entry context additionally binds the entry KIND and ID (see
-  /// [_entryContext]) so a sealed frame only opens against the exact row it was
-  /// sealed for. Without that binding every blob shares one context, letting an
-  /// attacker who holds the container (but not the key) swap/duplicate frames
-  /// between rows undetected — the zip filenames are unauthenticated.
   static const String photoContext = 'stilllife-photo/v1';
 
   /// Per-entry AEAD context binding the entry kind + id into the AAD, e.g.
@@ -97,19 +89,14 @@ class PhotoBackupContainer {
   static const String photoDir = 'photos/';
   static const String receiptDir = 'receipts/';
 
-  /// Per-entry plaintext ceiling — matches GhostBackup's 10 MB blob cap (a
-  /// 34-byte header/nonce/mac lives on top). Larger single BLOBs are skipped.
+  /// Per-entry plaintext ceiling matching GhostBackup's 10 MB blob cap.
   static const int maxBlobBytes = 10 * 1024 * 1024 - 34;
 
-  /// Zip-bomb guards (mirroring the limits pattern PT uses): a ceiling on entry
-  /// count and on total declared uncompressed size, enforced before any entry
-  /// is decompressed. Overridable (tests set tiny ceilings).
+  /// Zip-bomb guards enforced before any entry is decompressed.
   static const int defaultMaxEntries = 50000;
   static const int defaultMaxTotalUncompressedBytes =
       2 * 1024 * 1024 * 1024; // 2 GB
 
-  /// A single entry may not declare more than one over-cap blob's worth of
-  /// uncompressed bytes (blob ceiling + a small header allowance).
   static const int defaultMaxEntryDeclaredBytes = 12 * 1024 * 1024;
 
   final int maxEntries;
@@ -120,12 +107,16 @@ class PhotoBackupContainer {
     required AppDatabase db,
     required BackupRepository metadataRepo,
     EnvelopeCipher? cipher,
+    CrdtManager? crdtManager,
+    Future<String?> Function()? photoRootResolver,
     this.maxEntries = defaultMaxEntries,
     this.maxTotalUncompressedBytes = defaultMaxTotalUncompressedBytes,
     this.maxEntryDeclaredBytes = defaultMaxEntryDeclaredBytes,
   }) : _db = db,
        _metadataRepo = metadataRepo,
-       _cipher = cipher ?? EnvelopeCipher();
+       _cipher = cipher ?? EnvelopeCipher(),
+       _crdtManager = crdtManager,
+       _photoRootResolver = photoRootResolver;
 
   static bool isZipContainer(List<int> bytes) =>
       bytes.length >= 4 &&
@@ -169,17 +160,12 @@ class PhotoBackupContainer {
     final archive = Archive();
     final skipped = <String>[];
 
-    // Read a consistent snapshot — the metadata blob plus every photo/receipt
-    // row — inside one transaction, so a concurrent LAN-sync import can't tear
-    // the container (e.g. a photo whose parent item is missing from metadata,
-    // or vice versa). The CPU-heavy per-blob AEAD sealing runs AFTER the
-    // transaction closes, so the read lock is held only for the reads, not the
-    // crypto loop.
+    // Read metadata and every live photo/receipt BLOB inside ONE transaction
+    // so concurrent sync writes cannot tear the snapshot.
     final Uint8List metadata;
     final List<Photo> photos;
     final List<Receipt> receipts;
     (metadata, photos, receipts) = await _db.transaction(() async {
-      // Metadata via the shared repository (context stilllife-backup/v1).
       final m = await _metadataRepo.export(key);
       final ph = await (_db.select(_db.photos)
             ..where((p) => p.bytes.isNotNull() & p.isDeleted.equals(false)))
@@ -198,8 +184,12 @@ class PhotoBackupContainer {
         skipped.add('photo:${p.id}');
         continue;
       }
-      final sealed = await GhostBackup.export(blob, key, _cipher,
-          context: _entryContext('photo', p.id));
+      final sealed = await GhostBackup.export(
+        blob,
+        key,
+        _cipher,
+        context: _entryContext('photo', p.id),
+      );
       archive.addFile(ArchiveFile.bytes('$photoDir${p.id}.ohbk', sealed));
     }
 
@@ -210,8 +200,12 @@ class PhotoBackupContainer {
         skipped.add('receipt:${r.id}');
         continue;
       }
-      final sealed = await GhostBackup.export(blob, key, _cipher,
-          context: _entryContext('receipt', r.id));
+      final sealed = await GhostBackup.export(
+        blob,
+        key,
+        _cipher,
+        context: _entryContext('receipt', r.id),
+      );
       archive.addFile(ArchiveFile.bytes('$receiptDir${r.id}.ohbk', sealed));
     }
 
@@ -224,14 +218,13 @@ class PhotoBackupContainer {
     );
   }
 
-  /// Imports a backup: a bare `.ohbk` (metadata only) or a `.ohbkz` container.
+  /// Restores a backup: a bare `.ohbk` (metadata snapshot) or a `.ohbkz`
+  /// full-snapshot container.
   ///
-  /// Detects the format by magic bytes. For a container: enforces the bomb
-  /// guards, restores metadata first, then decrypts each BLOB and re-attaches
-  /// it to its row by id. A photo row with no matching blob entry simply keeps
-  /// null bytes; a blob entry whose id matches no row is a no-op — neither
-  /// crashes. Throws [BackupFormatException] / [CryptoException] on a
-  /// malformed, oversized, or wrong-key/context payload (fail closed).
+  /// For `.ohbkz`: enforces bomb guards, decrypts metadata, then inside ONE
+  /// database transaction wipes all user tables in reverse-FK order, restores
+  /// metadata rows verbatim, and decrypts and attaches every photo/receipt
+  /// BLOB. Any failure rolls back the entire transaction atomically.
   Future<ContainerImportResult> importContainer(
     Uint8List data,
     Uint8List key,
@@ -250,7 +243,7 @@ class PhotoBackupContainer {
 
     final archive = ZipDecoder().decodeBytes(data);
 
-    // Bomb guards — declared sizes only, before any entry is decompressed.
+    // Bomb guards: declared sizes only, before any entry is decompressed.
     if (archive.files.length > maxEntries) {
       throw BackupFormatException(
         'Backup has too many entries (${archive.files.length}).',
@@ -275,21 +268,23 @@ class PhotoBackupContainer {
       throw BackupFormatException('Backup is missing $metadataEntry.');
     }
 
-    // Apply the metadata merge AND re-attach every BLOB inside ONE
-    // transaction, so a corrupt/tampered photo entry (a CryptoException mid
-    // loop) rolls the metadata merge back too — never a half-restored DB with
-    // committed records but missing images (§2.4 fail-closed, §2.5 single
-    // transaction). The metadata restore opens its own transaction, which
-    // drift nests as a savepoint inside this outer one, so an outer rollback
-    // undoes it as well. Each blob is decrypted then written one at a time, so
-    // a large photo set never has to be held fully in memory at once.
+    final metaPlaintext = await _metadataRepo.open(
+      Uint8List.fromList(metaFile.content),
+      key,
+    );
+
     var photosRestored = 0;
     var receiptsRestored = 0;
+    String? restoredHlc;
+
     await _db.transaction(() async {
-      await _metadataRepo.restore(
-        Uint8List.fromList(metaFile.content),
-        key,
+      restoredHlc = await StillLifeBackupSerializer.restorePayloadInTransaction(
+        _db,
+        metaPlaintext,
+        preserveMatchingMediaBlobs: false,
+        photoRootResolver: _photoRootResolver,
       );
+
       for (final f in archive.files) {
         if (f.name == metadataEntry) continue;
         if (f.name.startsWith(photoDir)) {
@@ -324,9 +319,10 @@ class PhotoBackupContainer {
               .write(ReceiptsCompanion(photoBytes: Value(plaintext)));
           receiptsRestored += n;
         }
-        // Unknown entries are ignored.
       }
     });
+
+    await _crdtManager?.syncFloorFromDatabase(restoredHlc: restoredHlc);
 
     return ContainerImportResult(
       wasContainer: true,
@@ -335,19 +331,9 @@ class PhotoBackupContainer {
     );
   }
 
-  /// Decrypt-authenticates EVERY entry of a backup without writing anything:
-  /// the metadata entry through the shared repository, each photo/receipt
-  /// blob through its bound per-entry AEAD context. Plaintexts are decrypted
-  /// one entry at a time and discarded — nothing is buffered.
-  ///
-  /// This is the read-back verification the restore guard rests on:
-  /// length-comparing the container and opening only its metadata would
-  /// certify a "verified" rollback whose photo tags no longer authenticate.
-  /// Throws [CryptoException] on any tampered/corrupt entry and
-  /// [BackupFormatException] on a malformed container.
+  /// Decrypt-authenticates every entry of a backup without writing anything.
   Future<void> verifyContainer(Uint8List data, Uint8List key) async {
     if (isOhbk(data)) {
-      // A bare metadata blob: opening it authenticates the whole payload.
       await _metadataRepo.open(data, key);
       return;
     }
@@ -374,7 +360,7 @@ class PhotoBackupContainer {
         kind = 'receipt';
         id = _idFromEntry(f.name, receiptDir);
       } else {
-        continue; // Unknown entries are ignored, matching importContainer.
+        continue;
       }
       if (id == null) continue;
       await GhostBackup.import(
@@ -386,9 +372,6 @@ class PhotoBackupContainer {
     }
   }
 
-  /// Extracts `<id>` from `photos/<id>.ohbk`. Returns null for a nested path
-  /// or a missing `.ohbk` suffix (the id is only ever used as a row-id match,
-  /// never a filesystem path, but reject odd shapes defensively).
   static String? _idFromEntry(String name, String dir) {
     final rest = name.substring(dir.length);
     if (rest.contains('/') || !rest.endsWith('.ohbk')) return null;

@@ -1,19 +1,27 @@
 // lib/features/timer/data/timer_notification_service.dart
 import 'package:flutter/services.dart';
 
-// SharedPreferences keys — read by TimerNotifier ticker every second.
-// For the default profile, these are the bare keys (backward-compatible).
-// For other profiles, the notifier appends '_$profileId'.
-const notifPendingStop = 'notif_pending_stop';
-const notifPendingPause = 'notif_pending_pause';
-const notifPendingResume = 'notif_pending_resume';
-
 const _channel = MethodChannel('com.openhearth.sundial/media_session');
+const _eventsChannel = EventChannel('com.openhearth.sundial/timer_events');
 
-/// Exposed so main.dart can install a `setMethodCallHandler` for host→Dart
-/// calls (e.g. the widget-tap `launchSource` signal). Stays on the same
-/// channel the native side already listens to.
+/// MethodChannel for host-to-Dart warm `launchSource` updates and Dart-to-host
+/// notification rendering commands.
 MethodChannel get mediaSessionChannel => _channel;
+
+/// EventChannel streaming canonical [ActiveTimerRecord] JSON updates whenever
+/// Android lockscreen notification controls mutate [ActiveTimerStore].
+EventChannel get timerEventsChannel => _eventsChannel;
+
+/// Pulls any buffered cold-start `launch_source` extra from MainActivity after
+/// Dart has installed its MethodChannel handler, preventing the early
+/// `configureFlutterEngine` dispatch race.
+Future<String?> consumePendingLaunchSource() async {
+  try {
+    return await _channel.invokeMethod<String>('consumeLaunchSource');
+  } catch (_) {
+    return null;
+  }
+}
 
 /// Call once from main() before runApp.
 Future<void> initTimerNotifications() async {

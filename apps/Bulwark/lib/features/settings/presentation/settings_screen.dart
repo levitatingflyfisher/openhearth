@@ -72,12 +72,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         newParentMode: _newParent,
       );
 
-  /// Persist the composed profile, refresh the shared read model, and re-plan
-  /// reminders (which honors the master switch).
+  /// Persist the composed profile and re-plan reminders (which honors the
+  /// master switch). The reactive profile stream updates automatically.
   Future<void> _persist() async {
     await ref.read(profileRepositoryProvider).save(_compose());
-    ref.invalidate(profileProvider);
-    await ref.read(profileProvider.future);
     await rescheduleNotifications(ref);
   }
 

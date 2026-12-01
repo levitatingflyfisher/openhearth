@@ -58,6 +58,11 @@ class FeedingRepositoryImpl implements FeedingRepository {
   }
 
   @override
+  Stream<FeedingLogEntity?> watchActiveBreastFeeding(String babyId) =>
+      _dao.watchActiveBreastFeeding(babyId)
+          .map((l) => l == null ? null : _toEntity(l));
+
+  @override
   Future<Result<List<FeedingLogEntity>>> getInRange(
       String babyId, DateTime start, DateTime end) async {
     try {

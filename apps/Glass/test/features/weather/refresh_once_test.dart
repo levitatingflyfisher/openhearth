@@ -10,7 +10,6 @@ import 'package:glass/features/weather/data/open_meteo_client.dart';
 import 'package:glass/features/weather/presentation/forecast_view.dart';
 import 'package:glass/shared/theme/app_theme.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// A failed refresh used to make two attempts: the forced fetch, then the
 /// provider recomputing after invalidate, which fetched again because the
@@ -34,17 +33,16 @@ void main() {
     var requests = 0;
     final db = AppDatabase(NativeDatabase.memory());
     final now = DateTime.now().millisecondsSinceEpoch;
-    await tester.runAsync(() => db.into(db.forecastCache).insert(
-        ForecastCacheCompanion.insert(
-            locationId: loc.id,
-            payload: fixture,
-            fetchedAt: now - 3 * 3600 * 1000)));
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
+    await tester.runAsync(() async {
+      await db.into(db.savedLocations).insert(loc);
+      await db.into(db.forecastCache).insert(ForecastCacheCompanion.insert(
+          locationId: loc.id,
+          payload: fixture,
+          fetchedAt: now - 3 * 3600 * 1000));
+    });
 
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
         appDatabaseProvider.overrideWithValue(db),
         savedLocationsProvider.overrideWith((ref) => Stream.value([loc])),
         openMeteoProvider.overrideWithValue(_Offline(() => requests++)),
@@ -72,6 +70,7 @@ void main() {
         reason: 'the stale notice stays');
 
     await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
     await tester.runAsync(db.close);
   });
 }

@@ -160,5 +160,15 @@ void main() {
     expect(find.text('Where the House Argues'), findsOneWidget);
     expect(find.text(_memberAFavorite), findsOneWidget);
     expect(find.text(_memberBFavorite), findsOneWidget);
+
+    // Persisted into Charters under kCurriculumMenswearTutor.
+    expect(state.charterId, isNotNull);
+    final persisted = await db.chartersDao.forRound(
+      roundId,
+      curriculum: kCurriculumMenswearTutor,
+    );
+    expect(persisted, isNotNull);
+    expect(persisted!.id, state.charterId);
+    expect(persisted.curriculum, kCurriculumMenswearTutor);
   });
 }

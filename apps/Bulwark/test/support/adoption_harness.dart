@@ -6,6 +6,7 @@ import 'package:bulwark/features/library/domain/enums.dart';
 import 'package:bulwark/features/library/domain/preset.dart';
 import 'package:bulwark/features/notifications/notification_providers.dart';
 import 'package:bulwark/features/settings/domain/user_prefs.dart';
+import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
@@ -15,10 +16,17 @@ import 'package:sanctuary_backup_ui/testing.dart';
 import 'content_builders.dart';
 import 'fake_notification_service.dart';
 
-/// A fresh in-memory drift database for a widget/repo test. Close it in
-/// `tearDown` — overriding the provider with a value drops the production
-/// `ref.onDispose(db.close)`.
-AppDatabase memoryDatabase() => AppDatabase(NativeDatabase.memory());
+/// A fresh in-memory drift database for a widget/repo test. Uses
+/// `closeStreamsSynchronously: true` so cancelling `.watch()` subscriptions on
+/// widget-tree disposal never leaves Drift's deferred cleanup timer pending.
+/// Close it in `tearDown` (overriding the provider with a value drops the
+/// production `ref.onDispose(db.close)`).
+AppDatabase memoryDatabase() => AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory(),
+        closeStreamsSynchronously: true,
+      ),
+    );
 
 /// A small but realistic library: free, wake-anchored, phase-1 items in the
 /// categories the default (general) goal favours, so the starter-pack selector

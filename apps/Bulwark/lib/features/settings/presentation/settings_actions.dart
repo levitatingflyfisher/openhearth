@@ -1,16 +1,15 @@
 // Destructive settings actions. Kept out of the widget so the erase path is a
-// single, testable unit: wipe the tables, cancel reminders, refresh every
-// keepAlive read model, then await the (now-null) profile so the router's
-// redirect is ready to bounce back to onboarding before the caller navigates.
+// single, testable unit: wipe the tables, cancel reminders, drop any pending
+// undo offer, and wait for the reactive profile stream to emit null so the
+// router redirect is ready before the caller navigates to onboarding.
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:openhearth_design/openhearth_design.dart';
-import 'package:flutter_riverpod/misc.dart' show ProviderBase;
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
 import 'package:bulwark/core/providers/core_providers.dart';
-import 'package:bulwark/features/adoption/domain/notification_planner.dart';
+import 'package:bulwark/features/adoption/domain/profile.dart';
 import 'package:bulwark/features/adoption/presentation/providers.dart';
-import 'package:bulwark/features/library/data/content_loader.dart';
 import 'package:bulwark/features/notifications/notification_providers.dart';
 import 'package:bulwark/shared/widgets/undo_host.dart';
 
@@ -53,10 +52,12 @@ Future<EraseOutcome> eraseAfterSnapshot({
 }
 
 /// Erase every habit, check-in, pulse, shopping state, and the profile, then
-/// cancel all reminders. Shell prefs (theme, reminders switch) survive. The
-/// caller navigates to `/onboarding` once this resolves.
+/// cancel all reminders and drop any pending Undo offer. Shell prefs (theme,
+/// reminders switch) survive. Drift `.watch()` streams propagate the wipe to
+/// every read model automatically.
 Future<void> eraseAllData(WidgetRef ref) async {
   await ref.read(appDatabaseProvider).eraseUserData();
+  ref.read(undoControllerProvider).cancel();
 
   // Cancel all scheduled reminders (empty plan = cancelAll). Best-effort: a
   // notification-platform failure must not abort the wipe the user asked for.
@@ -64,58 +65,42 @@ Future<void> eraseAllData(WidgetRef ref) async {
     await ref.read(notificationServiceProvider).reschedule(const []);
   } catch (_) {}
 
-  await _forgetCachedData(ref.invalidate, ref.read(undoControllerProvider));
-
-  // Wait for the profile to resolve to null so the redirect holds still (it
-  // only acts once the async has a value) when the caller pushes onboarding.
-  await ref.read(profileProvider.future);
+  // Wait for the reactive profile stream to emit null so the router redirect
+  // sees the wiped state before the caller navigates to onboarding.
+  await _waitForProfile(ref, (p) => p == null);
 }
 
 /// The `Ref`-typed hook `SanctuaryBackupConfig.onAfterRestore` runs after a
-/// destructive encrypted-backup restore (SANCTUARY-BRIEF §4.W2). It forgets
-/// the same cached data as [eraseAllData], through the same
-/// [_forgetCachedData]; only the reminder replan below differs.
-///
-/// Unlike erase, a restore can *reintroduce* reminder-eligible habits, so
-/// this recomputes the day's plan from the restored data instead of
-/// rescheduling blank. Returns a [Future] (rather than firing-and-forgetting
-/// internally, like [eraseAllData] does) so callers can await it directly in
-/// tests; the production `onAfterRestore` wraps the call in `unawaited()`.
+/// destructive encrypted-backup restore. Drift `.watch()` streams update all
+/// adoption read models automatically; this hook cancels any pending Undo
+/// offer from before the restore and replans daily reminders from the restored
+/// rows.
 Future<void> afterBackupRestore(Ref ref) async {
-  await _forgetCachedData(ref.invalidate, ref.read(undoControllerProvider));
-
-  // Best-effort, mirroring eraseAllData's reschedule: a scheduling failure
-  // must not surface to the user or undo the restore that already
-  // succeeded.
-  try {
-    final service = ref.read(notificationServiceProvider);
-    final prefs = await ref.read(settingsRepositoryProvider).getUserPrefs();
-    final profile = await ref.read(profileProvider.future);
-    if (!prefs.remindersEnabled || profile == null) {
-      await service.reschedule(const []);
-      return;
-    }
-    final library = await ref.read(contentLibraryProvider.future);
-    final active =
-        await ref.read(habitStateRepositoryProvider).activeStates();
-    final planned = const NotificationPlanner()
-        .plan(profile: profile, active: active, library: library);
-    await service.reschedule(planned);
-  } catch (_) {}
+  ref.read(undoControllerProvider).cancel();
+  await rescheduleNotificationsFrom(ref.read);
 }
 
-/// Erase and restore both swap the data under the app, so both forget every
-/// cached copy of it, through this one function so the two cannot drift
-/// apart. Each read model in [storedDataReadModels] reloads. A pending Undo
-/// is cancelled, never undone and never committed: it holds a habit's state
-/// from before, and tapping it would write that state back into the erased or
-/// restored data. cancel() runs neither onUndo nor onCommit.
-/// [invalidate] is `ref.invalidate` from either kind of ref (a `WidgetRef`
-/// for erase, a `Ref` for restore); Riverpod gives them no common supertype.
-Future<void> _forgetCachedData(
-  void Function(ProviderBase<AsyncValue<Object?>>) invalidate,
-  OhUndoController undo,
+Future<void> _waitForProfile(
+  WidgetRef ref,
+  bool Function(Profile?) predicate,
 ) async {
-  storedDataReadModels.forEach(invalidate);
-  undo.cancel();
+  final current = ref.read(profileProvider);
+  if (current.hasValue && predicate(current.value)) return;
+  final done = Completer<void>();
+  final sub = ref.listenManual<AsyncValue<Profile?>>(
+    profileProvider,
+    (_, next) {
+      if (!done.isCompleted && next.hasValue && predicate(next.value)) {
+        done.complete();
+      }
+    },
+    fireImmediately: true,
+  );
+  try {
+    await done.future.timeout(const Duration(seconds: 2));
+  } on TimeoutException {
+    // Best-effort wait; proceed if the stream did not settle in time.
+  } finally {
+    sub.close();
+  }
 }

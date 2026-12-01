@@ -322,12 +322,6 @@
           "size_bytes": 3331978,
           "sha256": "a3f046d293f2045e984efb32db49a49cffd3113fed11979647729e6c47cc0fa1",
           "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_v2_real_int8.onnx"
-        },
-        {
-          "file": "receiptnet_3ch_int8.onnx",
-          "size_bytes": 3331978,
-          "sha256": "a3f046d293f2045e984efb32db49a49cffd3113fed11979647729e6c47cc0fa1",
-          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_int8.onnx"
         }
       ],
       "checksum_policy": "sha256_verified",

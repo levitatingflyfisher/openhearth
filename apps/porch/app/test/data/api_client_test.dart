@@ -237,7 +237,7 @@ void main() {
       server.responses.add(CannedResponse(204));
       await api.presencePost(
           channelId: 'c' * 43,
-          slotId: 's' * 22,
+          slotId: PresenceSlotId('s' * 22),
           blob: blobOf('env'),
           ttlSec: 3600);
       final r = server.requests.single;
@@ -275,10 +275,12 @@ void main() {
       });
     });
 
-    test('bulletinPost names the writer by its slot id when given', () async {
+    test('bulletinPost names the writer by its writer id when given', () async {
       server.responses.add(CannedResponse(200, {'seq': 2}));
       await api.bulletinPost(
-          channelId: 'c' * 43, blob: blobOf('op'), slotId: 's' * 22);
+          channelId: 'c' * 43,
+          blob: blobOf('op'),
+          writerId: BulletinWriterId('s' * 22));
       expect(jsonDecode(server.requests.single.body), {
         'slotId': 's' * 22,
         'blob': base64.encode(utf8.encode('op')),
@@ -323,7 +325,10 @@ void main() {
       server.responses.add(CannedResponse(200, {'seq': 1}));
       server.responses.add(CannedResponse(200, {'entries': []}));
       await api.presencePost(
-          channelId: 'c' * 43, slotId: 's' * 22, blob: blobOf('e'), ttlSec: 60);
+          channelId: 'c' * 43,
+          slotId: PresenceSlotId('s' * 22),
+          blob: blobOf('e'),
+          ttlSec: 60);
       await api.presenceGet('c' * 43);
       await api.bulletinPost(channelId: 'c' * 43, blob: blobOf('e'));
       await api.bulletinGet('c' * 43);

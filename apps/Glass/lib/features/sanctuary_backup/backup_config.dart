@@ -4,11 +4,11 @@ import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 import '../../core/providers/core_providers.dart';
 import '../settings/settings_controller.dart';
 
-/// WeatherGlass's [SanctuaryBackupConfig] (SANCTUARY-BRIEF §4.W2).
+/// WeatherGlass's [SanctuaryBackupConfig].
 ///
-/// Pulled out of `main.dart` — like Bulwark's `backup_config.dart` — so the
-/// restore-consequence copy and the invalidation set are directly
-/// unit-testable without bootstrapping the whole app widget tree.
+/// Kept outside `main.dart` so the restore-consequence copy and the
+/// post-restore cleanup hook are directly unit-testable without bootstrapping
+/// the whole app widget tree.
 const glassBackupConfig = SanctuaryBackupConfig(
   appId: 'weatherglass',
   aadContext: 'weatherglass-backup/v1',
@@ -21,25 +21,17 @@ const glassBackupConfig = SanctuaryBackupConfig(
   onAfterRestore: afterGlassRestore,
 );
 
-/// Invalidates every provider that could still reference now-wiped rows or a
-/// now-stale one-shot preference read after a destructive restore
-/// (SANCTUARY-BRIEF §2.5; the saved-locations + settings pair is the
-/// invalidation set named in SANCTUARY-BRIEF §4.W2 for WeatherGlass).
+/// Cleans up in-memory state and refreshes reactive providers after a
+/// destructive backup restore:
 ///
-/// - [savedLocationsProvider] — a Drift watch stream, so it already
-///   self-refreshes on the next DB write; invalidating it here is a
-///   harmless, explicit belt.
-/// - [settingsProvider] — load-bearing. It's a one-shot read of
-///   [SharedPreferences] taken at provider build time, and restore writes
-///   preferences directly (bypassing Riverpod, since prefs can't join the
-///   Drift transaction — see [GlassBackupSerializer]). Without this
-///   invalidation the restored units/precision/theme would silently not
-///   take effect until some unrelated rebuild happened to re-run it.
-/// - [selectedCityIdProvider] — the one lingering in-memory reference to a
-///   specific place id (the cross-screen "jump to this city" request);
-///   cleared so a request queued right before a restore can't animate Home
-///   to a since-wiped id.
+/// - Cancels any pending removal Undo offer on [locationsUndoControllerProvider]
+///   so a stale Undo closure cannot re-insert rows from before the restore.
+/// - Invalidates [savedLocationsProvider] and [settingsProvider] (both Drift
+///   watch streams) as an explicit refresh belt.
+/// - Invalidates [selectedCityIdProvider] so a pending jump-to-city request
+///   cannot target a wiped id.
 void afterGlassRestore(Ref ref) {
+  ref.read(locationsUndoControllerProvider).cancel();
   ref.invalidate(savedLocationsProvider);
   ref.invalidate(settingsProvider);
   ref.invalidate(selectedCityIdProvider);

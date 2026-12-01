@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sundial/core/providers/core_providers.dart';
 import 'package:sundial/core/storage/app_database.dart';
+import 'package:sundial/features/sessions/domain/session_scope.dart';
 import 'package:sundial/features/stats/presentation/cumulative_chart.dart';
 import 'package:sundial/features/stats/presentation/heatmap_chart.dart';
 import 'package:sundial/features/stats/presentation/stats_screen.dart';
@@ -45,6 +46,7 @@ Future<AppDatabase> _seedDb({
             durationSecs: s.durationSecs,
             dateDay: s.dateDay,
             profileId: Value(s.profileId),
+            scope: Value(SessionScope.inferFromProfileId(s.profileId)),
             createdAt: start.millisecondsSinceEpoch,
             updatedAt: start.millisecondsSinceEpoch,
           ),

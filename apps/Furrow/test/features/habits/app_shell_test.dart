@@ -9,6 +9,7 @@ import 'package:furrow/core/storage/app_database.dart';
 import 'package:furrow/features/habits/data/habit_marks_dao.dart';
 import 'package:furrow/features/habits/data/habits_dao.dart';
 import 'package:furrow/features/habits/data/habits_repository.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/presentation/today_screen.dart';
 import 'package:furrow/shared/extensions/datetime_ext.dart';
@@ -93,7 +94,7 @@ void main() {
     }
 
     var marks = await tester.runAsync(() => repo.allMarksOnce());
-    expect(marks!.where((m) => m.completed).length, 0,
+    expect(marks!.where((m) => m.value >= 1).length, 0,
         reason: 'no marks before tapping');
 
     await tester.tap(find.byKey(ValueKey('today_$walkId')));
@@ -105,7 +106,7 @@ void main() {
 
     marks = await tester.runAsync(() => repo.allMarksOnce());
     expect(
-      marks!.where((m) => m.completed && m.habitId == walkId).length,
+      marks!.where((m) => m.value >= 1 && m.habitId == walkId).length,
       1,
       reason: 'tapping the cell must record one completed mark',
     );
@@ -157,9 +158,12 @@ void main() {
     }
 
     final marks = await tester.runAsync(() => repo.allMarksOnce());
-    final logged = marks!.where((m) => m.habitId == readId).toList();
+    final logged = marks!
+        .whereType<DurationSessionEntry>()
+        .where((m) => m.habitId == readId)
+        .toList();
     expect(logged.length, 1, reason: 'one quick-add session logged');
-    expect(logged.first.durationSecs, 15 * 60,
+    expect(logged.first.session.durationSecs, 15 * 60,
         reason: '+15 must record 15 minutes');
 
     await tester.pump(const Duration(seconds: 6)); // drain any award timers
@@ -206,7 +210,7 @@ void main() {
 
     final marks = await tester.runAsync(() => repo.allMarksOnce());
     final hit = marks!.where(
-        (m) => m.habitId == id && m.dateDay == targetKey && m.completed);
+        (m) => m.habitId == id && m.dateDay == targetKey && m.value >= 1);
     expect(hit.length, 1,
         reason: 'long-press must toggle the targeted day done, inline');
 

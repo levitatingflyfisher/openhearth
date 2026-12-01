@@ -226,7 +226,7 @@ void main() {
       expect(transport.supportsOfflineGhostMode, isFalse);
     });
 
-    test('2. LocalSendV2Adapter implements LocalSend v2 LAN discovery & prepare-upload/upload', () async {
+    test('2. LocalSendV2Adapter implements strict LocalSend v2.1 PeerTransferTransport push', () async {
       final receiver = LocalSendV2Receiver(
         deviceInfo: const LocalSendDeviceInfo(
           alias: 'Kitchen Tablet',
@@ -236,6 +236,10 @@ void main() {
       );
       await receiver.start();
       addTearDown(receiver.close);
+
+      final receivedEvents = <LocalSendReceivedFile>[];
+      final sub = receiver.incomingFiles.listen(receivedEvents.add);
+      addTearDown(sub.cancel);
 
       final adapter = LocalSendV2Adapter(
         peerBaseUrl: receiver.baseUrl,
@@ -247,42 +251,88 @@ void main() {
       );
       addTearDown(adapter.close);
 
+      expect(adapter, isA<PeerTransferTransport>());
+      expect(adapter, isNot(isA<CourierTransport>()));
+
       final peer = await adapter.discoverPeerInfo();
       expect(peer.alias, 'Kitchen Tablet');
       expect(peer.version, '2.1');
       expect(peer.port, receiver.port);
 
-      await _verifyTransportContract(adapter, namespace: 'family-lan');
-      expect(receiver.getStored('family-lan', 'op-0002'), isNotNull);
+      final payload = Uint8List.fromList(utf8.encode('encrypted-ohbk-bundle'));
+      final res = await adapter.pushBundle(
+        fileId: 'bundle-01',
+        fileName: 'family-backup.ohbk',
+        bytes: payload,
+      );
+      expect(res.fileId, 'bundle-01');
+      expect(res.fileName, 'family-backup.ohbk');
+      expect(res.bytesSent, payload.length);
+      expect(res.sha256Hex.length, 64);
+
+      final stored = receiver.getReceivedFile('bundle-01');
+      expect(stored, isNotNull);
+      expect(stored!.bytes, equals(payload));
+      expect(stored.fileName, 'family-backup.ohbk');
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(receivedEvents.map((e) => e.fileId), contains('bundle-01'));
+
+      // Rejects non-standard namespace path smuggling in fileName
+      await expectLater(
+        () => adapter.pushBundle(
+          fileId: 'bad-01',
+          fileName: 'ns/smuggled.ohbin',
+          bytes: payload,
+        ),
+        throwsArgumentError,
+      );
     });
 
-    test('3. BlossomRelayAdapter implements BUD-01/02 content-addressed HTTP + Negentropy range sync', () async {
+    test('3. BlossomRelayAdapter implements strict BUD-01/02 ContentBlobStore without custom routes', () async {
       final server = BlossomTestServer();
       await server.start();
       addTearDown(server.close);
 
+      final pubkey = 'npub-family-vault';
+      final authPayload = base64UrlEncode(
+        utf8.encode(jsonEncode({'pubkey': pubkey})),
+      ).replaceAll('=', '');
+
       final adapter = BlossomRelayAdapter(
         baseUrl: server.baseUrl,
-        authHeaderBuilder: (action, sha) => 'Nostr fake-event-$action-$sha',
+        authHeaderBuilder: (action, sha) => 'Nostr $authPayload',
       );
       addTearDown(adapter.close);
 
-      await _verifyTransportContract(adapter, namespace: 'npub-family-vault');
+      expect(adapter, isA<ContentBlobStore>());
+      expect(adapter, isNot(isA<CourierTransport>()));
+
+      final blobBytes = Uint8List.fromList(utf8.encode('encrypted-blob-alpha'));
+      final put1 = await adapter.putBlob(blobBytes);
+      expect(put1.sha256Hex.length, 64);
+      expect(put1.bytesWritten, blobBytes.length);
+      expect(put1.dedupHit, isFalse);
 
       // Content-addressed dedup when uploading identical encrypted bytes
-      final dup = await adapter.put(
-        'npub-family-vault',
-        CourierObject(
-          key: 'op-0001-copy',
-          bytes: Uint8List.fromList(utf8.encode('encrypted-ciphertext-alpha')),
-        ),
-      );
-      expect(dup.dedupHit, isTrue);
+      final put2 = await adapter.putBlob(blobBytes);
+      expect(put2.sha256Hex, put1.sha256Hex);
+      expect(put2.dedupHit, isTrue);
 
       // Direct BUD-01 GET /<sha256> lookup succeeds and verifies SHA-256
-      final byHash = await adapter.get('npub-family-vault', dup.sha256Hex);
-      expect(byHash, isNotNull);
-      expect(byHash!.sha256Hex, dup.sha256Hex);
+      final fetched = await adapter.getBlob(put1.sha256Hex);
+      expect(fetched, equals(blobBytes));
+
+      // Missing SHA-256 returns null; non-SHA256 key is rejected
+      expect(await adapter.getBlob('0' * 64), isNull);
+      await expectLater(
+        () => adapter.getBlob('logical-key-not-sha256'),
+        throwsArgumentError,
+      );
+
+      // Standard BUD-02 GET /list/<pubkey> lists uploaded descriptors
+      final listed = await adapter.listBlobs(pubkey);
+      expect(listed.map((d) => d.sha256), contains(put1.sha256Hex));
     });
 
     test('4. FolderBridgeTransport implements atomic dumb-folder drop-box with zero network sockets', () async {

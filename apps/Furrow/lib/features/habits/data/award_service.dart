@@ -3,12 +3,13 @@ import 'package:clock/clock.dart';
 import 'package:furrow/core/storage/app_database.dart';
 import 'package:furrow/features/habits/data/awards_dao.dart';
 import 'package:furrow/features/habits/data/habits_repository.dart';
+import 'package:furrow/features/habits/domain/habit_entry.dart';
 import 'package:furrow/features/habits/domain/habit_enums.dart';
 import 'package:furrow/features/habits/domain/habit_logic.dart';
 import 'package:furrow/shared/extensions/datetime_ext.dart';
 
 /// Evaluates the six v1 awards with hardcoded checks (no general criterion
-/// engine) and earns — permanently — any newly met. Returns the awards earned
+/// engine) and earns permanently any newly met. Returns the awards earned
 /// by this call so the shell can play the gentle confetti.
 class AwardService {
   AwardService(this._repo, this._awards);
@@ -23,7 +24,7 @@ class AwardService {
 
     final habits = await _repo.activeHabitsOnce();
     final marks = await _repo.allMarksOnce();
-    List<HabitMark> marksOf(Habit h) =>
+    List<HabitEntry> marksOf(Habit h) =>
         marks.where((m) => m.habitId == h.id).toList();
     final today = now ?? clock.now();
 
@@ -38,7 +39,7 @@ class AwardService {
   }
 
   bool _met(HabitBadge a, List<Habit> habits,
-      List<HabitMark> Function(Habit) marksOf, DateTime today) {
+      List<HabitEntry> Function(Habit) marksOf, DateTime today) {
     switch (a.id) {
       case 'first_mark':
         return habits.any((h) => completedDayKeys(h, marksOf(h)).isNotEmpty);
@@ -53,7 +54,9 @@ class AwardService {
       case 'duration_25h':
         return habits.any((h) =>
             Cadence.fromName(h.cadence) == Cadence.duration &&
-            marksOf(h).fold<int>(0, (s, m) => s + (m.durationSecs ?? 0)) >=
+            marksOf(h)
+                    .whereType<DurationSessionEntry>()
+                    .fold<int>(0, (s, e) => s + e.session.durationSecs) >=
                 a.threshold);
       case 'clean_week':
         return _cleanWeek(habits, marksOf, today);
@@ -63,11 +66,11 @@ class AwardService {
   }
 
   /// A past calendar week (Mon..Sun, fully elapsed) in which every active habit
-  /// was completed on every day it was scheduled. Scans the last 8 weeks.
+  /// satisfied its schedule. Scans the last 8 weeks.
   bool _cleanWeek(List<Habit> habits,
-      List<HabitMark> Function(Habit) marksOf, DateTime today) {
+      List<HabitEntry> Function(Habit) marksOf, DateTime today) {
     if (habits.isEmpty) return false;
-    // Calendar arithmetic (DateTime(y, m, d ± n)), never Duration math:
+    // Calendar arithmetic (DateTime(y, m, d +/- n)), never Duration math:
     // walking weeks back from a just-after-midnight `now` with
     // Duration(days: 7 * w) slides to 23:xx of the previous day across a
     // DST transition and scans the wrong Mon..Sun window.
@@ -87,17 +90,26 @@ class AwardService {
           allMet = false;
           break;
         }
-        final done = completedDayKeys(h, marksOf(h));
-        for (var d = 0; d < 7; d++) {
-          final day = DateTime(monday.year, monday.month, monday.day + d);
-          if (!isScheduledOn(h, day)) continue;
+        final schedule = ScheduleType.fromName(h.scheduleType);
+        if (schedule == ScheduleType.weeklyCount) {
           anyScheduled = true;
-          if (!done.contains(day.toDateDay())) {
+          if (!isWeekMet(h, marksOf(h), monday)) {
             allMet = false;
             break;
           }
+        } else {
+          final done = completedDayKeys(h, marksOf(h));
+          for (var d = 0; d < 7; d++) {
+            final day = DateTime(monday.year, monday.month, monday.day + d);
+            if (!isScheduledOn(h, day)) continue;
+            anyScheduled = true;
+            if (!done.contains(day.toDateDay())) {
+              allMet = false;
+              break;
+            }
+          }
+          if (!allMet) break;
         }
-        if (!allMet) break;
       }
       if (allMet && anyScheduled) return true;
     }

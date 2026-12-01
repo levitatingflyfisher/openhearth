@@ -11,7 +11,6 @@ import '../../../../core/providers/retry_policy.dart';
 import '../../../home_widget/presentation/controllers/home_widget_controller.dart';
 import '../../../settings/presentation/controllers/active_baby_controller.dart';
 import '../../domain/entities/feeding_log.dart';
-import 'timer_controller.dart';
 
 const _uuid = Uuid();
 
@@ -27,6 +26,14 @@ final lastFeedingProvider =
     StreamProvider.family<FeedingLogEntity?, String>((ref, babyId) {
   final repo = ref.watch(feedingRepositoryProvider);
   return repo.watchLastFeeding(babyId);
+},
+  retry: noAutoRetry,
+);
+
+final activeBreastFeedingProvider =
+    StreamProvider.family<FeedingLogEntity?, String>((ref, babyId) {
+  final repo = ref.watch(feedingRepositoryProvider);
+  return repo.watchActiveBreastFeeding(babyId);
 },
   retry: noAutoRetry,
 );
@@ -51,11 +58,10 @@ class FeedingController extends Notifier<AsyncValue<void>> {
     state = const AsyncLoading();
     final repo = ref.read(feedingRepositoryProvider);
 
-    // If a breast feed is already in progress, surface it (and make sure it has
-    // a visible timer) instead of opening a second one.
+    // If a breast feed is already in progress, return it instead of opening a
+    // second one; the reactive Drift watch stream already surfaces its timer.
     final activeResult = await repo.getActiveBreastFeeding(baby.id);
     if (activeResult is Success<FeedingLogEntity?> && activeResult.value != null) {
-      _ensureFeedingTimer(activeResult.value!);
       state = const AsyncData(null);
       return activeResult.value;
     }
@@ -80,31 +86,10 @@ class FeedingController extends Notifier<AsyncValue<void>> {
     };
 
     if (result is Success) {
-      ref.read(activeTimersProvider.notifier).startTimer(ActiveTimer(
-            id: _uuid.v4(),
-            type: TimerType.feeding,
-            startTime: now,
-            label: 'Breast (${side.name})',
-            elapsed: Duration.zero,
-            logId: log.id,
-          ));
       unawaited(ref.read(homeWidgetControllerProvider).triggerUpdate());
     }
 
     return result is Success ? log : null;
-  }
-
-  void _ensureFeedingTimer(FeedingLogEntity log) {
-    final timers = ref.read(activeTimersProvider.notifier);
-    if (timers.getTimerByLogId(log.id) != null) return;
-    timers.startTimer(ActiveTimer(
-      id: _uuid.v4(),
-      type: TimerType.feeding,
-      startTime: log.startTime,
-      label: log.side != null ? 'Breast (${log.side!.name})' : 'Breast',
-      elapsed: DateTime.now().difference(log.startTime),
-      logId: log.id,
-    ));
   }
 
   /// Closes the in-progress breast feed. [notes], when given, replace the
@@ -112,10 +97,9 @@ class FeedingController extends Notifier<AsyncValue<void>> {
   /// doet-02); null leaves existing notes alone (the timer card's Stop).
   Future<Result<void>> stopBreastFeeding(String logId, {String? notes}) async {
     final repo = ref.read(feedingRepositoryProvider);
-    final timers = ref.read(activeTimersProvider.notifier);
     final babyId = ref.read(activeBabyProvider).value?.id ?? '';
 
-    // Resolve the actual in-progress breast feed — not merely the last feed of
+    // Resolve the actual in-progress breast feed, not merely the last feed of
     // any type, so a bottle/solid logged meanwhile can't strand this session
     // (H7).
     final getResult = await repo.getActiveBreastFeeding(babyId);
@@ -123,27 +107,18 @@ class FeedingController extends Notifier<AsyncValue<void>> {
       final existing = getResult.value!;
       if (existing.id == logId) {
         final now = DateTime.now();
-        final minutes = now.difference(existing.startTime).inMinutes;
         final updated = existing.copyWith(
           endTime: () => now,
-          durationMinutes: () => minutes < 0 ? 0 : minutes, // clamp (M12)
+          durationMinutes: () => null,
           notes: notes != null ? () => notes : null,
           modifiedAt: now,
         );
         final updateResult = await repo.updateFeeding(updated);
-        // Remove the on-screen timer only once the row is actually closed (H7).
-        if (updateResult is Success) {
-          final timer = timers.getTimerByLogId(logId);
-          if (timer != null) timers.stopTimer(timer.id);
-        }
         unawaited(ref.read(homeWidgetControllerProvider).triggerUpdate());
         return updateResult;
       }
     }
 
-    // Nothing to close: clear any stale timer so the UI doesn't show a ghost.
-    final stale = timers.getTimerByLogId(logId);
-    if (stale != null) timers.stopTimer(stale.id);
     return const Err(NotFoundFailure('Feeding log not found'));
   }
 

@@ -37,7 +37,7 @@ void main() {
         child: child!,
       ),
       home: CalendarScreen(
-          storageService: storage, onThemeChanged: (_, __) {}),
+          storageService: storage, onThemeChanged: (_, _) {}),
     ));
     await tester.pumpAndSettle();
   }

@@ -1,53 +1,77 @@
 // lib/features/settings/settings_controller.dart
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:glass/core/providers/core_providers.dart';
+import 'package:glass/core/providers/retry_policy.dart';
+import 'package:glass/features/settings/data/settings_repository.dart';
 import 'package:glass/features/settings/domain/settings.dart';
 import 'package:glass/features/weather/domain/geo.dart';
 import 'package:glass/features/weather/domain/units.dart';
 
 part 'settings_controller.g.dart';
 
-/// Reads preferences synchronously from the SharedPreferences seeded in main(),
-/// and persists each change. Backed by prefs (not the DB) because settings are
-/// tiny key→values and want a synchronous first read for a flicker-free launch.
+/// Pre-loaded settings seeded in `main()` before `runApp` so frame 1 paints
+/// with the persisted theme without a flash while SQLite loads.
+final initialSettingsProvider =
+    Provider<GlassSettings>((ref) => GlassSettings.initial);
+
 @riverpod
+SettingsRepository settingsRepository(Ref ref) =>
+    SettingsRepository(ref.watch(appDatabaseProvider));
+
+/// Reactive household settings backed by Drift SQLite (`AppSettings`).
+///
+/// Uses `AsyncNotifier` so one-shot `.future` reads always resolve even when
+/// no widget is currently watching, while a Drift `watch()` subscription keeps
+/// state reactive to out-of-band SQLite updates such as backup restore.
+@Riverpod(keepAlive: true, retry: noAutoRetry)
 class Settings extends _$Settings {
   @override
-  GlassSettings build() {
-    final p = ref.watch(sharedPreferencesProvider);
-    return GlassSettings(
-      units: UnitSystem.fromName(p.getString(SettingsPrefsKeys.units)),
-      precision:
-          LocationPrecision.fromName(p.getString(SettingsPrefsKeys.precision)),
-      theme: OhThemeModePreference.fromStorage(
-          p.getString(SettingsPrefsKeys.themeMode)),
-    );
+  Future<GlassSettings> build() async {
+    final repo = ref.watch(settingsRepositoryProvider);
+    final initial = await repo.load();
+    if (!ref.mounted) return initial;
+    final sub = repo.watch().listen((next) {
+      if (ref.mounted && state.value != next) {
+        state = AsyncData(next);
+      }
+    });
+    ref.onDispose(sub.cancel);
+    return initial;
   }
 
   Future<void> setUnits(UnitSystem u) async {
-    await ref
-        .read(sharedPreferencesProvider)
-        .setString(SettingsPrefsKeys.units, u.name);
-    state = state.copyWith(units: u);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.setUnits(u);
+    final next = await repo.load();
+    if (ref.mounted && state.value != next) state = AsyncData(next);
   }
 
   Future<void> setPrecision(LocationPrecision p) async {
-    await ref
-        .read(sharedPreferencesProvider)
-        .setString(SettingsPrefsKeys.precision, p.name);
-    // Lowering precision is a privacy action: coarsen the rows already on disk
-    // and drop their cached payloads (which embed the finer coordinate) BEFORE
-    // announcing the new state, so the recomputed forecasts read coarse rows.
-    // The send boundary re-rounds too, but the promise covers the DB itself.
-    await ref.read(locationsRepositoryProvider).reRoundAll(p);
-    state = state.copyWith(precision: p);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.setPrecisionAndReRound(p);
+    final next = await repo.load();
+    if (ref.mounted && state.value != next) state = AsyncData(next);
   }
 
   Future<void> setTheme(OhThemeModePreference t) async {
-    await ref
-        .read(sharedPreferencesProvider)
-        .setString(SettingsPrefsKeys.themeMode, t.storageValue);
-    state = state.copyWith(theme: t);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.setTheme(t);
+    final next = await repo.load();
+    if (ref.mounted && state.value != next) state = AsyncData(next);
+  }
+
+  Future<void> setLastPlaceId(String? placeId) async {
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.setLastPlaceId(placeId);
+    final next = await repo.load();
+    if (ref.mounted && state.value != next) state = AsyncData(next);
   }
 }
+
+/// Resolved settings for synchronous UI reads: returns the live SQLite value
+/// once available, falling back to [initialSettingsProvider] on frame 0.
+@riverpod
+GlassSettings currentSettings(Ref ref) =>
+    ref.watch(settingsProvider).value ?? ref.watch(initialSettingsProvider);

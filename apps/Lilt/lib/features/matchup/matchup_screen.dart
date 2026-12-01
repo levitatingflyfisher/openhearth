@@ -4,7 +4,6 @@ import 'package:go_router/go_router.dart';
 import 'package:lilt/app/router.dart' show handOffToPartner;
 import 'package:lilt/core/providers/repository_providers.dart';
 import 'package:lilt/domain/models/ranking.dart';
-import 'package:lilt/features/home/home_screen.dart';
 import 'matchup_notifier.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
@@ -190,15 +189,16 @@ class _MatchupBody extends ConsumerWidget {
                     await sessionRepo.markComplete(sessionId);
                     // Partner B finishing with A already done is the moment
                     // the couple flow exists for: go to the reveal.
-                    final partnerA = partnerASessionId;
-                    final aDone = partnerA != null &&
-                        ((await sessionRepo.getSession(partnerA))
-                                ?.isComplete ??
-                            false);
+                    final current = await sessionRepo.getSession(sessionId);
+                    final pair = current == null
+                        ? null
+                        : await sessionRepo.getCoupleForRound(current.roundId);
+                    final bothDone = pair != null &&
+                        pair.$1.isComplete &&
+                        pair.$2.isComplete;
                     if (!context.mounted) return;
-                    ref.invalidate(allSessionsProvider);
-                    context.pushReplacement(aDone
-                        ? '/results/couple?a=$partnerA&b=$sessionId'
+                    context.pushReplacement(bothDone
+                        ? '/results/couple/${current!.roundId}'
                         : '/results/solo/$sessionId');
                   },
                   label: const Text('I’m done, see results'),
@@ -307,6 +307,18 @@ class _ConvergedViewState extends ConsumerState<_ConvergedView> {
     context.pushReplacement(route);
   }
 
+  Future<void> _completeAndGoCouple() async {
+    if (!await _complete()) return;
+    final current =
+        await ref.read(sessionRepositoryProvider).getSession(widget.sessionId);
+    if (!mounted) return;
+    if (current == null) {
+      context.pushReplacement('/');
+      return;
+    }
+    context.pushReplacement('/results/couple/${current.roundId}');
+  }
+
   Future<void> _completeAndHandOff() async {
     if (!await _complete()) return;
     if (!mounted) return;
@@ -319,7 +331,6 @@ class _ConvergedViewState extends ConsumerState<_ConvergedView> {
     final sessionRepo = ref.read(sessionRepositoryProvider);
     await sessionRepo.markComplete(widget.sessionId);
     if (!mounted) return false;
-    ref.invalidate(allSessionsProvider);
     return true;
   }
 
@@ -345,10 +356,7 @@ class _ConvergedViewState extends ConsumerState<_ConvergedView> {
                 style: FilledButton.styleFrom(
                     backgroundColor:
                         Theme.of(context).colorScheme.secondary),
-                onPressed: _navigating
-                    ? null
-                    : () => _completeAndGo(
-                        '/results/couple?a=$partnerASessionId&b=$sessionId'),
+                onPressed: _navigating ? null : _completeAndGoCouple,
                 child: const Text('See Results Together'),
               ),
               const SizedBox(height: 12),

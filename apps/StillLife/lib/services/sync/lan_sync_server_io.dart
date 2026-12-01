@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -8,10 +9,9 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
 
-import '../export/import_service.dart';
-import '../export/json_export_service.dart';
 import 'changeset.dart';
 import 'crdt_manager.dart';
+import 'database_snapshot_codec.dart';
 import 'merge_engine.dart';
 import 'replay_challenge_store.dart';
 import 'sync_codec.dart';
@@ -21,29 +21,22 @@ const _syncPort = 8420;
 /// Header carrying the single-use replay challenge on `/sync/import`.
 const _challengeHeader = 'x-sync-challenge';
 
+final _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
+
 /// Embedded HTTP server exposing Still Life sync endpoints on the LAN.
 ///
-/// The wire is encrypted (SANCTUARY-BRIEF §4.W3): `/sync/export` and
-/// `/sync/import` bodies are binary AEAD frames (`nonce ‖ ciphertext ‖ mac`,
-/// see [SyncCodec]) sealed under a key HKDF-derived from the shared sync
-/// secret. `/sync/status` stays a minimal cleartext probe that negotiates the
-/// protocol version and issues a single-use replay challenge. There is NO
-/// plaintext-body path — a frame that will not open is rejected before it
-/// touches the DB (fail closed).
+/// The wire is encrypted end to end: `/sync/export`, `/sync/import`, and
+/// `/sync/media/<sha256>` bodies are binary AEAD frames ([SyncCodec]) sealed
+/// under a key HKDF-derived from the shared sync secret. `/sync/status` stays
+/// a minimal cleartext probe that negotiates the protocol version and issues
+/// a single-use replay challenge. There is no plaintext-body path.
 ///
-/// AEAD possession replaces the old `Authorization: Bearer` gate: producing a
-/// frame that opens under the shared key IS the proof of pairing, so the
-/// non-constant-time string compare the yellow paper flagged is gone.
-///
-/// NOTE(sync + photo BLOBs): sync payloads intentionally do NOT carry photo
-/// bytes — JSON export ships `photosIncluded: false`, exactly as it did before
-/// schema v12 moved photos into BLOB columns; the v12 change does not alter
-/// sync semantics. If photo bytes are ever added to sync, revisit
-/// [_maxPlaintextBytes] (20 MB) first.
+/// Changesets use typed integer-cent rows ([DatabaseSnapshotCodec]) with
+/// content-addressed SHA-256 media descriptors; binary photo/receipt BLOBs
+/// travel over `/sync/media/<sha256>` so peers never create hollow ghost rows.
 class LanSyncServer {
   final CrdtManager _crdtManager;
-  final ImportService _importService;
-  final JsonExportService _exportService;
+  final DatabaseSnapshotCodec _snapshotCodec;
   final SyncCodec _codec;
   final ReplayChallengeStore _challenges;
   final int _port;
@@ -51,28 +44,38 @@ class LanSyncServer {
   HttpServer? _server;
   MergeEngine? _mergeEngine;
 
+  // Bounded content-addressed staging buffer for media blobs uploaded just
+  // before `/sync/import`. Keyed by lowercase SHA-256 hex digest.
+  final LinkedHashMap<String, Uint8List> _stagedMedia =
+      LinkedHashMap<String, Uint8List>();
+  int _stagedMediaBytes = 0;
+
+  static const int _maxStagedMediaEntries = 64;
+  static const int _maxStagedMediaTotalBytes = 64 * 1024 * 1024;
+  static const int _maxMediaBlobBytes = 10 * 1024 * 1024;
+  static const int _maxMediaFrameBytes =
+      _maxMediaBlobBytes + SyncCodec.frameOverhead;
+
   LanSyncServer({
     required CrdtManager crdtManager,
-    required ImportService importService,
-    required JsonExportService exportService,
+    required DatabaseSnapshotCodec snapshotCodec,
     SyncCodec? codec,
     ReplayChallengeStore? challenges,
     int port = _syncPort,
   }) : _crdtManager = crdtManager,
-       _importService = importService,
-       _exportService = exportService,
+       _snapshotCodec = snapshotCodec,
        _codec = codec ?? SyncCodec(),
        _challenges = challenges ?? ReplayChallengeStore(),
        _port = port;
 
   bool get isRunning => _server != null;
 
-  /// The port this server binds — exposed so a caller (or a two-node test) can
-  /// discover the actual port when it was bound to an ephemeral one.
+  /// The port this server binds, exposed so a caller can discover the actual
+  /// port when bound to an ephemeral one.
   int get port => _server?.port ?? _port;
 
   /// Middleware that logs request method + path in debug builds only.
-  /// Critically, it never logs headers or request bodies.
+  /// Never logs headers or request bodies.
   Middleware _redactedLogger() {
     return (Handler inner) {
       return (Request req) async {
@@ -89,14 +92,17 @@ class LanSyncServer {
     if (_server != null) return;
 
     _mergeEngine = MergeEngine(
-      importService: _importService,
+      snapshotCodec: _snapshotCodec,
       crdtManager: _crdtManager,
     );
 
     final router = Router()
       ..get('/sync/status', _handleStatus)
       ..get('/sync/export', _handleExport)
-      ..post('/sync/import', _handleImport);
+      ..post('/sync/import', _handleImport)
+      ..head('/sync/media/<hash>', _handleMediaHead)
+      ..get('/sync/media/<hash>', _handleMediaGet)
+      ..put('/sync/media/<hash>', _handleMediaPut);
 
     final handler = const Pipeline()
         .addMiddleware(_redactedLogger())
@@ -105,24 +111,20 @@ class LanSyncServer {
     _server = await shelf_io.serve(handler, InternetAddress.anyIPv4, _port);
   }
 
-  /// Stops the server.
+  /// Stops the server and clears staged media.
   Future<void> stop() async {
     await _server?.close(force: true);
     _server = null;
+    _stagedMedia.clear();
+    _stagedMediaBytes = 0;
   }
 
   Future<Uint8List> _key() async =>
       SyncCodec.deriveKey(await _crdtManager.getSyncSecret());
 
-  /// `/sync/status` — a minimal cleartext capability probe.
-  ///
-  /// It intentionally drops the old `deviceName` and `itemCount` fields to
-  /// shrink the cleartext leak (SANCTUARY-BRIEF §4.W3). It advertises the
-  /// protocol version and issues a single-use replay challenge the peer must
-  /// echo on `/sync/import`.
   Future<Response> _handleStatus(Request request) async {
     final nodeId = await _crdtManager.getNodeId();
-    // Use currentHlc — no side effects on a read-only status check.
+    // Read-only status probe uses currentHlc with no side effects.
     final hlcStr = _crdtManager.currentHlc.toString();
     final challenge = _challenges.issue();
 
@@ -137,22 +139,17 @@ class LanSyncServer {
     );
   }
 
-  /// `/sync/export` — returns the local snapshot as an encrypted binary frame.
-  ///
-  /// Read-only: it only advances the sender clock. It carries no request body,
-  /// so there is no AEAD possession proof; confidentiality is preserved (the
-  /// response is ciphertext), and triggering an export is benign. This
-  /// asymmetry is documented in the sync-encryption ADR.
+  /// `/sync/export`: returns the typed integer-cent local snapshot as an
+  /// encrypted binary frame, including content-addressed media hashes.
   Future<Response> _handleExport(Request request) async {
     final nodeId = await _crdtManager.getNodeId();
     final hlc = await _crdtManager.nextHlc();
-    final exportJson = await _exportService.exportToJson();
-    final exportData = json.decode(exportJson) as Map<String, dynamic>;
+    final data = await _snapshotCodec.exportTypedData(includeMediaHashes: true);
 
     final changeset = SyncChangeset(
       senderNodeId: nodeId,
       senderHlc: hlc.toString(),
-      data: exportData['data'] as Map<String, dynamic>? ?? {},
+      data: data,
     );
 
     final frame = await _codec.seal(
@@ -167,19 +164,128 @@ class LanSyncServer {
     );
   }
 
+  Future<Response> _handleMediaHead(Request request, String hash) async {
+    if (!_sha256HexPattern.hasMatch(hash)) {
+      return Response(400);
+    }
+    if (_stagedMedia.containsKey(hash)) {
+      return Response.ok(null);
+    }
+    final local = await _snapshotCodec.findMediaByHash(hash);
+    return local != null ? Response.ok(null) : Response.notFound(null);
+  }
+
+  Future<Response> _handleMediaGet(Request request, String hash) async {
+    if (!_sha256HexPattern.hasMatch(hash)) {
+      return Response(
+        400,
+        body: const JsonEncoder().convert({'error': 'Invalid media hash.'}),
+        headers: {'content-type': 'application/json'},
+      );
+    }
+    final blob =
+        _stagedMedia[hash] ?? await _snapshotCodec.findMediaByHash(hash);
+    if (blob == null) {
+      return Response.notFound(
+        const JsonEncoder().convert({'error': 'Media not found.'}),
+        headers: {'content-type': 'application/json'},
+      );
+    }
+    final frame = await _codec.seal(
+      blob,
+      await _key(),
+      endpointTag: SyncCodec.endpointMedia,
+      challenge: Uint8List.fromList(utf8.encode(hash)),
+    );
+    return Response.ok(
+      frame,
+      headers: {'content-type': 'application/octet-stream'},
+    );
+  }
+
+  Future<Response> _handleMediaPut(Request request, String hash) async {
+    if (!_sha256HexPattern.hasMatch(hash)) {
+      return Response(
+        400,
+        body: const JsonEncoder().convert({'error': 'Invalid media hash.'}),
+        headers: {'content-type': 'application/json'},
+      );
+    }
+    final declaredLen = request.contentLength;
+    if (declaredLen != null && declaredLen > _maxMediaFrameBytes) {
+      return _tooLarge();
+    }
+
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in request.read()) {
+      builder.add(chunk);
+      if (builder.length > _maxMediaFrameBytes) {
+        return _tooLarge();
+      }
+    }
+    final frame = builder.takeBytes();
+
+    final Uint8List plaintext;
+    try {
+      plaintext = await _codec.open(
+        frame,
+        await _key(),
+        endpointTag: SyncCodec.endpointMedia,
+        challenge: Uint8List.fromList(utf8.encode(hash)),
+      );
+    } on SanctuaryAuthException catch (e) {
+      return Response(
+        400,
+        body: const JsonEncoder().convert({'error': e.message}),
+        headers: {'content-type': 'application/json'},
+      );
+    }
+
+    if (plaintext.length > _maxMediaBlobBytes) {
+      return _tooLarge();
+    }
+    if (DatabaseSnapshotCodec.sha256Hex(plaintext) != hash) {
+      return Response(
+        400,
+        body: const JsonEncoder().convert({'error': 'Media digest mismatch.'}),
+        headers: {'content-type': 'application/json'},
+      );
+    }
+
+    _stageMediaBlob(hash, plaintext);
+    return Response.ok(
+      const JsonEncoder().convert({'stored': true}),
+      headers: {'content-type': 'application/json'},
+    );
+  }
+
+  void _stageMediaBlob(String hash, Uint8List bytes) {
+    final existing = _stagedMedia.remove(hash);
+    if (existing != null) {
+      _stagedMediaBytes -= existing.length;
+    }
+    while (_stagedMedia.isNotEmpty &&
+        (_stagedMedia.length >= _maxStagedMediaEntries ||
+            _stagedMediaBytes + bytes.length > _maxStagedMediaTotalBytes)) {
+      final oldestKey = _stagedMedia.keys.first;
+      final removed = _stagedMedia.remove(oldestKey);
+      if (removed != null) _stagedMediaBytes -= removed.length;
+    }
+    _stagedMedia[hash] = bytes;
+    _stagedMediaBytes += bytes.length;
+  }
+
   // 20 MB, measured against the DECRYPTED changeset. The pre-read gate adds
   // the fixed AEAD overhead so a legitimately-20 MB plaintext is not rejected.
   static const _maxPlaintextBytes = 20 * 1024 * 1024;
   static const _maxFrameBytes = _maxPlaintextBytes + SyncCodec.frameOverhead;
 
   Future<Response> _handleImport(Request request) async {
-    // Reject oversized payloads before reading into memory.
     final declaredLen = request.contentLength;
     if (declaredLen != null && declaredLen > _maxFrameBytes) {
       return _tooLarge();
     }
 
-    // Read the raw frame bytes (binary, not a string).
     final builder = BytesBuilder(copy: false);
     await for (final chunk in request.read()) {
       builder.add(chunk);
@@ -189,8 +295,6 @@ class LanSyncServer {
     }
     final frame = builder.takeBytes();
 
-    // Single-use replay challenge: the peer must echo one we issued and have
-    // not yet consumed. Reject BEFORE decrypt so a replay never mutates the DB.
     final token = request.headers[_challengeHeader];
     final challenge = token == null ? null : _challenges.consume(token);
     if (challenge == null) {
@@ -203,9 +307,6 @@ class LanSyncServer {
       );
     }
 
-    // Open the frame. Any structural or authentication failure (plaintext
-    // body, tampered bytes, wrong key/AAD) is a fail-closed 400 with no DB
-    // mutation.
     final Uint8List plaintext;
     try {
       plaintext = await _codec.open(
@@ -228,7 +329,21 @@ class LanSyncServer {
 
     try {
       final changeset = SyncChangeset.fromJsonString(utf8.decode(plaintext));
-      final result = await _mergeEngine!.apply(changeset);
+      final stagedSnapshot = Map<String, Uint8List>.from(_stagedMedia);
+      final result = await _mergeEngine!.apply(
+        changeset,
+        mediaBlobs: stagedSnapshot,
+      );
+
+      if (result.isSuccess) {
+        final referenced = DatabaseSnapshotCodec.referencedMediaHashes(
+          changeset.data,
+        );
+        for (final hash in referenced) {
+          final removed = _stagedMedia.remove(hash);
+          if (removed != null) _stagedMediaBytes -= removed.length;
+        }
+      }
 
       final status = result.isSuccess ? 200 : 422;
       return Response(
@@ -240,9 +355,6 @@ class LanSyncServer {
         headers: {'content-type': 'application/json'},
       );
     } catch (e) {
-      // Never echo exception internals to the peer: a raw toString() can
-      // quote peer-supplied bytes, file paths, or SQL fragments. The wire gets
-      // a fixed message; the detail stays in local debug logs only.
       if (kDebugMode) {
         debugPrint('[LanSyncServer] import merge failed: $e');
       }

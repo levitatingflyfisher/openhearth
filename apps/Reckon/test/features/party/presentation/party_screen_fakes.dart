@@ -54,13 +54,27 @@ class FakePartyRepository implements PartyRepository {
   Future<Party?> getParty(String id) async => parties[id];
 
   @override
+  Future<Ballot?> getMemberBallot(String partyId, String memberId) async {
+    final existing = ballots[partyId] ?? const <Ballot>[];
+    Ballot? best;
+    for (final b in existing) {
+      if (b.memberId != memberId) continue;
+      if (best == null || Ballot.supersedes(b, best)) best = b;
+    }
+    return best;
+  }
+
+  @override
   Future<void> submitBallot(String partyId, Ballot ballot) async {
     final existing = ballots[partyId] ??= [];
-    if (existing.any((b) => b.id == ballot.id)) return; // idempotent by id
-    // One ballot per member, latest wins — same contract as the drift repo.
     if (ballot.memberId != null) {
+      final current = await getMemberBallot(partyId, ballot.memberId!);
+      if (current != null && !Ballot.supersedes(ballot, current)) return;
       existing.removeWhere((b) => b.memberId == ballot.memberId);
+      existing.add(ballot);
+      return;
     }
+    if (existing.any((b) => b.id == ballot.id)) return;
     existing.add(ballot);
   }
 

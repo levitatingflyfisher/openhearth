@@ -76,51 +76,68 @@ void main() {
     tester,
   ) async {
     final store = await pump(tester);
-    await tester.tap(find.byKey(const Key('model-download-silero-vad')));
+    await tester.tap(
+      find.byKey(const Key('model-download-wiktionary-en-en-stardict')),
+    );
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('consent-dialog')), findsOneWidget);
-    expect(find.textContaining('2.3 MB'), findsWidgets);
+    expect(find.textContaining('21.8 MB'), findsWidgets);
     expect(find.textContaining('metered'), findsOneWidget);
     expect(store.downloadsStarted, isEmpty);
 
     await tester.tap(find.byKey(const Key('consent-accept')));
     await tester.pumpAndSettle();
 
-    expect(store.downloadsStarted, ['silero-vad']);
-    expect(store.downloadedIds, contains('silero-vad'));
-    expect(find.byKey(const Key('model-delete-silero-vad')), findsOneWidget);
+    expect(store.downloadsStarted, ['wiktionary-en-en-stardict']);
+    expect(store.downloadedIds, contains('wiktionary-en-en-stardict'));
+    expect(
+      find.byKey(const Key('model-delete-wiktionary-en-en-stardict')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('"Not now" downloads nothing', (tester) async {
     final store = await pump(tester);
-    await tester.tap(find.byKey(const Key('model-download-silero-vad')));
+    await tester.tap(
+      find.byKey(const Key('model-download-wiktionary-en-en-stardict')),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('consent-cancel')));
     await tester.pumpAndSettle();
 
     expect(store.downloadsStarted, isEmpty);
-    expect(find.byKey(const Key('model-download-silero-vad')), findsOneWidget);
+    expect(
+      find.byKey(const Key('model-download-wiktionary-en-en-stardict')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('progress shows honest bytes and ETA; pause keeps the partial', (
     tester,
   ) async {
     final store = await pump(tester, store: FakeModelStore(beats: 5));
-    await tester.tap(find.byKey(const Key('model-download-silero-vad')));
+    await tester.tap(
+      find.byKey(const Key('model-download-wiktionary-en-en-stardict')),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('consent-accept')));
 
     await tester.pump(const Duration(milliseconds: 250)); // two beats
-    expect(find.byKey(const Key('model-progress-silero-vad')), findsOneWidget);
-    expect(find.textContaining('of 2.3 MB'), findsOneWidget);
+    expect(
+      find.byKey(const Key('model-progress-wiktionary-en-en-stardict')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('of 21.8 MB'), findsOneWidget);
     expect(find.textContaining('left'), findsOneWidget, reason: 'honest ETA');
 
-    await tester.tap(find.byKey(const Key('model-cancel-silero-vad')));
+    await tester.tap(
+      find.byKey(const Key('model-cancel-wiktionary-en-en-stardict')),
+    );
     await tester.pumpAndSettle();
 
-    expect(store.downloadedIds, isNot(contains('silero-vad')));
-    expect(store.partial['silero-vad'], greaterThan(0));
+    expect(store.downloadedIds, isNot(contains('wiktionary-en-en-stardict')));
+    expect(store.partial['wiktionary-en-en-stardict'], greaterThan(0));
     expect(find.textContaining('Paused'), findsOneWidget);
     expect(
       find.text('Resume'),

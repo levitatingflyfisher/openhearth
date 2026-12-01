@@ -67,6 +67,12 @@
             android:readPermission="com.openhearth.permission.USE_DOMOVOI"
             android:grantUriPermissions="false" />
 
+        <!-- Internal single-source-of-truth SQLite state provider shared across main, :inference, and :airlock. -->
+        <provider
+            android:name=".state.DomovoiStateProvider"
+            android:authorities="com.openhearth.domovoi.state"
+            android:exported="false" />
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

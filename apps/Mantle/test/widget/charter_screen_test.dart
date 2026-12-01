@@ -31,6 +31,11 @@ void main() {
     );
     addTearDown(container.dispose);
 
+    await db.roundsDao.create(
+      id: 'round-1',
+      deckVersion: 1,
+      createdAt: DateTime(2026, 1, 1),
+    );
     // A charter that stores the raw through-line key 'figure-void'.
     final charter = await container.read(chartersDaoProvider).createFromReveal(
       'round-1',

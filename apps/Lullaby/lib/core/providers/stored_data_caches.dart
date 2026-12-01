@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/misc.dart' show ProviderOrFamily;
 
 import '../../app/undo_host.dart';
 import '../../features/export/raw_export_controller.dart';
-import '../../features/tracking/presentation/controllers/timer_controller.dart';
 
 /// One long-lived provider that holds stored data, or a write waiting to
 /// happen, and how a restore resets it.
@@ -31,12 +30,6 @@ final List<StoredDataReset> storedDataResets = [
   (
     provider: undoControllerProvider,
     reset: (ref) => ref.read(undoControllerProvider).cancel(),
-  ),
-  // The running feed and sleep timers, with the log ids they will stop.
-  // Rebuilt from the restored open sessions.
-  (
-    provider: activeTimersProvider,
-    reset: (ref) => ref.invalidate(activeTimersProvider),
   ),
   // The last CSV export, the whole record of one baby. The export
   // invalidates it before each use; a restore drops the old copy too.

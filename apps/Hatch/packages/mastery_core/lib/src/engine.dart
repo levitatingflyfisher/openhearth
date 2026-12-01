@@ -7,6 +7,7 @@ import 'knowledge_graph.dart';
 import 'motor_baseline.dart';
 import 'placement_policy.dart';
 import 'round_assembler.dart';
+import 'round_cursor.dart';
 import 'tuning.dart';
 import 'views.dart';
 
@@ -77,10 +78,12 @@ class MasteryEngine {
     );
     for (final raw in (snapshot['requeues'] as List<Object?>?) ?? const []) {
       final map = raw as Map<String, Object?>;
-      _requeues.add((
-        fact: Fact.parse(map['fact'] as String),
-        direction: AskDirection.values.byName(map['direction'] as String),
-      ));
+      _requeues.add(
+        RequeueEntry(
+          fact: Fact.parse(map['fact'] as String),
+          direction: AskDirection.values.byName(map['direction'] as String),
+        ),
+      );
     }
     _eventCount = (snapshot['eventCount'] as num?)?.toInt() ?? 0;
     _lastEventKey = snapshot['lastEventKey'] as String?;
@@ -101,7 +104,7 @@ class MasteryEngine {
   /// satisfaction fixpoint may not auto-open these — only a fresh
   /// markVignetteComplete clears the debt.
   final Set<Family> _vignetteReDue = {};
-  final List<({Fact fact, AskDirection direction})> _requeues = [];
+  final List<RequeueEntry> _requeues = [];
   int _eventCount = 0;
   String? _lastEventKey;
 
@@ -109,6 +112,24 @@ class MasteryEngine {
   /// additive to the contract so consumers can verify closure.
   List<Fact> get pendingRequeues =>
       _requeues.map((r) => r.fact).toList(growable: false);
+
+  /// Pending requeue entries preserving the AskDirection that was missed.
+  List<RequeueEntry> get pendingRequeueEntries => List.unmodifiable(_requeues);
+
+  /// Personalized motor keypress baseline in milliseconds.
+  int get motorBaselineMs => _motor.baselineMs();
+
+  /// Personalized fast-recall cutoff in milliseconds (baseline + recall budget).
+  int get fastThresholdMs => _motor.fastThresholdMs();
+
+  /// Classifies [latencyMs] relative to this learner's personalized MotorBaseline.
+  SpeedTier classifyLatency(
+    int? latencyMs, {
+    SpeedTier untimedFallback = SpeedTier.slow,
+  }) => _motor.classifyLatency(latencyMs, untimedFallback: untimedFallback);
+
+  /// Returns an independent deep copy of this engine with identical state.
+  MasteryEngine clone() => MasteryEngine.fromSnapshot(snapshot());
 
   // ---- record ---------------------------------------------------------------
 
@@ -126,9 +147,10 @@ class MasteryEngine {
         if (_statuses[f] == FamilyStatus.locked) f,
     };
 
-    // Threshold is computed before this event's latency joins the baseline,
-    // so an answer can never loosen the bar it is judged against.
+    // Threshold and speed tier are computed before this event's latency joins
+    // the baseline, so an answer can never loosen the bar it is judged against.
     final fast = _isFast(event);
+    final speedTier = _motor.classifyLatency(event.latencyMs);
 
     var result = _RecordScratch();
     if (event.kind == EventKind.probe && !state.started) {
@@ -159,6 +181,7 @@ class MasteryEngine {
       requeue: result.requeue,
       offerStrategySwitch: result.offerStrategySwitch,
       prerequisiteProbe: result.prerequisiteProbe,
+      speedTier: speedTier,
     );
   }
 
@@ -281,7 +304,9 @@ class MasteryEngine {
     state.streak = 0;
     if (event.kind != EventKind.probe) {
       if (!_requeues.any((r) => r.fact == event.fact)) {
-        _requeues.add((fact: event.fact, direction: event.direction));
+        _requeues.add(
+          RequeueEntry(fact: event.fact, direction: event.direction),
+        );
       }
       result.requeue = event.fact;
     }
@@ -525,14 +550,17 @@ class MasteryEngine {
     );
   }
 
-  // ---- round assembly (law 7) ----------------------------------------------
+  // ---- round assembly and progression (law 7) ------------------------------
+
+  int _roundSeed(RoundIntent intent, DateTime now) =>
+      _eventCount * 31 + _dayKey(now) % 1009 + intent.index * 7;
 
   RoundSpec assembleRound(RoundIntent intent, {required DateTime now}) {
     final satisfied = _satisfiedSet();
     final placementActive = _placement.isActive(_pack, _states, satisfied);
     // Deterministic per (state, now): assembling is a pure query, so a
     // snapshot-restored engine assembles the identical round (law 9).
-    final seed = _eventCount * 31 + _dayKey(now) % 1009 + intent.index * 7;
+    final seed = _roundSeed(intent, now);
     return RoundAssembler(_tuning).assemble(
       intent: intent,
       pack: _pack,
@@ -553,6 +581,139 @@ class MasteryEngine {
       seed: seed,
     );
   }
+
+  /// Opens a managed round cursor for [intent].
+  RoundCursor startRound(
+    RoundIntent intent, {
+    required DateTime now,
+    bool checkVignette = false,
+  }) => RoundCursor.start(
+    this,
+    intent: intent,
+    now: now,
+    checkVignette: checkVignette,
+  );
+
+  /// Builds the strategy switch offer for [fact] when 3 consecutive misses
+  /// occur, pairing [offered] with the family's alternate route if one exists.
+  StrategyOffer strategyOfferFor(
+    Fact fact,
+    AskDirection direction,
+    StrategyRoute offered,
+  ) {
+    final routes = _pack.routesFor(_pack.ownerOf(fact));
+    StrategyRoute? alternate;
+    for (final route in routes) {
+      if (route != offered) {
+        alternate = route;
+        break;
+      }
+    }
+    return StrategyOffer(
+      fact: fact,
+      direction: direction,
+      offered: offered,
+      alternate: alternate,
+    );
+  }
+
+  /// Synthesizes [count] guided practice asks for a freshly completed vignette.
+  List<RoundEventSpec> vignettePracticeSpecs(
+    VignetteSpec spec, {
+    int count = 3,
+  }) {
+    final route = spec.route;
+    List<Fact> facts;
+    if (spec.family == Family.squares) {
+      facts = [
+        for (var n = 2; n <= 10; n++)
+          if (_states[Fact(n, n)]!.phase != Phase.automatic) Fact(n, n),
+      ];
+      if (facts.isEmpty) {
+        facts = [for (var n = 2; n <= 4; n++) Fact(n, n)];
+      }
+    } else {
+      facts = [..._pack.ownedBy(spec.family).where((f) => f.a > 0)]
+        ..sort((x, y) => x.product.compareTo(y.product));
+      if (facts.isEmpty) {
+        facts = _pack.ownedBy(spec.family);
+      }
+    }
+    final skipCount = route == StrategyRoute.skipCount;
+    return [
+      for (final fact in facts.take(count))
+        RoundEventSpec(
+          fact: fact,
+          direction: AskDirection.forward,
+          kind: EventKind.vignettePractice,
+          rung: skipCount ? Rung.grid : Rung.labeled,
+          choiceDistractors: const [],
+          strategyHint: skipCount ? null : route,
+        ),
+    ];
+  }
+
+  /// Builds a remediation re-ask unfolded to the labeled rung.
+  RoundEventSpec remediationSpec({
+    required Fact fact,
+    required AskDirection direction,
+    StrategyRoute? strategyHint,
+  }) => RoundEventSpec(
+    fact: fact,
+    direction: direction,
+    kind: EventKind.remediation,
+    rung: Rung.labeled,
+    choiceDistractors: const [],
+    strategyHint: strategyHint,
+  );
+
+  /// Builds a diagnostic prerequisite probe for [fact] at its current rung
+  /// (or bare when unstarted).
+  RoundEventSpec prerequisiteProbeSpec(Fact fact, {required DateTime now}) {
+    final state = _states[fact]!;
+    return RoundAssembler(_tuning).buildSpec(
+      pack: _pack,
+      fact: fact,
+      state: state,
+      direction: AskDirection.forward,
+      kind: EventKind.probe,
+      rung: state.started ? state.rung : Rung.bare,
+      seed: _roundSeed(RoundIntent.piecing, now),
+    );
+  }
+
+  /// Builds a typed re-ask for [fact] in [direction] at its current rung.
+  RoundEventSpec reAskSpec({
+    required Fact fact,
+    required AskDirection direction,
+    required RoundIntent intent,
+    required DateTime now,
+  }) {
+    final state = _states[fact]!;
+    return RoundAssembler(_tuning).buildSpec(
+      pack: _pack,
+      fact: fact,
+      state: state,
+      direction: direction,
+      kind: intent == RoundIntent.bee ? EventKind.bee : EventKind.review,
+      rung: state.rung,
+      seed: _roundSeed(intent, now),
+      includeDistractors: intent != RoundIntent.bee,
+    );
+  }
+
+  /// Builds typed continuation specs for all pending requeue entries,
+  /// preserving each entry's AskDirection.
+  List<RoundEventSpec> requeueSpecs({
+    required RoundIntent intent,
+    required DateTime now,
+  }) => RoundAssembler(_tuning).buildRequeueSpecs(
+    intent: intent,
+    pack: _pack,
+    states: _states,
+    requeues: _requeues,
+    seed: _roundSeed(intent, now),
+  );
 
   // ---- snapshot (law 9) -----------------------------------------------------
 
