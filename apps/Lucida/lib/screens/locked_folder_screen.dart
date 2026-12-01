@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
@@ -42,14 +43,44 @@ class _LockedFolderUnlockDialog extends StatefulWidget {
       _LockedFolderUnlockDialogState();
 }
 
-class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
+class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog>
+    with WidgetsBindingObserver {
   final TextEditingController _pinCtrl = TextEditingController();
   final TextEditingController _confirmCtrl = TextEditingController();
   String? _errorText;
   bool _busy = false;
+  int _attemptId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _attemptId++;
+      if (_busy && mounted) {
+        setState(() {
+          _busy = false;
+          _errorText = null;
+        });
+      }
+    } else if (state == AppLifecycleState.resumed && mounted && _busy) {
+      setState(() {
+        _busy = false;
+        _errorText = null;
+      });
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _attemptId++;
     _pinCtrl.dispose();
     _confirmCtrl.dispose();
     super.dispose();
@@ -68,6 +99,7 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
       setState(() => _errorText = 'PINs do not match.');
       return;
     }
+    final attempt = ++_attemptId;
     setState(() {
       _busy = true;
       _errorText = null;
@@ -75,12 +107,14 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
     try {
       if (!widget.isConfigured) {
         await widget.notifier.setupLockedFolderPassphrase(pin);
-        if (!mounted) return;
+        if (!mounted || attempt != _attemptId) return;
+        TextInput.finishAutofillContext(shouldSave: true);
         Navigator.of(context).pop(true);
       } else {
         final ok = await widget.notifier.unlockLockedFolder(pin);
-        if (!mounted) return;
+        if (!mounted || attempt != _attemptId) return;
         if (ok) {
+          TextInput.finishAutofillContext(shouldSave: true);
           Navigator.of(context).pop(true);
         } else {
           setState(() {
@@ -90,7 +124,7 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
         }
       }
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || attempt != _attemptId) return;
       setState(() {
         _busy = false;
         _errorText = ohFriendlyErrorMessage(e);
@@ -104,35 +138,63 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
     return AlertDialog(
       title: Text(isConfigured ? 'Unlock Vault' : 'Set Vault PIN'),
       content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              key: const Key('lock_dialog_pin_field'),
-              controller: _pinCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'PIN'),
-            ),
-            if (!isConfigured) ...[
-              const SizedBox(height: OhSpacing.sm),
+        child: AutofillGroup(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
               TextField(
-                key: const Key('lock_dialog_confirm_field'),
-                controller: _confirmCtrl,
+                key: const Key('lock_dialog_pin_field'),
+                controller: _pinCtrl,
                 obscureText: true,
-                decoration: const InputDecoration(labelText: 'Confirm PIN'),
+                autocorrect: false,
+                enableSuggestions: false,
+                keyboardType: TextInputType.visiblePassword,
+                autofillHints: isConfigured
+                    ? const [AutofillHints.password]
+                    : const [AutofillHints.newPassword],
+                textInputAction: isConfigured
+                    ? TextInputAction.done
+                    : TextInputAction.next,
+                decoration: InputDecoration(
+                  labelText: isConfigured ? 'PIN or passphrase' : 'PIN or passphrase',
+                ),
+                onSubmitted: isConfigured ? (_) => _submit() : null,
               ),
+              if (!isConfigured) ...[
+                const SizedBox(height: OhSpacing.sm),
+                TextField(
+                  key: const Key('lock_dialog_confirm_field'),
+                  controller: _confirmCtrl,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  keyboardType: TextInputType.visiblePassword,
+                  autofillHints: const [AutofillHints.newPassword],
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirm PIN or passphrase',
+                  ),
+                  onSubmitted: (_) => _submit(),
+                ),
+                const SizedBox(height: OhSpacing.xs),
+                Text(
+                  'Short PINs are quick to type; 12+ chars resists offline cracking.',
+                  key: const Key('lock_dialog_passphrase_hint'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              if (_errorText != null) ...[
+                const SizedBox(height: OhSpacing.xs),
+                Text(
+                  _errorText!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: OhColorRoles.of(context).urgency,
+                      ),
+                ),
+              ],
             ],
-            if (_errorText != null) ...[
-              const SizedBox(height: OhSpacing.xs),
-              Text(
-                _errorText!,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: OhColorRoles.of(context).urgency,
-                    ),
-              ),
-            ],
-          ],
+          ),
         ),
       ),
       actions: [
@@ -169,7 +231,8 @@ class LockedFolderScreen extends ConsumerStatefulWidget {
   ConsumerState<LockedFolderScreen> createState() => _LockedFolderScreenState();
 }
 
-class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
+class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _pinCtrl = TextEditingController();
   final TextEditingController _confirmCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
@@ -182,17 +245,46 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
   String _searchQuery = '';
   bool _favoritesOnly = false;
   bool _busy = false;
+  int _authAttemptId = 0;
   String? _errorText;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _lockedService = ref.read(lucidaLockedFolderServiceProvider);
     _notifier = ref.read(lucidaProvider.notifier);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      // Invalidate any in-flight unlock/setup attempt so reopening never lands
+      // in a stuck busy/soft-locked gate.
+      _authAttemptId++;
+      if (_busy && mounted) {
+        setState(() {
+          _busy = false;
+          _errorText = null;
+        });
+      }
+    } else if (state == AppLifecycleState.resumed && mounted) {
+      _notifier.refreshLockedFolderState();
+      if (_busy && !_lockedService.isUnlocked) {
+        setState(() {
+          _busy = false;
+          _errorText = null;
+        });
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _authAttemptId++;
     _pinCtrl.dispose();
     _confirmCtrl.dispose();
     _searchCtrl.dispose();
@@ -224,20 +316,23 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
       setState(() => _errorText = 'PINs do not match.');
       return;
     }
+    final attempt = ++_authAttemptId;
     setState(() {
       _busy = true;
       _errorText = null;
     });
     try {
       await _notifier.setupLockedFolderPassphrase(pin);
+      if (!mounted || attempt != _authAttemptId) return;
+      TextInput.finishAutofillContext(shouldSave: true);
       _pinCtrl.clear();
       _confirmCtrl.clear();
     } on Object catch (e) {
-      if (mounted) {
+      if (mounted && attempt == _authAttemptId) {
         setState(() => _errorText = ohFriendlyErrorMessage(e));
       }
     } finally {
-      if (mounted) {
+      if (mounted && attempt == _authAttemptId) {
         setState(() => _busy = false);
       }
     }
@@ -249,36 +344,40 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
       setState(() => _errorText = 'Enter your PIN.');
       return;
     }
+    final attempt = ++_authAttemptId;
     setState(() {
       _busy = true;
       _errorText = null;
     });
     try {
       final ok = await _notifier.unlockLockedFolder(pin);
-      if (!mounted) return;
+      if (!mounted || attempt != _authAttemptId) return;
       if (ok) {
+        TextInput.finishAutofillContext(shouldSave: true);
         _pinCtrl.clear();
       } else {
         setState(() => _errorText = 'Incorrect PIN.');
       }
     } on Object catch (e) {
-      if (mounted) {
+      if (mounted && attempt == _authAttemptId) {
         setState(() => _errorText = ohFriendlyErrorMessage(e));
       }
     } finally {
-      if (mounted) {
+      if (mounted && attempt == _authAttemptId) {
         setState(() => _busy = false);
       }
     }
   }
 
   void _lockNow() {
+    _authAttemptId++;
     _undoController.dismiss();
     _notifier.lockLockedFolder();
     _pinCtrl.clear();
     _confirmCtrl.clear();
     _searchCtrl.clear();
     setState(() {
+      _busy = false;
       _selectedFolder = null;
       _searchQuery = '';
       _favoritesOnly = false;
@@ -435,6 +534,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
           assets: assets,
           memoryBytesById: state.lockedDecryptedBytes,
           loadBytes: _lockedService.getDecryptedBytes,
+          lockedService: _lockedService,
           isLockedVault: true,
           onOpenAsset: (asset) => _openLockedDetail(asset.id),
         ),
@@ -503,8 +603,8 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
       key: gridKey,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
-        mainAxisSpacing: 3,
-        crossAxisSpacing: 3,
+        mainAxisSpacing: 2,
+        crossAxisSpacing: 2,
         childAspectRatio: 1.0,
       ),
       delegate: SliverChildBuilderDelegate(
@@ -682,60 +782,90 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
             ),
           ],
           const SizedBox(height: OhSpacing.lg),
-          TextField(
-            key: Key(
-              configured
-                  ? 'locked_unlock_pin_field'
-                  : 'locked_setup_pin_field',
+          AutofillGroup(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  key: Key(
+                    configured
+                        ? 'locked_unlock_pin_field'
+                        : 'locked_setup_pin_field',
+                  ),
+                  controller: _pinCtrl,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  keyboardType: TextInputType.visiblePassword,
+                  autofillHints: configured
+                      ? const [AutofillHints.password]
+                      : const [AutofillHints.newPassword],
+                  textInputAction: configured
+                      ? TextInputAction.done
+                      : TextInputAction.next,
+                  decoration: InputDecoration(
+                    labelText: configured
+                        ? 'PIN or passphrase'
+                        : 'Create PIN or passphrase',
+                  ),
+                  onSubmitted: (_) =>
+                      configured ? _handleUnlock() : _handleSetup(),
+                ),
+                if (!configured) ...[
+                  const SizedBox(height: OhSpacing.sm),
+                  TextField(
+                    key: const Key('locked_setup_confirm_field'),
+                    controller: _confirmCtrl,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    keyboardType: TextInputType.visiblePassword,
+                    autofillHints: const [AutofillHints.newPassword],
+                    textInputAction: TextInputAction.done,
+                    decoration: const InputDecoration(
+                      labelText: 'Confirm PIN or passphrase',
+                    ),
+                    onSubmitted: (_) => _handleSetup(),
+                  ),
+                  const SizedBox(height: OhSpacing.xs),
+                  Text(
+                    'Short PINs are quick to type; 12+ chars resists offline cracking.',
+                    key: const Key('vault_passphrase_hint'),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+                if (_errorText != null) ...[
+                  const SizedBox(height: OhSpacing.sm),
+                  Text(
+                    _errorText!,
+                    key: const Key('locked_unlock_error'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: roles.urgency,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: OhSpacing.md),
+                FilledButton.icon(
+                  key: Key(
+                    configured
+                        ? 'locked_unlock_submit_button'
+                        : 'locked_setup_submit_button',
+                  ),
+                  onPressed: _busy
+                      ? null
+                      : (configured ? _handleUnlock : _handleSetup),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  icon: Icon(
+                    configured
+                        ? Icons.lock_open_outlined
+                        : Icons.shield_outlined,
+                  ),
+                  label: Text(configured ? 'Unlock' : 'Set PIN'),
+                ),
+              ],
             ),
-            controller: _pinCtrl,
-            obscureText: true,
-            decoration: InputDecoration(
-              labelText: configured ? 'PIN' : 'Create PIN',
-            ),
-            onSubmitted: (_) => configured ? _handleUnlock() : _handleSetup(),
-          ),
-          if (!configured) ...[
-            const SizedBox(height: OhSpacing.sm),
-            TextField(
-              key: const Key('locked_setup_confirm_field'),
-              controller: _confirmCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Confirm PIN',
-              ),
-              onSubmitted: (_) => _handleSetup(),
-            ),
-          ],
-          if (_errorText != null) ...[
-            const SizedBox(height: OhSpacing.sm),
-            Text(
-              _errorText!,
-              key: const Key('locked_unlock_error'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: roles.urgency,
-              ),
-            ),
-          ],
-          const SizedBox(height: OhSpacing.md),
-          FilledButton.icon(
-            key: Key(
-              configured
-                  ? 'locked_unlock_submit_button'
-                  : 'locked_setup_submit_button',
-            ),
-            onPressed: _busy
-                ? null
-                : (configured ? _handleUnlock : _handleSetup),
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(48, 48),
-            ),
-            icon: Icon(
-              configured
-                  ? Icons.lock_open_outlined
-                  : Icons.shield_outlined,
-            ),
-            label: Text(configured ? 'Unlock' : 'Set PIN'),
           ),
         ],
       ),
@@ -772,15 +902,18 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
       children: [
         Expanded(
           child: OhPage(
+            padding: EdgeInsets.zero,
             child: CustomScrollView(
               key: const Key('locked_unlocked_list_view'),
               cacheExtent: 100,
               slivers: [
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.only(
-                      top: OhSpacing.xs,
-                      bottom: OhSpacing.sm,
+                    padding: const EdgeInsets.fromLTRB(
+                      OhSpacing.md,
+                      OhSpacing.xs,
+                      OhSpacing.md,
+                      OhSpacing.sm,
                     ),
                     child: SegmentedButton<_LockedSubView>(
                       showSelectedIcon: false,
@@ -842,7 +975,12 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                   if (folders.isNotEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.only(bottom: OhSpacing.xs),
+                        padding: const EdgeInsets.fromLTRB(
+                          OhSpacing.md,
+                          0,
+                          OhSpacing.md,
+                          OhSpacing.xs,
+                        ),
                         child: SingleChildScrollView(
                           key: const Key('locked_folder_filter_row'),
                           scrollDirection: Axis.horizontal,
@@ -883,7 +1021,12 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
 
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(bottom: OhSpacing.sm),
+                      padding: const EdgeInsets.fromLTRB(
+                        OhSpacing.md,
+                        0,
+                        OhSpacing.md,
+                        OhSpacing.sm,
+                      ),
                       child: Row(
                         children: [
                           Expanded(
@@ -948,9 +1091,11 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                     for (var sIdx = 0; sIdx < folderSections.length; sIdx++) ...[
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.only(
-                            top: OhSpacing.sm,
-                            bottom: OhSpacing.xs,
+                          padding: const EdgeInsets.fromLTRB(
+                            OhSpacing.md,
+                            OhSpacing.sm,
+                            OhSpacing.md,
+                            OhSpacing.xs,
                           ),
                           child: Text(
                             folderSections[sIdx].folder,
@@ -1023,7 +1168,12 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                         );
                         if (coverEntry == null) return const SizedBox.shrink();
                         return Padding(
-                          padding: const EdgeInsets.only(bottom: OhSpacing.sm),
+                          padding: const EdgeInsets.fromLTRB(
+                            OhSpacing.md,
+                            0,
+                            OhSpacing.md,
+                            OhSpacing.sm,
+                          ),
                           child: Card(
                             key: Key('locked_reel_card_${reel.id}'),
                             clipBehavior: Clip.antiAlias,

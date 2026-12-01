@@ -578,11 +578,27 @@ class LucidaLibraryService {
   }) async {
     final now = _clock.now().toUtc();
     final captured = (capturedAt ?? now).toUtc();
-    final bytes =
-        fileBytes ?? await _storage.readSourceFileBytes(sourcePath) ?? Uint8List(0);
-    final hash = bytes.isNotEmpty
-        ? await computeSha256Async(bytes)
-        : computeSha256(Uint8List.fromList(utf8.encode(sourcePath)));
+
+    // Stream SHA-256 and byte length directly from disk when backed by a real
+    // File so importing large multi-hundred-MB videos stays strictly O(1) RAM.
+    final diskFile =
+        fileBytes == null ? await _storage.resolveSourceFile(sourcePath) : null;
+    Uint8List? inMemoryBytes = fileBytes;
+    final int byteSize;
+    final String hash;
+    if (diskFile != null) {
+      byteSize = await diskFile.length();
+      hash = byteSize > 0
+          ? (await sha256.bind(diskFile.openRead()).first).toString()
+          : computeSha256(Uint8List.fromList(utf8.encode(sourcePath)));
+    } else {
+      inMemoryBytes ??=
+          await _storage.readSourceFileBytes(sourcePath) ?? Uint8List(0);
+      byteSize = inMemoryBytes.length;
+      hash = inMemoryBytes.isNotEmpty
+          ? await computeSha256Async(inMemoryBytes)
+          : computeSha256(Uint8List.fromList(utf8.encode(sourcePath)));
+    }
 
     // O(1) SHA-256 content-addressed duplicate check across active catalog.
     final dupId = _hashToAssetId[hash];
@@ -618,17 +634,35 @@ class LucidaLibraryService {
             ? 'photo.jpg'
             : p.basename(sourcePath);
         final relativePath = '$yyyy/$mm/${shortHash}_$baseName';
-        managedVaultPath = await _storage.writeManagedOriginal(
-          relativePath,
-          bytes,
-        );
+        if (diskFile != null) {
+          managedVaultPath = await _storage.writeManagedOriginalFromStream(
+            relativePath,
+            byteSize,
+            diskFile.openRead(),
+          );
+        } else {
+          managedVaultPath = await _storage.writeManagedOriginal(
+            relativePath,
+            inMemoryBytes ?? Uint8List(0),
+          );
+        }
         effectiveSourcePath = managedVaultPath;
       }
     }
 
     final folderPath = p.dirname(effectiveSourcePath);
+    final rawFolderBase =
+        folderPath == '.' || folderPath == '/' ? '' : p.basename(folderPath);
+    final lowerFolderPath = folderPath.toLowerCase();
+    final isPickerOrCacheFolder =
+        lowerFolderPath.contains('/cache/file_picker') ||
+        lowerFolderPath.contains('\\cache\\file_picker') ||
+        lowerFolderPath.contains('/file_picker') ||
+        RegExp(r'^\d+$').hasMatch(rawFolderBase);
     final folderName =
-        folderPath == '.' || folderPath == '/' ? 'Library' : p.basename(folderPath);
+        (rawFolderBase.isEmpty || isPickerOrCacheFolder)
+            ? 'Library'
+            : rawFolderBase;
     final fileName = p.basename(effectiveSourcePath);
     _indexedFolders.add(folderPath);
 
@@ -637,7 +671,7 @@ class LucidaLibraryService {
       sourcePath: effectiveSourcePath,
       folderName: folderName,
       fileName: fileName,
-      byteSize: bytes.length,
+      byteSize: byteSize,
       sha256Hex: hash,
       capturedAt: captured,
       importedAt: now,
@@ -689,7 +723,7 @@ class LucidaLibraryService {
     );
 
     if (_localMlEnabled) {
-      asset = _runLocalMlOnAsset(asset, bytes);
+      asset = _runLocalMlOnAsset(asset, inMemoryBytes);
     }
 
     _assets[asset.id] = asset;

@@ -471,6 +471,11 @@ class LucidaNotifier extends Notifier<LucidaState> {
   /// Never runs blocking synchronous I/O or full disk scans; simply ensures
   /// startup initialization completed cleanly if interrupted before finishing.
   void handleAppResumed() {
+    final lockedSvc = ref.read(lucidaLockedFolderServiceProvider);
+    if (state.lockedFolderUnlocked != lockedSvc.isUnlocked ||
+        state.lockedFolderConfigured != lockedSvc.isConfigured) {
+      _syncLockedFolderOnly(clearError: true);
+    }
     if (!state.isInitialized || state.error != null) {
       unawaited(initialize());
     }

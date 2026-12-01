@@ -39,6 +39,7 @@ class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private val videoSessions = mutableMapOf<Long, LucidaVideoTextureSession>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val mediaPrepareExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val mediaReleaseExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val lifecycleEpoch = AtomicInteger(0)
 
@@ -117,8 +118,6 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun enqueueThumbnailTask(task: CancellableThumbnailTask) {
-        // Trim oldest queued tasks when scrolling rapidly so the native queue
-        // stays small and LIFO-prioritized.
         while (thumbnailQueue.size >= MAX_QUEUED_THUMBNAIL_TASKS) {
             val stale = thumbnailQueue.pollLast() ?: break
             if (stale is CancellableThumbnailTask) {
@@ -147,7 +146,9 @@ class MainActivity : FlutterActivity() {
                         val session = LucidaVideoTextureSession(
                             textureRegistry = textureRegistry,
                             params = params,
+                            prepareExecutor = mediaPrepareExecutor,
                             releaseExecutor = mediaReleaseExecutor,
+                            mainHandler = mainHandler,
                         )
                         if (!session.start(startPaused = activityPaused)) {
                             session.dispose()
@@ -205,17 +206,26 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
+                    "disposeLockedSessions" -> {
+                        releaseLockedVideoSessions()
+                        result.success(null)
+                    }
                     "extractVideoKeyFrame" -> {
                         @Suppress("UNCHECKED_CAST")
                         val args = call.arguments as? Map<String, Any?> ?: emptyMap()
                         val sourcePath = args["sourcePath"] as? String
                         val videoBytes = (args["videoBytes"] as? ByteArray)?.copyOf()
-                        val maxWidth = ((args["maxWidth"] as? Number)?.toInt() ?: 320).coerceIn(64, 960)
+                        val ksl3FilePath = args["ksl3FilePath"] as? String
+                        val ksl3Key = (args["ksl3Key"] as? ByteArray)?.copyOf()
+                        val ksl3AssetId = args["ksl3AssetId"] as? String
+                        val maxWidth =
+                            ((args["maxWidth"] as? Number)?.toInt() ?: 320).coerceIn(64, 960)
                         val epochAtEnqueue = lifecycleEpoch.get()
                         val replied = AtomicBoolean(false)
 
                         if (activityPaused || !engineAttached) {
                             videoBytes?.fill(0)
+                            ksl3Key?.fill(0)
                             replyOnce(replied, result, null)
                             return@setMethodCallHandler
                         }
@@ -230,13 +240,17 @@ class MainActivity : FlutterActivity() {
                                             lifecycleEpoch.get() == epochAtEnqueue
                                         ) {
                                             jpeg = extractVideoKeyFrameBytes(
-                                                sourcePath,
-                                                videoBytes,
-                                                maxWidth,
+                                                sourcePath = sourcePath,
+                                                videoBytes = videoBytes,
+                                                ksl3FilePath = ksl3FilePath,
+                                                ksl3Key = ksl3Key,
+                                                ksl3AssetId = ksl3AssetId,
+                                                maxWidth = maxWidth,
                                             )
                                         }
                                     } finally {
                                         videoBytes?.fill(0)
+                                        ksl3Key?.fill(0)
                                     }
                                     mainHandler.post {
                                         replyOnce(replied, result, jpeg)
@@ -244,6 +258,7 @@ class MainActivity : FlutterActivity() {
                                 },
                                 onDrop = {
                                     videoBytes?.fill(0)
+                                    ksl3Key?.fill(0)
                                     mainHandler.post {
                                         replyOnce(replied, result, null)
                                     }
@@ -335,8 +350,18 @@ class MainActivity : FlutterActivity() {
         pendingPermissionResult = null
         releaseAllVideoSessions()
         thumbnailExecutor.shutdownNow()
+        mediaPrepareExecutor.shutdownNow()
         mediaReleaseExecutor.shutdown()
         super.onDestroy()
+    }
+
+    private fun releaseLockedVideoSessions() {
+        val lockedIds = videoSessions.entries
+            .filter { it.value.isLocked }
+            .map { it.key }
+        for (id in lockedIds) {
+            videoSessions.remove(id)?.dispose()
+        }
     }
 
     private fun releaseAllVideoSessions() {
@@ -350,14 +375,29 @@ class MainActivity : FlutterActivity() {
     private fun extractVideoKeyFrameBytes(
         sourcePath: String?,
         videoBytes: ByteArray?,
+        ksl3FilePath: String?,
+        ksl3Key: ByteArray?,
+        ksl3AssetId: String?,
         maxWidth: Int,
     ): ByteArray? {
         val retriever = MediaMetadataRetriever()
-        var ds: ByteArrayMediaDataSource? = null
+        var ds: MediaDataSource? = null
         var bitmap: Bitmap? = null
         try {
-            if (videoBytes != null && videoBytes.isNotEmpty()) {
-                ds = ByteArrayMediaDataSource(videoBytes.copyOf())
+            if (!ksl3FilePath.isNullOrEmpty() &&
+                ksl3Key != null &&
+                ksl3Key.size == 32 &&
+                !ksl3AssetId.isNullOrEmpty() &&
+                File(ksl3FilePath).exists()
+            ) {
+                ds = ChunkedAeadMediaDataSource(
+                    filePath = ksl3FilePath,
+                    keyBytes = ksl3Key,
+                    assetId = ksl3AssetId,
+                )
+                retriever.setDataSource(ds)
+            } else if (videoBytes != null && videoBytes.isNotEmpty()) {
+                ds = ByteArrayMediaDataSource(videoBytes)
                 retriever.setDataSource(ds)
             } else if (!sourcePath.isNullOrEmpty() && File(sourcePath).exists()) {
                 retriever.setDataSource(sourcePath)
@@ -455,26 +495,60 @@ private class ByteArrayMediaDataSource(
 private class LucidaVideoTextureSession(
     textureRegistry: TextureRegistry,
     params: Map<String, Any?>,
+    private val prepareExecutor: ExecutorService,
     private val releaseExecutor: ExecutorService,
+    private val mainHandler: Handler,
 ) {
     private val textureEntry: TextureRegistry.SurfaceTextureEntry =
         textureRegistry.createSurfaceTexture()
     val textureId: Long = textureEntry.id()
+    val isLocked: Boolean = (params["isLocked"] as? Boolean) ?: false
 
     private val sourcePath: String? = params["sourcePath"] as? String
-    private val videoBytes: ByteArray? = (params["videoBytes"] as? ByteArray)?.copyOf()
-    private val autoPlay: Boolean = (params["autoPlay"] as? Boolean) ?: true
-    private var isMuted: Boolean = (params["muted"] as? Boolean) ?: true
+    private val streamUrl: String? = params["streamUrl"] as? String
+    private val ksl3FilePath: String? = params["ksl3FilePath"] as? String
+    private var ksl3Key: ByteArray? = (params["ksl3Key"] as? ByteArray)?.copyOf()
+    private val ksl3AssetId: String? = params["ksl3AssetId"] as? String
+    private var videoBytes: ByteArray? = (params["videoBytes"] as? ByteArray)?.copyOf()
+
     private val looping: Boolean = (params["looping"] as? Boolean) ?: true
+    private val stateLock = Any()
+
+    @Volatile
+    private var desiredPlaying: Boolean = (params["autoPlay"] as? Boolean) ?: true
+
+    @Volatile
+    private var isMuted: Boolean = (params["muted"] as? Boolean) ?: true
+
+    @Volatile
+    private var pendingSeekMs: Int? = null
 
     private var mediaPlayer: MediaPlayer? = null
     private var surface: Surface? = null
-    private var dataSource: ByteArrayMediaDataSource? = null
+    private var dataSource: MediaDataSource? = null
+
+    @Volatile
     private var prepared = false
+
+    @Volatile
+    private var hasError = false
+
+    @Volatile
+    private var lastErrorCode = 0
+
+    @Volatile
     private var disposed = false
+
+    @Volatile
     private var pausedByLifecycle = false
+
+    @Volatile
     private var wasPlayingBeforeLifecyclePause = false
+
+    @Volatile
     private var rawWidth = 0
+
+    @Volatile
     private var rawHeight = 0
 
     val displayWidth: Int
@@ -483,39 +557,107 @@ private class LucidaVideoTextureSession(
     val displayHeight: Int
         get() = rawHeight
 
+    private fun hasValidSource(): Boolean {
+        val key = synchronized(stateLock) { ksl3Key }
+        if (!ksl3FilePath.isNullOrEmpty() &&
+            key != null &&
+            key.size == 32 &&
+            !ksl3AssetId.isNullOrEmpty() &&
+            File(ksl3FilePath).exists()
+        ) {
+            return true
+        }
+        if (!streamUrl.isNullOrEmpty()) return true
+        val bytes = synchronized(stateLock) { videoBytes }
+        if (bytes != null && bytes.isNotEmpty()) return true
+        return !sourcePath.isNullOrEmpty() && File(sourcePath).exists()
+    }
+
     fun start(startPaused: Boolean = false): Boolean {
-        if (disposed) return false
+        if (disposed || !hasValidSource()) return false
         pausedByLifecycle = startPaused
 
         val st = textureEntry.surfaceTexture()
         val boundSurface = Surface(st)
-        surface = boundSurface
+        synchronized(stateLock) {
+            if (disposed) {
+                boundSurface.release()
+                return false
+            }
+            surface = boundSurface
+        }
+
+        // Set up MediaDataSource and MediaPlayer off the main UI thread so
+        // probing MP4 headers / moov atoms never causes frame drops or ANRs.
+        try {
+            prepareExecutor.execute {
+                prepareOnWorker(boundSurface)
+            }
+        } catch (_: RejectedExecutionException) {
+            hasError = true
+            return false
+        }
+        return true
+    }
+
+    private fun prepareOnWorker(boundSurface: Surface) {
+        val localKey: ByteArray?
+        val ownedBytes: ByteArray?
+        synchronized(stateLock) {
+            if (disposed) return
+            localKey = ksl3Key
+            ksl3Key = null
+            ownedBytes = videoBytes
+            videoBytes = null
+        }
 
         val mp = MediaPlayer()
-        return try {
+        var createdDs: MediaDataSource? = null
+        try {
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .build(),
             )
-            if (videoBytes != null && videoBytes.isNotEmpty()) {
-                val ds = ByteArrayMediaDataSource(videoBytes.copyOf())
-                dataSource = ds
-                mp.setDataSource(ds)
+
+            if (!ksl3FilePath.isNullOrEmpty() &&
+                localKey != null &&
+                localKey.size == 32 &&
+                !ksl3AssetId.isNullOrEmpty()
+            ) {
+                createdDs = ChunkedAeadMediaDataSource(
+                    filePath = ksl3FilePath,
+                    keyBytes = localKey,
+                    assetId = ksl3AssetId,
+                )
+                mp.setDataSource(createdDs)
+            } else if (!streamUrl.isNullOrEmpty()) {
+                mp.setDataSource(streamUrl)
+            } else if (ownedBytes != null && ownedBytes.isNotEmpty()) {
+                createdDs = ByteArrayMediaDataSource(ownedBytes)
+                mp.setDataSource(createdDs)
             } else if (!sourcePath.isNullOrEmpty() && File(sourcePath).exists()) {
                 mp.setDataSource(sourcePath)
             } else {
-                mp.release()
-                return false
+                hasError = true
+                releasePlayerAsync(mp, createdDs)
+                return
             }
-            mp.setSurface(boundSurface)
+
             mp.isLooping = looping
             mp.setOnVideoSizeChangedListener { _, w, h ->
                 if (!disposed && w > 0 && h > 0) {
                     rawWidth = w
                     rawHeight = h
-                    textureEntry.surfaceTexture().setDefaultBufferSize(w, h)
+                    mainHandler.post {
+                        if (!disposed) {
+                            try {
+                                textureEntry.surfaceTexture().setDefaultBufferSize(w, h)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                 }
             }
             mp.setOnPreparedListener { player ->
@@ -524,36 +666,70 @@ private class LucidaVideoTextureSession(
                     return@setOnPreparedListener
                 }
                 prepared = true
+                hasError = false
                 if (player.videoWidth > 0 && player.videoHeight > 0) {
                     rawWidth = player.videoWidth
                     rawHeight = player.videoHeight
-                    textureEntry.surfaceTexture().setDefaultBufferSize(rawWidth, rawHeight)
+                    try {
+                        textureEntry.surfaceTexture().setDefaultBufferSize(rawWidth, rawHeight)
+                    } catch (_: Exception) {
+                    }
                 }
                 applyVolume()
-                if (autoPlay && !pausedByLifecycle) {
-                    player.start()
-                } else if (autoPlay && pausedByLifecycle) {
+                val seekTarget = pendingSeekMs
+                pendingSeekMs = null
+                if (seekTarget != null) {
+                    try {
+                        player.seekTo(seekTarget.coerceAtLeast(0))
+                    } catch (_: IllegalStateException) {
+                    }
+                }
+                if (desiredPlaying && !pausedByLifecycle) {
+                    try {
+                        player.start()
+                    } catch (_: IllegalStateException) {
+                    }
+                } else if (desiredPlaying && pausedByLifecycle) {
                     wasPlayingBeforeLifecyclePause = true
                 }
             }
-            mp.setOnErrorListener { _, _, _ ->
+            mp.setOnErrorListener { _, what, _ ->
                 prepared = false
+                hasError = true
+                lastErrorCode = what
                 true
             }
-            mediaPlayer = mp
+
+            synchronized(stateLock) {
+                if (disposed || surface !== boundSurface) {
+                    releasePlayerAsync(mp, createdDs)
+                    return
+                }
+                dataSource = createdDs
+                mediaPlayer = mp
+                mp.setSurface(boundSurface)
+            }
             mp.prepareAsync()
-            true
         } catch (_: Exception) {
-            releasePlayerAsync(mp, dataSource)
-            dataSource = null
-            false
+            hasError = true
+            prepared = false
+            synchronized(stateLock) {
+                if (mediaPlayer === mp) mediaPlayer = null
+                if (dataSource === createdDs) dataSource = null
+            }
+            releasePlayerAsync(mp, createdDs)
+        } finally {
+            localKey?.fill(0)
+            if (createdDs == null) {
+                ownedBytes?.fill(0)
+            }
         }
     }
 
     fun pauseForLifecycle() {
         if (disposed) return
         pausedByLifecycle = true
-        val mp = mediaPlayer ?: return
+        val mp = synchronized(stateLock) { mediaPlayer } ?: return
         if (!prepared) return
         try {
             if (mp.isPlaying) {
@@ -567,10 +743,10 @@ private class LucidaVideoTextureSession(
     fun resumeForLifecycle() {
         if (disposed) return
         pausedByLifecycle = false
-        if (!wasPlayingBeforeLifecyclePause) return
+        if (!wasPlayingBeforeLifecyclePause && !desiredPlaying) return
         wasPlayingBeforeLifecyclePause = false
-        val mp = mediaPlayer ?: return
-        if (!prepared) return
+        val mp = synchronized(stateLock) { mediaPlayer } ?: return
+        if (!prepared || !desiredPlaying) return
         try {
             if (!mp.isPlaying) {
                 mp.start()
@@ -585,13 +761,16 @@ private class LucidaVideoTextureSession(
     }
 
     fun setPlaying(play: Boolean) {
-        val mp = mediaPlayer ?: return
+        desiredPlaying = play
+        if (!play) {
+            wasPlayingBeforeLifecyclePause = false
+        }
+        val mp = synchronized(stateLock) { mediaPlayer } ?: return
         if (!prepared || disposed) return
         try {
             if (play && !mp.isPlaying && !pausedByLifecycle) {
                 mp.start()
             } else if (!play && mp.isPlaying) {
-                wasPlayingBeforeLifecyclePause = false
                 mp.pause()
             }
         } catch (_: IllegalStateException) {
@@ -599,16 +778,24 @@ private class LucidaVideoTextureSession(
     }
 
     fun seekTo(positionMs: Int) {
-        val mp = mediaPlayer ?: return
-        if (!prepared || disposed) return
+        val target = positionMs.coerceAtLeast(0)
+        val mp = synchronized(stateLock) { mediaPlayer }
+        if (mp == null || !prepared || disposed) {
+            pendingSeekMs = target
+            return
+        }
         try {
-            mp.seekTo(positionMs.coerceAtLeast(0))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                mp.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST_SYNC)
+            } else {
+                mp.seekTo(target)
+            }
         } catch (_: IllegalStateException) {
         }
     }
 
     fun playbackState(): Map<String, Any> {
-        val mp = mediaPlayer
+        val mp = synchronized(stateLock) { mediaPlayer }
         return if (mp != null && prepared && !disposed) {
             val playing = try {
                 mp.isPlaying
@@ -633,34 +820,44 @@ private class LucidaVideoTextureSession(
                 "videoWidth" to displayWidth,
                 "videoHeight" to displayHeight,
                 "prepared" to true,
+                "hasError" to false,
+                "errorCode" to 0,
             )
         } else {
             mapOf(
                 "isPlaying" to false,
-                "positionMs" to 0,
+                "positionMs" to (pendingSeekMs ?: 0),
                 "durationMs" to 0,
                 "muted" to isMuted,
                 "videoWidth" to displayWidth,
                 "videoHeight" to displayHeight,
                 "prepared" to false,
+                "hasError" to hasError,
+                "errorCode" to lastErrorCode,
             )
         }
     }
 
     private fun applyVolume() {
         val vol = if (isMuted) 0f else 1f
+        val mp = synchronized(stateLock) { mediaPlayer } ?: return
+        if (!prepared || disposed) return
         try {
-            mediaPlayer?.setVolume(vol, vol)
+            mp.setVolume(vol, vol)
         } catch (_: IllegalStateException) {
         }
     }
 
     private fun releasePlayerAsync(
         player: MediaPlayer?,
-        ds: ByteArrayMediaDataSource?,
+        ds: MediaDataSource?,
     ) {
         if (player == null && ds == null) return
         val cleanup = Runnable {
+            try {
+                player?.setSurface(null)
+            } catch (_: Exception) {
+            }
             try {
                 player?.stop()
             } catch (_: Exception) {
@@ -682,29 +879,42 @@ private class LucidaVideoTextureSession(
     }
 
     fun dispose() {
-        if (disposed) return
-        disposed = true
-        prepared = false
-        pausedByLifecycle = true
-        wasPlayingBeforeLifecyclePause = false
-        val player = mediaPlayer
-        mediaPlayer = null
-        val ds = dataSource
-        dataSource = null
+        val player: MediaPlayer?
+        val ds: MediaDataSource?
+        val surf: Surface?
+        val pendingKey: ByteArray?
+        val pendingBytes: ByteArray?
+        synchronized(stateLock) {
+            if (disposed) return
+            disposed = true
+            prepared = false
+            pausedByLifecycle = true
+            wasPlayingBeforeLifecyclePause = false
+            player = mediaPlayer
+            mediaPlayer = null
+            ds = dataSource
+            dataSource = null
+            surf = surface
+            surface = null
+            pendingKey = ksl3Key
+            ksl3Key = null
+            pendingBytes = videoBytes
+            videoBytes = null
+        }
+        pendingKey?.fill(0)
+        pendingBytes?.fill(0)
         try {
             player?.setSurface(null)
         } catch (_: Exception) {
         }
         try {
-            surface?.release()
+            surf?.release()
         } catch (_: Exception) {
         }
-        surface = null
         try {
             textureEntry.release()
         } catch (_: Exception) {
         }
-        videoBytes?.fill(0)
         releasePlayerAsync(player, ds)
     }
 }

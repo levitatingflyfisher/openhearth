@@ -392,6 +392,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             onLoadSamples: _loadExamples,
                           )
                         : OhPage(
+                            padding: EdgeInsets.zero,
                             child: CustomScrollView(
                               key: const Key('library_scroll_view'),
                               slivers: [
@@ -400,9 +401,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                     !_sampleBannerDismissed)
                                   SliverToBoxAdapter(
                                     child: Padding(
-                                      padding: const EdgeInsets.only(
-                                        top: OhSpacing.sm,
-                                        bottom: OhSpacing.xs,
+                                      padding: const EdgeInsets.fromLTRB(
+                                        OhSpacing.md,
+                                        OhSpacing.sm,
+                                        OhSpacing.md,
+                                        OhSpacing.xs,
                                       ),
                                       child: _ExamplePhotosBanner(
                                         sampleCount: state.samplePhotoCount,
@@ -418,9 +421,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 if (state.throwbacks.isNotEmpty)
                                   SliverToBoxAdapter(
                                     child: Padding(
-                                      padding: const EdgeInsets.only(
-                                        top: OhSpacing.xs,
-                                        bottom: OhSpacing.xs,
+                                      padding: const EdgeInsets.fromLTRB(
+                                        OhSpacing.md,
+                                        OhSpacing.xs,
+                                        OhSpacing.md,
+                                        OhSpacing.xs,
                                       ),
                                       child: SingleChildScrollView(
                                         key: const Key('memories_strip'),
@@ -449,8 +454,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 // Compact single-line timeline zoom & burst stack toggle row
                                 SliverToBoxAdapter(
                                   child: Padding(
-                                    padding: const EdgeInsets.only(
-                                      bottom: OhSpacing.xs,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      OhSpacing.md,
+                                      0,
+                                      0,
+                                      OhSpacing.xs,
                                     ),
                                     child: SingleChildScrollView(
                                       scrollDirection: Axis.horizontal,
@@ -503,8 +511,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 // Compact single-line quick filter pills
                                 SliverToBoxAdapter(
                                   child: Padding(
-                                    padding: const EdgeInsets.only(
-                                      bottom: OhSpacing.xs,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      OhSpacing.md,
+                                      0,
+                                      0,
+                                      OhSpacing.xs,
                                     ),
                                     child: SingleChildScrollView(
                                       scrollDirection: Axis.horizontal,
@@ -590,9 +601,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                   for (final section in sections) ...[
                                     SliverToBoxAdapter(
                                       child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          top: OhSpacing.sm,
-                                          bottom: OhSpacing.xs,
+                                        padding: const EdgeInsets.fromLTRB(
+                                          OhSpacing.md,
+                                          OhSpacing.sm,
+                                          OhSpacing.md,
+                                          OhSpacing.xs,
                                         ),
                                         child: Text(
                                           section.title,
@@ -604,8 +617,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                       gridDelegate:
                                           const SliverGridDelegateWithFixedCrossAxisCount(
                                         crossAxisCount: 3,
-                                        mainAxisSpacing: 4,
-                                        crossAxisSpacing: 4,
+                                        mainAxisSpacing: 2,
+                                        crossAxisSpacing: 2,
                                         childAspectRatio: 1.0,
                                       ),
                                       delegate: SliverChildBuilderDelegate(

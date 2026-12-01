@@ -308,6 +308,104 @@ class VideoThumbnailCache {
     }
   }
 
+  /// Extracts a key-frame JPEG directly from a local unencrypted video file
+  /// path (used once at lock/seal time to generate a tiny `.lcthumb` sidecar).
+  Future<Uint8List?> extractKeyFrameFromFile(
+    String sourcePath, {
+    int maxWidth = 320,
+  }) async {
+    if (sourcePath.isEmpty) return null;
+    final override = extractorOverrideForTest;
+    if (override != null) {
+      return override(
+        sourcePath: sourcePath,
+        videoBytes: null,
+        maxWidth: maxWidth,
+      );
+    }
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<Uint8List>(
+        'extractVideoKeyFrame',
+        <String, Object?>{
+          'sourcePath': sourcePath,
+          'videoBytes': null,
+          'maxWidth': maxWidth,
+        },
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Extracts a key-frame JPEG directly from a `KSL3` chunked AEAD video file
+  /// on disk via native Android `ChunkedAeadMediaDataSource` in O(1) RAM
+  /// without ever decrypting the full video into Dart memory.
+  Future<Uint8List?> extractKeyFrameFromKsl3File({
+    required String ksl3FilePath,
+    required Uint8List keyBytes,
+    required String assetId,
+    int maxWidth = 320,
+  }) async {
+    if (ksl3FilePath.isEmpty || keyBytes.length != 32) return null;
+    final override = extractorOverrideForTest;
+    if (override != null) {
+      return override(
+        sourcePath: ksl3FilePath,
+        videoBytes: null,
+        maxWidth: maxWidth,
+      );
+    }
+    if (kIsWeb || !Platform.isAndroid) return null;
+    final keyCopy = Uint8List.fromList(keyBytes);
+    try {
+      return await _channel.invokeMethod<Uint8List>(
+        'extractVideoKeyFrame',
+        <String, Object?>{
+          'ksl3FilePath': ksl3FilePath,
+          'ksl3Key': keyCopy,
+          'ksl3AssetId': assetId,
+          'maxWidth': maxWidth,
+        },
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } finally {
+      _zeroize(keyCopy);
+    }
+  }
+
+  /// Inserts a decrypted locked-vault video thumbnail into the bounded LRU
+  /// cache so subsequent grid builds render synchronously and [evictLockedEntries]
+  /// zeroizes it immediately on lock.
+  void putLockedThumbnail(
+    String assetId,
+    Uint8List bytes, {
+    int maxWidth = 320,
+  }) {
+    if (bytes.isEmpty) return;
+    _put(
+      _cacheKey(assetId, maxWidth, true),
+      Uint8List.fromList(bytes),
+      isLocked: true,
+    );
+  }
+
+  /// Immediately disposes all locked-vault native Android video player
+  /// sessions (called on vault lock or app backgrounding).
+  static void disposeAllLockedNativeSessions() {
+    if (kIsWeb || !Platform.isAndroid) return;
+    unawaited(
+      _channel
+          .invokeMethod<void>('disposeLockedSessions')
+          .catchError((Object _) {}),
+    );
+  }
+
   /// Inserts a thumbnail directly (useful for tests and pre-warmed frames).
   @visibleForTesting
   void putForTest(

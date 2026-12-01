@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -14,7 +15,9 @@ import 'package:uuid/uuid.dart';
 
 import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
+import 'chunked_vault_cipher.dart';
 import 'library_storage.dart';
+import 'vault_video_stream_server.dart';
 import 'video_thumbnail_cache.dart';
 
 /// Magic header for legacy Lucida Locked Folder AEAD blobs (`KSL1`, JSON + base64).
@@ -25,6 +28,9 @@ const List<int> _kLockedBlobMagicV1 = [0x4B, 0x53, 0x4C, 0x31];
 /// Eliminates the +33% base64 size bloat and multi-megabyte JSON string encoding
 /// while remaining 100% readable alongside legacy `KSL1` blobs.
 const List<int> _kLockedBlobMagicV2 = [0x4B, 0x53, 0x4C, 0x32];
+
+/// Magic header for encrypted video thumbnail sidecars (`KSLT`).
+const List<int> _kLockedThumbMagic = [0x4B, 0x53, 0x4C, 0x54];
 
 const int _kNonceLength = 12;
 const int _kMacLength = 16;
@@ -596,6 +602,61 @@ Future<_DecryptAssetResult> _decryptAssetWorker(_DecryptAssetRequest req) async 
 
 String _encodeBase64Worker(Uint8List raw) => base64Encode(raw);
 
+/// Active playback handle for a decrypted Private Vault video stream.
+///
+/// Either exposes a native `KSL3` random-access descriptor (Android Ghost-tier
+/// zero-INTERNET-permission path) or an authenticated ephemeral `127.0.0.1`
+/// loopback HTTP `206 Partial Content` streaming URL. Always call [dispose]
+/// when switching videos, leaving the detail view, or locking the vault.
+class VaultVideoPlaybackHandle {
+  VaultVideoPlaybackHandle({
+    required this.assetId,
+    required this.mimeType,
+    required this.totalSize,
+    this.streamUrl,
+    this.ksl3FilePath,
+    this.ksl3KeyBytes,
+    this.fallbackBytes,
+    required Future<void> Function() onDispose,
+  }) : _onDispose = onDispose;
+
+  final String assetId;
+  final String mimeType;
+  final int totalSize;
+  final Uri? streamUrl;
+  final String? ksl3FilePath;
+  final Uint8List? ksl3KeyBytes;
+  final Uint8List? fallbackBytes;
+  final Future<void> Function() _onDispose;
+  bool _disposed = false;
+
+  bool get isDisposed => _disposed;
+  bool get usesNativeKsl3 =>
+      ksl3FilePath != null &&
+      ksl3FilePath!.isNotEmpty &&
+      ksl3KeyBytes != null &&
+      ksl3KeyBytes!.length == 32;
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _zeroizeBytes(ksl3KeyBytes);
+    _zeroizeBytes(fallbackBytes);
+    await _onDispose();
+  }
+}
+
+/// Optional callback for extracting a compact JPEG video thumbnail when
+/// sealing or lazily upgrading a vault video (overridable in tests).
+typedef VaultVideoThumbnailExtractor = Future<Uint8List?> Function({
+  required PhotoAsset asset,
+  String? sourcePath,
+  Uint8List? videoBytes,
+  String? ksl3FilePath,
+  Uint8List? ksl3Key,
+  int maxWidth,
+});
+
 /// Cancellable handle returned by [LockedFolderService.requestDecryptedBytes].
 ///
 /// Calling [cancel] when a grid tile scrolls off-screen drops any queued
@@ -686,6 +747,8 @@ class LockedFolderService {
     int maxCachedEntries = defaultMaxCachedEntries,
     int maxCachedBytes = defaultMaxCachedBytes,
     int maxConcurrentDecrypts = defaultMaxConcurrentDecrypts,
+    int videoChunkSize = kKsl3DefaultChunkSize,
+    VaultVideoThumbnailExtractor? videoThumbnailExtractor,
     bool? useBackgroundIsolates,
   })  : _storage = storage,
         _cipher = cipher ?? EnvelopeCipher(),
@@ -698,7 +761,9 @@ class LockedFolderService {
         _maxCachedBytes = maxCachedBytes,
         _maxConcurrentDecrypts = maxConcurrentDecrypts < 1
             ? 1
-            : maxConcurrentDecrypts;
+            : maxConcurrentDecrypts,
+        _videoChunkSize = videoChunkSize,
+        _videoThumbnailExtractor = videoThumbnailExtractor;
 
   static const String appDomain = 'lucida_locked';
   static const String defaultFolderName = 'General';
@@ -707,12 +772,36 @@ class LockedFolderService {
   static const int defaultMaxCachedEntries = 32;
   static const int defaultMaxCachedBytes = 32 * 1024 * 1024; // 32 MiB
   static const int defaultMaxConcurrentDecrypts = 2;
+  static const int _kMaxInMemoryUndoVideoBytes = 16 * 1024 * 1024; // 16 MiB
+  static final RegExp _kDigitsOnly = RegExp(r'^\d+$');
+  static const Set<String> _kGenericFolderSegments = {
+    'library',
+    'picked',
+    'file_picker',
+    'cache',
+    'tmp',
+    'temp',
+    'files',
+    'emulated',
+    'storage',
+    'originals',
+    'picker',
+    '0',
+  };
 
   /// Normalizes any user folder label or source folder into a clean, short
-  /// display name and never exposes raw filesystem paths.
+  /// display name and never exposes raw filesystem paths or temporary picker
+  /// cache timestamps (which would otherwise split picked photos into 1-item
+  /// folders).
   static String normalizeFolderName(String? raw) {
     final trimmed = (raw ?? '').trim();
     if (trimmed.isEmpty) return defaultFolderName;
+    final lowerFull = trimmed.toLowerCase();
+    if (lowerFull.contains('/cache/file_picker/') ||
+        lowerFull.contains('\\cache\\file_picker\\') ||
+        lowerFull.contains('/file_picker/')) {
+      return defaultFolderName;
+    }
     final segments = trimmed
         .split(RegExp(r'[/\\]+'))
         .map((s) => s.trim())
@@ -720,10 +809,10 @@ class LockedFolderService {
         .toList();
     if (segments.isEmpty) return defaultFolderName;
     final candidate = segments.last;
+    final lower = candidate.toLowerCase();
     if (candidate.isEmpty ||
-        candidate.toLowerCase() == 'library' ||
-        candidate.toLowerCase() == 'picked' ||
-        candidate == '0') {
+        _kGenericFolderSegments.contains(lower) ||
+        _kDigitsOnly.hasMatch(candidate)) {
       return defaultFolderName;
     }
     return candidate;
@@ -740,7 +829,16 @@ class LockedFolderService {
   final int _maxCachedEntries;
   final int _maxCachedBytes;
   final int _maxConcurrentDecrypts;
+  final int _videoChunkSize;
+  final VaultVideoThumbnailExtractor? _videoThumbnailExtractor;
   final Uuid _uuid = const Uuid();
+  final VaultVideoStreamServer _videoStreamServer = VaultVideoStreamServer();
+  final Set<VaultVideoPlaybackHandle> _activePlaybackHandles =
+      <VaultVideoPlaybackHandle>{};
+  final Map<String, _DecryptJob> _inFlightThumbJobs = <String, _DecryptJob>{};
+  final List<_DecryptJob> _pendingThumbQueue = <_DecryptJob>[];
+  int _activeThumbCount = 0;
+  bool _thumbPumpScheduled = false;
 
   bool _isConfigured = false;
   int _lockedItemCount = 0;
@@ -771,6 +869,8 @@ class LockedFolderService {
   int get pendingDecryptCount => _pendingDecryptQueue.length;
   int get peakConcurrentDecrypts => _peakConcurrentDecrypts;
   int get cancelledDecryptCount => _cancelledDecryptCount;
+  bool get isVideoStreamServerRunning => _videoStreamServer.isRunning;
+  int get activeVideoPlaybackHandleCount => _activePlaybackHandles.length;
 
   @visibleForTesting
   void resetDecryptMetrics() {
@@ -871,11 +971,16 @@ class LockedFolderService {
 
   static String blobStorageKey(String assetId) => 'locked/$assetId.lclock';
   static String blobAad(String assetId) => 'lucida:locked:$assetId';
+  static String thumbStorageKey(String assetId) => 'locked/$assetId.lcthumb';
+  static String thumbAad(String assetId) => 'lucida:locked:$assetId:thumb';
 
   /// Reads non-sensitive status (configured flag and encrypted blob count)
   /// without unlocking or exposing any metadata.
   Future<void> loadStatus() async {
-    final rawMeta = await _storage.readLockedBlob(metaBlobKey);
+    var rawMeta = await _storage.readLockedBlob(metaBlobKey);
+    if (rawMeta == null || rawMeta.isEmpty) {
+      rawMeta = await _storage.readLockedBlobBackup(metaBlobKey);
+    }
     _isConfigured = rawMeta != null && rawMeta.isNotEmpty;
     final keys = await _storage.listLockedBlobKeys();
     _lockedItemCount = keys
@@ -941,53 +1046,71 @@ class LockedFolderService {
   /// verifier and loads ONLY the encrypted metadata index in O(1) disk reads
   /// (never decrypting all N photo blobs upfront). Returns `false` cleanly on
   /// wrong PIN without leaking key material or changing lock state.
+  ///
+  /// Crash-resilient: if an abrupt OS kill left `meta.json` or `index.lclock`
+  /// truncated/unreadable, automatically recovers from its `.bak` backup copy
+  /// (or reconstructs from surviving authenticated `.lclock` headers) instead
+  /// of soft-locking the vault.
   Future<bool> unlock(String passphrase) async {
-    final rawMeta = await _storage.readLockedBlob(metaBlobKey);
-    if (rawMeta == null || rawMeta.isEmpty) {
+    final startEpoch = _sessionEpoch;
+    final metaParsed = await _readMetaHeaderWithRecovery();
+    if (metaParsed == null) {
       _isConfigured = false;
       return false;
     }
 
-    final decoded = jsonDecode(utf8.decode(rawMeta));
-    if (decoded is! Map<String, dynamic>) {
-      throw const LockedFolderIntegrityException(
-        'Locked Folder metadata header is malformed.',
-      );
-    }
-
-    final salt = Uint8List.fromList(
-      base64Decode(decoded['saltB64'] as String),
-    );
-    final storedVerifier = Uint8List.fromList(
-      base64Decode(decoded['verifierB64'] as String),
-    );
-    final iterations =
-        (decoded['iterations'] as num?)?.toInt() ?? _pbkdf2Iterations;
+    final salt = metaParsed.salt;
+    final storedVerifier = metaParsed.storedVerifier;
+    final iterations = metaParsed.iterations;
     final rawIndex = await _storage.readLockedBlob(indexBlobKey);
 
-    final _UnlockResult unlockResult;
-    if (_useIsolateCrypto) {
-      unlockResult = await compute(
-        _unlockWorker,
-        _UnlockRequest(
-          passphrase: passphrase.trim(),
-          salt: salt,
-          storedVerifier: storedVerifier,
-          iterations: iterations,
-          rawIndex: rawIndex,
-        ),
-      );
-    } else {
-      unlockResult = await _unlockWithCustomCipher(
+    _UnlockResult unlockResult;
+    var needsIndexHeal = false;
+    try {
+      unlockResult = await _runUnlockAttempt(
         passphrase: passphrase.trim(),
         salt: salt,
         storedVerifier: storedVerifier,
         iterations: iterations,
         rawIndex: rawIndex,
       );
+    } on Object {
+      // Primary index.lclock may have been truncated by an abrupt OS kill.
+      // Verify the passphrase alone first, then recover from index.lclock.bak
+      // or surviving authenticated asset headers.
+      final authOnly = await _runUnlockAttempt(
+        passphrase: passphrase.trim(),
+        salt: salt,
+        storedVerifier: storedVerifier,
+        iterations: iterations,
+        rawIndex: null,
+      );
+      if (!authOnly.matched) {
+        return false;
+      }
+      final recoveredIndex = await _recoverIndexMap(
+        indexKey: authOnly.indexKey!,
+        blobKey: authOnly.blobKey!,
+      );
+      unlockResult = _UnlockResult(
+        matched: true,
+        blobKey: authOnly.blobKey,
+        indexKey: authOnly.indexKey,
+        indexMap: recoveredIndex,
+      );
+      needsIndexHeal = true;
     }
 
     if (!unlockResult.matched) {
+      return false;
+    }
+
+    // Lifecycle guard: if lock() ran while PBKDF2/I/O was awaiting (for
+    // example when closing/backgrounding mid-unlock), discard keys cleanly
+    // instead of racing back into an unlocked state.
+    if (_sessionEpoch != startEpoch) {
+      _zeroizeBytes(unlockResult.blobKey);
+      _zeroizeBytes(unlockResult.indexKey);
       return false;
     }
 
@@ -1053,7 +1176,184 @@ class LockedFolderService {
       ..addAll(loadedDismissedReels);
     _isConfigured = true;
     _lockedItemCount = _entries.length;
+    if (needsIndexHeal) {
+      await _persistEncryptedIndex();
+    }
     return true;
+  }
+
+  Future<({Uint8List salt, Uint8List storedVerifier, int iterations})?>
+      _readMetaHeaderWithRecovery() async {
+    Future<({Uint8List salt, Uint8List storedVerifier, int iterations})?>
+        parseRaw(Uint8List? raw) async {
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(utf8.decode(raw));
+      if (decoded is! Map<String, dynamic>) return null;
+      final saltB64 = decoded['saltB64'] as String?;
+      final verifierB64 = decoded['verifierB64'] as String?;
+      if (saltB64 == null || verifierB64 == null) return null;
+      return (
+        salt: Uint8List.fromList(base64Decode(saltB64)),
+        storedVerifier: Uint8List.fromList(base64Decode(verifierB64)),
+        iterations:
+            (decoded['iterations'] as num?)?.toInt() ?? _pbkdf2Iterations,
+      );
+    }
+
+    final primary = await _storage.readLockedBlob(metaBlobKey);
+    try {
+      final parsed = await parseRaw(primary);
+      if (parsed != null) return parsed;
+    } on Object {
+      // Primary meta.json corrupted; try backup copy below.
+    }
+
+    final backup = await _storage.readLockedBlobBackup(metaBlobKey);
+    if (backup == null || backup.isEmpty) {
+      if (primary != null && primary.isNotEmpty) {
+        throw const LockedFolderIntegrityException(
+          'Locked Folder metadata header is malformed.',
+        );
+      }
+      return null;
+    }
+    try {
+      final parsedBackup = await parseRaw(backup);
+      if (parsedBackup != null) {
+        await _storage.writeLockedBlob(metaBlobKey, backup);
+        return parsedBackup;
+      }
+    } on Object {
+      // Fall through to integrity error below.
+    }
+    throw const LockedFolderIntegrityException(
+      'Locked Folder metadata header is malformed.',
+    );
+  }
+
+  Future<_UnlockResult> _runUnlockAttempt({
+    required String passphrase,
+    required Uint8List salt,
+    required Uint8List storedVerifier,
+    required int iterations,
+    required Uint8List? rawIndex,
+  }) {
+    if (_useIsolateCrypto) {
+      return compute(
+        _unlockWorker,
+        _UnlockRequest(
+          passphrase: passphrase,
+          salt: salt,
+          storedVerifier: storedVerifier,
+          iterations: iterations,
+          rawIndex: rawIndex,
+        ),
+      );
+    }
+    return _unlockWithCustomCipher(
+      passphrase: passphrase,
+      salt: salt,
+      storedVerifier: storedVerifier,
+      iterations: iterations,
+      rawIndex: rawIndex,
+    );
+  }
+
+  Future<Map<String, dynamic>> _recoverIndexMap({
+    required Uint8List indexKey,
+    required Uint8List blobKey,
+  }) async {
+    // 1. Try last known-good index.lclock.bak first.
+    final backupIndex = await _storage.readLockedBlobBackup(indexBlobKey);
+    if (backupIndex != null && backupIndex.isNotEmpty) {
+      try {
+        final decrypted = await _decryptBlobWithCipher(
+          _cipher,
+          backupIndex,
+          key: indexKey,
+          aad: _kIndexAad,
+        );
+        final decoded = jsonDecode(utf8.decode(decrypted.plaintext));
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+      } on Object {
+        // Backup also unavailable; reconstruct from surviving asset headers.
+      }
+    }
+
+    // 2. Last-resort header scan across surviving *.lclock asset blobs so user
+    // media is never stranded by a torn index file.
+    final recoveredEntries = <Map<String, dynamic>>[];
+    final keys = await _storage.listLockedBlobKeys();
+    for (final key in keys) {
+      if (!key.endsWith('.lclock') || key == indexBlobKey) continue;
+      final base = key.startsWith('locked/') ? key.substring(7) : key;
+      final assetId = base.substring(0, base.length - '.lclock'.length);
+      try {
+        final magic = await _storage.readLockedBlobRange(key, 0, 4);
+        if (magic != null && ChunkedVaultCipher.hasKsl3Magic(magic)) {
+          final reader = await ChunkedVaultBlobReader.open(
+            storage: _storage,
+            blobKey: key,
+            assetId: assetId,
+            key: blobKey,
+          );
+          try {
+            final meta = reader.header.meta;
+            final asset = PhotoAsset.fromJson(
+              Map<String, dynamic>.from(meta['asset'] as Map),
+            ).copyWith(isLocked: false);
+            final entry = LockedFolderEntry(
+              asset: asset,
+              lockedAt: DateTime.parse(meta['lockedAt'] as String).toUtc(),
+              hasEncryptedBytes:
+                  (meta['hasEncryptedBytes'] as bool?) ?? reader.totalSize > 0,
+              openBytesRemoved: (meta['openBytesRemoved'] as bool?) ?? false,
+              folderName: meta['folderName'] as String?,
+            );
+            recoveredEntries.add(entry.toJson());
+          } finally {
+            await reader.close();
+          }
+        } else {
+          final raw = await _storage.readLockedBlob(key);
+          if (raw == null) continue;
+          final decrypted = await _decryptBlobWithCipher(
+            _cipher,
+            raw,
+            key: blobKey,
+            aad: blobAad(assetId),
+          );
+          final frame = _decodeAssetFrame(
+            decrypted.formatVersion,
+            decrypted.plaintext,
+          );
+          final asset = PhotoAsset.fromJson(
+            Map<String, dynamic>.from(frame.meta['asset'] as Map),
+          ).copyWith(isLocked: false);
+          final entry = LockedFolderEntry(
+            asset: asset,
+            lockedAt: DateTime.parse(frame.meta['lockedAt'] as String).toUtc(),
+            hasEncryptedBytes: frame.bytes != null,
+            openBytesRemoved:
+                (frame.meta['openBytesRemoved'] as bool?) ?? false,
+            folderName: frame.meta['folderName'] as String?,
+          );
+          recoveredEntries.add(entry.toJson());
+        }
+      } on Object {
+        // Skip unreadable individual blob while recovering all intact assets.
+      }
+    }
+
+    return <String, dynamic>{
+      'version': 2,
+      'entries': recoveredEntries,
+      'folders': const <String>[],
+      'reels': const <Object>[],
+      'dismissedReelIds': const <String>[],
+    };
   }
 
   Future<_UnlockResult> _unlockWithCustomCipher({
@@ -1128,9 +1428,17 @@ class LockedFolderService {
         isUnlocked ||
         _decryptedBytesCache.isNotEmpty ||
         _inFlightDecryptJobs.isNotEmpty ||
-        _pendingDecryptQueue.isNotEmpty;
+        _pendingDecryptQueue.isNotEmpty ||
+        _inFlightThumbJobs.isNotEmpty ||
+        _pendingThumbQueue.isNotEmpty ||
+        _activePlaybackHandles.isNotEmpty ||
+        _videoStreamServer.isRunning;
     _sessionEpoch++;
     _cancelAllDecryptJobs();
+    _cancelAllThumbJobs();
+    _disposeAllPlaybackHandles();
+    unawaited(_videoStreamServer.revokeAllAndStop());
+    VideoThumbnailCache.disposeAllLockedNativeSessions();
     _zeroizeBytes(_blobKey);
     _zeroizeBytes(_indexKey);
     _clearDecryptedBytesCache();
@@ -1147,10 +1455,36 @@ class LockedFolderService {
     _dismissedLockedReelIds.clear();
   }
 
-  /// Drops all queued decryption work cleanly (for example when backgrounding
-  /// the app) without leaving any awaiting Future hanging.
+  /// Drops all queued decryption work and invalidates any in-flight unlock
+  /// attempt cleanly (for example when backgrounding the app) without leaving
+  /// any awaiting Future hanging.
   void cancelPendingDecrypts() {
+    _sessionEpoch++;
     _cancelAllDecryptJobs();
+    _cancelAllThumbJobs();
+  }
+
+  void _disposeAllPlaybackHandles() {
+    final handles = _activePlaybackHandles.toList();
+    _activePlaybackHandles.clear();
+    for (final handle in handles) {
+      unawaited(handle.dispose());
+    }
+  }
+
+  void _cancelAllThumbJobs() {
+    final queued = List<_DecryptJob>.from(_pendingThumbQueue);
+    _pendingThumbQueue.clear();
+    for (final job in queued) {
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+    }
+    final inFlight = List<_DecryptJob>.from(_inFlightThumbJobs.values);
+    _inFlightThumbJobs.clear();
+    for (final job in inFlight) {
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+    }
   }
 
   void _cancelAllDecryptJobs() {
@@ -1344,10 +1678,465 @@ class LockedFolderService {
     return bytes;
   }
 
-  /// Encrypts [asset]'s full sensitive metadata and raw image bytes (when
-  /// available) into `locked/<assetId>.lclock` using binary-framed `KSL2`
-  /// ChaCha20-Poly1305 AEAD and AAD `lucida:locked:<assetId>` off the UI
-  /// isolate. Optionally shreds open source bytes.
+  /// Synchronously returns a cached decrypted video thumbnail for [assetId]
+  /// while unlocked, or null if not yet decrypted.
+  Uint8List? peekVideoThumbnailBytes(String assetId, {int maxWidth = 320}) {
+    if (!isUnlocked) return null;
+    return VideoThumbnailCache.instance.peek(
+      assetId,
+      maxWidth: maxWidth,
+      isLocked: true,
+    );
+  }
+
+  /// Lazily decrypts ONLY the tiny encrypted `.lcthumb` sidecar (~15-30 KB)
+  /// for a locked video without ever decrypting its multi-megabyte `.lclock`
+  /// video blob.
+  ///
+  /// For legacy vault videos that were sealed before `.lcthumb` existed,
+  /// lazily extracts a single key frame once and seals `<id>.lcthumb` so all
+  /// future grid views stay instant and O(1).
+  LockedDecryptTask requestVideoThumbnailBytes(
+    String assetId, {
+    int maxWidth = 320,
+  }) {
+    if (!isUnlocked) {
+      return LockedDecryptTask(
+        future: Future<Uint8List?>.value(null),
+        onCancel: () {},
+      );
+    }
+    final cached = peekVideoThumbnailBytes(assetId, maxWidth: maxWidth);
+    if (cached != null) {
+      return LockedDecryptTask(
+        future: Future<Uint8List?>.value(cached),
+        onCancel: () {},
+      );
+    }
+
+    var job = _inFlightThumbJobs[assetId];
+    if (job != null && !job.completed && job.epoch == _sessionEpoch) {
+      job.activeWaiters++;
+      if (!job.started) {
+        _pendingThumbQueue.remove(job);
+        _pendingThumbQueue.add(job);
+      }
+    } else {
+      job = _DecryptJob(assetId: assetId, epoch: _sessionEpoch)
+        ..activeWaiters = 1;
+      _inFlightThumbJobs[assetId] = job;
+      _pendingThumbQueue.add(job);
+      _scheduleThumbPump();
+    }
+
+    final capturedJob = job;
+    return LockedDecryptTask(
+      future: capturedJob.completer.future,
+      onCancel: () {
+        if (capturedJob.completed) return;
+        if (capturedJob.activeWaiters > 0) {
+          capturedJob.activeWaiters--;
+        }
+        if (capturedJob.activeWaiters == 0 && !capturedJob.started) {
+          _pendingThumbQueue.remove(capturedJob);
+          if (identical(_inFlightThumbJobs[assetId], capturedJob)) {
+            _inFlightThumbJobs.remove(assetId);
+          }
+          capturedJob.completeSafe(null);
+        }
+      },
+    );
+  }
+
+  void _scheduleThumbPump() {
+    if (_thumbPumpScheduled) return;
+    _thumbPumpScheduled = true;
+    scheduleMicrotask(() {
+      _thumbPumpScheduled = false;
+      _pumpThumbQueue();
+    });
+  }
+
+  void _pumpThumbQueue() {
+    while (_activeThumbCount < _maxConcurrentDecrypts &&
+        _pendingThumbQueue.isNotEmpty) {
+      final job = _pendingThumbQueue.removeLast();
+      if (job.completed) continue;
+      if (job.activeWaiters <= 0 || !isUnlocked || job.epoch != _sessionEpoch) {
+        if (identical(_inFlightThumbJobs[job.assetId], job)) {
+          _inFlightThumbJobs.remove(job.assetId);
+        }
+        job.completeSafe(null);
+        continue;
+      }
+      job.started = true;
+      _activeThumbCount++;
+      unawaited(_runThumbJob(job));
+    }
+  }
+
+  Future<void> _runThumbJob(_DecryptJob job) async {
+    try {
+      final bytes = await _loadOrGenerateVideoThumbnail(job.assetId, job.epoch);
+      if (job.activeWaiters <= 0 || !isUnlocked || job.epoch != _sessionEpoch) {
+        if (bytes != null) _zeroizeBytes(bytes);
+        job.completeSafe(null);
+      } else {
+        job.completeSafe(bytes);
+      }
+    } on Object {
+      job.completeSafe(null);
+    } finally {
+      if (identical(_inFlightThumbJobs[job.assetId], job)) {
+        _inFlightThumbJobs.remove(job.assetId);
+      }
+      _activeThumbCount--;
+      _pumpThumbQueue();
+    }
+  }
+
+  Future<Uint8List?> _loadOrGenerateVideoThumbnail(
+    String assetId,
+    int epoch,
+  ) async {
+    if (!isUnlocked || _sessionEpoch != epoch) return null;
+    final keySnapshot = Uint8List.fromList(_blobKey!);
+    try {
+      // 1. Fast path: read ONLY the tiny encrypted .lcthumb sidecar (~15-30 KB).
+      final sealedThumb = await _storage.readLockedBlob(thumbStorageKey(assetId));
+      if (sealedThumb != null && sealedThumb.isNotEmpty) {
+        final plain = await _decryptThumbnailSidecar(
+          sealedThumb,
+          key: keySnapshot,
+          assetId: assetId,
+        );
+        if (!isUnlocked || _sessionEpoch != epoch) {
+          _zeroizeBytes(plain);
+          return null;
+        }
+        VideoThumbnailCache.instance.putLockedThumbnail(assetId, plain);
+        return plain;
+      }
+
+      // 2. Legacy sidecar backfill: generate once and seal .lcthumb so future
+      // grid renders never touch the video blob again.
+      final entry = _entries[assetId];
+      if (entry == null || !entry.hasEncryptedBytes) return null;
+      final blobKey = blobStorageKey(assetId);
+      final magic = await _storage.readLockedBlobRange(blobKey, 0, 4);
+      Uint8List? extracted;
+      if (magic != null && ChunkedVaultCipher.hasKsl3Magic(magic)) {
+        final file = await _storage.resolveLockedBlobFile(blobKey);
+        if (_videoThumbnailExtractor != null) {
+          extracted = await _videoThumbnailExtractor(
+            asset: entry.asset,
+            ksl3FilePath: file?.path,
+            ksl3Key: keySnapshot,
+            maxWidth: 320,
+          );
+        } else if (file != null) {
+          extracted = await VideoThumbnailCache.instance
+              .extractKeyFrameFromKsl3File(
+            ksl3FilePath: file.path,
+            keyBytes: keySnapshot,
+            assetId: assetId,
+            maxWidth: 320,
+          );
+        }
+      } else {
+        // Legacy KSL1/KSL2 video without sidecar: only extract in-memory for
+        // bounded blobs (<= 64 MiB) so giant legacy videos never OOM the grid.
+        final blobLen = await _storage.lockedBlobLength(blobKey);
+        if (blobLen != null && blobLen <= 64 * 1024 * 1024) {
+          final decrypted = await decryptLockedAsset(assetId);
+          final videoBytes = decrypted.bytes;
+          if (videoBytes != null && videoBytes.isNotEmpty) {
+            try {
+              if (_videoThumbnailExtractor != null) {
+                extracted = await _videoThumbnailExtractor(
+                  asset: entry.asset,
+                  videoBytes: videoBytes,
+                  maxWidth: 320,
+                );
+              } else {
+                extracted = await VideoThumbnailCache.instance.getKeyFrame(
+                  assetId: assetId,
+                  videoBytes: videoBytes,
+                  maxWidth: 320,
+                  isLocked: true,
+                );
+              }
+            } finally {
+              _zeroizeBytes(videoBytes);
+            }
+          }
+        }
+      }
+
+      if (!isUnlocked || _sessionEpoch != epoch) {
+        _zeroizeBytes(extracted);
+        return null;
+      }
+      if (extracted != null && extracted.isNotEmpty) {
+        await _sealAndStoreThumbnailSidecar(
+          assetId: assetId,
+          jpegBytes: extracted,
+          key: keySnapshot,
+        );
+        VideoThumbnailCache.instance.putLockedThumbnail(assetId, extracted);
+        return extracted;
+      }
+      return null;
+    } finally {
+      _zeroizeBytes(keySnapshot);
+    }
+  }
+
+  Future<void> _sealAndStoreThumbnailSidecar({
+    required String assetId,
+    required Uint8List jpegBytes,
+    required Uint8List key,
+  }) async {
+    final sealed = await _encryptBlobWithCipher(
+      _cipher,
+      jpegBytes,
+      key: key,
+      aad: thumbAad(assetId),
+      magic: _kLockedThumbMagic,
+    );
+    await _storage.writeLockedBlob(thumbStorageKey(assetId), sealed);
+  }
+
+  Future<Uint8List> _decryptThumbnailSidecar(
+    Uint8List raw, {
+    required Uint8List key,
+    required String assetId,
+  }) async {
+    final minLen = _kLockedThumbMagic.length + _kNonceLength + _kMacLength;
+    if (raw.length < minLen) {
+      throw const LockedFolderIntegrityException(
+        'Encrypted Locked Folder thumbnail sidecar is truncated.',
+      );
+    }
+    for (var i = 0; i < _kLockedThumbMagic.length; i++) {
+      if (raw[i] != _kLockedThumbMagic[i]) {
+        throw const LockedFolderIntegrityException(
+          'Invalid Locked Folder thumbnail sidecar magic header.',
+        );
+      }
+    }
+    final nonceStart = _kLockedThumbMagic.length;
+    final macStart = nonceStart + _kNonceLength;
+    final cipherStart = macStart + _kMacLength;
+    final envelope = CipherEnvelope(
+      nonce: Uint8List.sublistView(raw, nonceStart, macStart),
+      mac: Uint8List.sublistView(raw, macStart, cipherStart),
+      ciphertext: Uint8List.sublistView(raw, cipherStart),
+    );
+    try {
+      return await _cipher.decrypt(
+        envelope,
+        key,
+        additionalData: Uint8List.fromList(utf8.encode(thumbAad(assetId))),
+      );
+    } on CryptoException catch (e) {
+      throw LockedFolderIntegrityException(
+        'Thumbnail sidecar AEAD authentication failed.',
+        cause: e,
+      );
+    }
+  }
+
+  /// Opens an authenticated ephemeral `127.0.0.1` loopback HTTP `206 Partial
+  /// Content` streaming session for [assetId].
+  ///
+  /// Uses O(1)-RAM chunked AEAD streaming for `KSL3` videos and transparently
+  /// falls back to bounded-slice streaming for legacy `KSL1`/`KSL2` videos.
+  Future<VaultVideoPlaybackHandle> openLoopbackVideoStream(
+    String assetId,
+  ) async {
+    _requireUnlocked();
+    final epoch = _sessionEpoch;
+    final keySnapshot = Uint8List.fromList(_blobKey!);
+    final blobKey = blobStorageKey(assetId);
+    try {
+      final magic = await _storage.readLockedBlobRange(blobKey, 0, 4);
+      if (magic == null || magic.isEmpty) {
+        throw LockedFolderIntegrityException(
+          'Encrypted Locked Folder blob is missing for "$assetId".',
+        );
+      }
+      final VaultByteRangeSource source;
+      if (ChunkedVaultCipher.hasKsl3Magic(magic)) {
+        try {
+          final reader = await ChunkedVaultBlobReader.open(
+            storage: _storage,
+            blobKey: blobKey,
+            assetId: assetId,
+            key: keySnapshot,
+          );
+          source = ChunkedVaultByteRangeSource(reader);
+        } on ChunkedVaultIntegrityException catch (e) {
+          throw LockedFolderIntegrityException(e.message, cause: e);
+        }
+      } else {
+        final decrypted = await decryptLockedAsset(assetId);
+        final plain = decrypted.bytes;
+        if (plain == null || plain.isEmpty) {
+          throw LockedFolderIntegrityException(
+            'Locked video "$assetId" has no encrypted video bytes.',
+          );
+        }
+        source = LegacyMemoryVaultByteRangeSource(
+          plaintextBytes: plain,
+          mimeType: ChunkedVaultCipher.inferVideoMimeType(
+            decrypted.asset.fileName,
+          ),
+        );
+        _zeroizeBytes(plain);
+      }
+
+      if (!isUnlocked || _sessionEpoch != epoch) {
+        await source.close();
+        throw const LockedFolderLockedException();
+      }
+
+      final url = await _videoStreamServer.registerSource(assetId, source);
+      late final VaultVideoPlaybackHandle handle;
+      handle = VaultVideoPlaybackHandle(
+        assetId: assetId,
+        mimeType: source.mimeType,
+        totalSize: source.totalSize,
+        streamUrl: url,
+        onDispose: () async {
+          _activePlaybackHandles.remove(handle);
+          await _videoStreamServer.unregisterAsset(assetId);
+        },
+      );
+      _activePlaybackHandles.add(handle);
+      return handle;
+    } finally {
+      _zeroizeBytes(keySnapshot);
+    }
+  }
+
+  /// Opens the optimal seekable streaming playback handle for a Private Vault
+  /// video:
+  /// - On Android (Ghost-tier zero-`INTERNET` permission): opens a native
+  ///   in-process `KSL3` random-access `ChunkedAeadMediaDataSource` directly on
+  ///   disk (O(1) RAM, zero sockets, zero plaintext files, BoringSSL ChaCha20).
+  ///   Legacy `KSL1`/`KSL2` files on disk are transparently upgraded to `KSL3`
+  ///   atomically once so every playback stays O(1).
+  /// - On Desktop/iOS/Tests (or when backed by virtual storage): opens an
+  ///   ephemeral authenticated `127.0.0.1` loopback HTTP `206 Partial Content`
+  ///   stream via [openLoopbackVideoStream].
+  Future<VaultVideoPlaybackHandle> openVideoPlaybackSession(
+    String assetId,
+  ) async {
+    _requireUnlocked();
+    final epoch = _sessionEpoch;
+    final blobKey = blobStorageKey(assetId);
+    final backingFile = await _storage.resolveLockedBlobFile(blobKey);
+
+    if (!kIsWeb && Platform.isAndroid && backingFile != null) {
+      final keySnapshot = Uint8List.fromList(_blobKey!);
+      try {
+        var magic = await _storage.readLockedBlobRange(blobKey, 0, 4);
+        if (magic == null || magic.isEmpty) {
+          throw LockedFolderIntegrityException(
+            'Encrypted Locked Folder blob is missing for "$assetId".',
+          );
+        }
+        if (!ChunkedVaultCipher.hasKsl3Magic(magic)) {
+          await _upgradeLegacyVideoToKsl3(assetId, keySnapshot, epoch);
+          if (!isUnlocked || _sessionEpoch != epoch) {
+            throw const LockedFolderLockedException();
+          }
+          magic = await _storage.readLockedBlobRange(blobKey, 0, 4);
+        }
+        if (magic != null && ChunkedVaultCipher.hasKsl3Magic(magic)) {
+          final reader = await ChunkedVaultBlobReader.open(
+            storage: _storage,
+            blobKey: blobKey,
+            assetId: assetId,
+            key: keySnapshot,
+          );
+          final totalSize = reader.totalSize;
+          final mimeType = reader.mimeType;
+          await reader.close();
+          if (!isUnlocked || _sessionEpoch != epoch) {
+            throw const LockedFolderLockedException();
+          }
+          final handleKey = Uint8List.fromList(keySnapshot);
+          late final VaultVideoPlaybackHandle handle;
+          handle = VaultVideoPlaybackHandle(
+            assetId: assetId,
+            mimeType: mimeType,
+            totalSize: totalSize,
+            ksl3FilePath: backingFile.path,
+            ksl3KeyBytes: handleKey,
+            onDispose: () async {
+              _activePlaybackHandles.remove(handle);
+            },
+          );
+          _activePlaybackHandles.add(handle);
+          return handle;
+        }
+      } on ChunkedVaultIntegrityException catch (e) {
+        throw LockedFolderIntegrityException(e.message, cause: e);
+      } finally {
+        _zeroizeBytes(keySnapshot);
+      }
+    }
+
+    return openLoopbackVideoStream(assetId);
+  }
+
+  Future<void> _upgradeLegacyVideoToKsl3(
+    String assetId,
+    Uint8List key,
+    int epoch,
+  ) async {
+    final decrypted = await decryptLockedAsset(assetId);
+    final plain = decrypted.bytes;
+    if (plain == null || plain.isEmpty) return;
+    try {
+      if (!isUnlocked || _sessionEpoch != epoch) return;
+      final entry = decrypted.entry;
+      final mimeType = ChunkedVaultCipher.inferVideoMimeType(
+        entry.asset.fileName,
+      );
+      final metaMap = <String, Object?>{
+        'version': 3,
+        'lockedAt': entry.lockedAt.toUtc().toIso8601String(),
+        'asset': entry.asset.toJson(),
+        'hasEncryptedBytes': true,
+        'openBytesRemoved': entry.openBytesRemoved,
+        'folderName': entry.effectiveFolderName,
+        'mimeType': mimeType,
+      };
+      final stream = ChunkedVaultCipher.sealFromByteStream(
+        assetId: assetId,
+        metaMap: metaMap,
+        totalPlaintextSize: plain.length,
+        plaintextStream: Stream<List<int>>.value(plain),
+        key: key,
+        mimeType: mimeType,
+        chunkSize: _videoChunkSize,
+      );
+      await _storage.writeLockedBlobFromStream(blobStorageKey(assetId), stream);
+    } finally {
+      _zeroizeBytes(plain);
+    }
+  }
+
+  /// Encrypts [asset]'s full sensitive metadata and raw media bytes (when
+  /// available) into `locked/<assetId>.lclock`.
+  ///
+  /// - Still photos use compact binary-framed `KSL2` ChaCha20-Poly1305 AEAD.
+  /// - Videos use seekable 256 KiB chunked `KSL3` ChaCha20-Poly1305 AEAD
+  ///   streamed in O(1) RAM plus a separate tiny encrypted `.lcthumb` JPEG
+  ///   sidecar so the vault grid never decrypts multi-megabyte video blobs.
   Future<LockedFolderEntry> lockAsset(
     PhotoAsset asset, {
     Uint8List? fileBytes,
@@ -1357,8 +2146,6 @@ class LockedFolderService {
   }) async {
     _requireUnlocked();
 
-    final sourceBytes =
-        fileBytes ?? await _storage.readSourceFileBytes(asset.sourcePath);
     final now = _clock.now().toUtc();
     final resolvedFolder = normalizeFolderName(folderName ?? asset.folderName);
 
@@ -1368,6 +2155,20 @@ class LockedFolderService {
       clearArchivedAt: true,
       clearDeletedAt: true,
     );
+
+    if (asset.isVideo) {
+      return _lockVideoAsset(
+        preservedAsset,
+        fileBytes: fileBytes,
+        now: now,
+        resolvedFolder: resolvedFolder,
+        removeOpenBytes: removeOpenBytes,
+        persistIndex: persistIndex,
+      );
+    }
+
+    final sourceBytes =
+        fileBytes ?? await _storage.readSourceFileBytes(asset.sourcePath);
 
     final metaMap = <String, Object?>{
       'version': 2,
@@ -1408,6 +2209,133 @@ class LockedFolderService {
     return entry;
   }
 
+  Future<LockedFolderEntry> _lockVideoAsset(
+    PhotoAsset preservedAsset, {
+    required Uint8List? fileBytes,
+    required DateTime now,
+    required String resolvedFolder,
+    required bool removeOpenBytes,
+    required bool persistIndex,
+  }) async {
+    final keySnapshot = Uint8List.fromList(_blobKey!);
+    try {
+      final sourceFile = fileBytes == null
+          ? await _storage.resolveSourceFile(preservedAsset.sourcePath)
+          : null;
+      Uint8List? inMemoryBytes = fileBytes;
+      if (inMemoryBytes == null && sourceFile == null) {
+        inMemoryBytes =
+            await _storage.readSourceFileBytes(preservedAsset.sourcePath);
+      }
+
+      final hasBytes = sourceFile != null || inMemoryBytes != null;
+      final mimeType = ChunkedVaultCipher.inferVideoMimeType(
+        preservedAsset.fileName,
+      );
+
+      // 1. Generate and seal tiny encrypted JPEG thumbnail sidecar (.lcthumb)
+      // BEFORE removing open source bytes so grid views stay O(1).
+      if (hasBytes) {
+        Uint8List? thumbJpeg;
+        if (_videoThumbnailExtractor != null) {
+          thumbJpeg = await _videoThumbnailExtractor(
+            asset: preservedAsset,
+            sourcePath: sourceFile?.path ?? preservedAsset.sourcePath,
+            videoBytes: inMemoryBytes,
+            maxWidth: 320,
+          );
+        } else if (sourceFile != null) {
+          thumbJpeg = await VideoThumbnailCache.instance.extractKeyFrameFromFile(
+            sourceFile.path,
+            maxWidth: 320,
+          );
+        }
+        if (thumbJpeg != null && thumbJpeg.isNotEmpty) {
+          await _sealAndStoreThumbnailSidecar(
+            assetId: preservedAsset.id,
+            jpegBytes: thumbJpeg,
+            key: keySnapshot,
+          );
+          VideoThumbnailCache.instance.putLockedThumbnail(
+            preservedAsset.id,
+            thumbJpeg,
+          );
+        }
+      }
+
+      // 2. Seal video bytes in seekable chunked KSL3 AEAD (streaming in O(1)
+      // RAM when backed by a real disk file).
+      final metaMap = <String, Object?>{
+        'version': 3,
+        'lockedAt': now.toIso8601String(),
+        'asset': preservedAsset.toJson(),
+        'hasEncryptedBytes': hasBytes,
+        'openBytesRemoved': removeOpenBytes && hasBytes,
+        'folderName': resolvedFolder,
+        'mimeType': mimeType,
+      };
+
+      if (sourceFile != null) {
+        final encryptedStream = ChunkedVaultCipher.sealFromFile(
+          assetId: preservedAsset.id,
+          metaMap: metaMap,
+          sourceFile: sourceFile,
+          key: keySnapshot,
+          mimeType: mimeType,
+          chunkSize: _videoChunkSize,
+        );
+        await _storage.writeLockedBlobFromStream(
+          blobStorageKey(preservedAsset.id),
+          encryptedStream,
+        );
+      } else if (inMemoryBytes != null) {
+        final sealedKsl3 = await ChunkedVaultCipher.sealBytes(
+          assetId: preservedAsset.id,
+          metaMap: metaMap,
+          plaintextBytes: inMemoryBytes,
+          key: keySnapshot,
+          mimeType: mimeType,
+          chunkSize: _videoChunkSize,
+        );
+        await _storage.writeLockedBlob(
+          blobStorageKey(preservedAsset.id),
+          sealedKsl3,
+        );
+      } else {
+        final sealedMetaOnly = await _sealAssetBlob(
+          metaMap: metaMap,
+          sourceBytes: null,
+          key: keySnapshot,
+          aad: blobAad(preservedAsset.id),
+        );
+        await _storage.writeLockedBlob(
+          blobStorageKey(preservedAsset.id),
+          sealedMetaOnly,
+        );
+      }
+
+      if (removeOpenBytes && hasBytes) {
+        await _storage.deleteSourceFileBytes(preservedAsset.sourcePath);
+      }
+
+      final entry = LockedFolderEntry(
+        asset: preservedAsset,
+        lockedAt: now,
+        hasEncryptedBytes: hasBytes,
+        openBytesRemoved: removeOpenBytes && hasBytes,
+        folderName: resolvedFolder,
+      );
+      _entries[preservedAsset.id] = entry;
+      _lockedItemCount = _entries.length;
+      if (persistIndex) {
+        await _persistEncryptedIndex();
+      }
+      return entry;
+    } finally {
+      _zeroizeBytes(keySnapshot);
+    }
+  }
+
   /// Encrypts multiple [assets] into the Locked Folder and persists the
   /// encrypted metadata index ONCE at the end instead of K times.
   Future<List<LockedFolderEntry>> lockAssets(
@@ -1431,15 +2359,16 @@ class LockedFolderService {
   }
 
   /// Decrypts and verifies the AEAD blob for [assetId] without removing it from
-  /// the Locked Folder. Transparently supports both legacy `KSL1` (JSON+base64)
-  /// and binary-framed `KSL2` blobs, rejecting any 1-bit tamper or AAD
-  /// mismatch.
+  /// the Locked Folder. Transparently supports legacy `KSL1` (JSON+base64),
+  /// binary-framed `KSL2`, and seekable chunked `KSL3` blobs, rejecting any
+  /// 1-bit tamper or AAD mismatch.
   Future<({PhotoAsset asset, Uint8List? bytes, LockedFolderEntry entry})>
       decryptLockedAsset(String assetId) async {
     _requireUnlocked();
     final keySnapshot = Uint8List.fromList(_blobKey!);
-    final sealed = await _storage.readLockedBlob(blobStorageKey(assetId));
-    if (sealed == null) {
+    final blobKey = blobStorageKey(assetId);
+    final magic = await _storage.readLockedBlobRange(blobKey, 0, 4);
+    if (magic == null) {
       _zeroizeBytes(keySnapshot);
       throw LockedFolderIntegrityException(
         'Encrypted Locked Folder blob is missing for "$assetId".',
@@ -1447,6 +2376,50 @@ class LockedFolderService {
     }
 
     try {
+      if (ChunkedVaultCipher.hasKsl3Magic(magic)) {
+        try {
+          final reader = await ChunkedVaultBlobReader.open(
+            storage: _storage,
+            blobKey: blobKey,
+            assetId: assetId,
+            key: keySnapshot,
+          );
+          try {
+            final plainBytes = await reader.readAllBytes();
+            final meta = reader.header.meta;
+            final blobAsset = PhotoAsset.fromJson(
+              Map<String, dynamic>.from(meta['asset'] as Map),
+            ).copyWith(isLocked: false);
+            final indexed = _entries[assetId];
+            final effectiveAsset = indexed?.asset ?? blobAsset;
+            final lockedAt = indexed?.lockedAt ??
+                DateTime.parse(meta['lockedAt'] as String).toUtc();
+            final entry = LockedFolderEntry(
+              asset: effectiveAsset,
+              lockedAt: lockedAt,
+              hasEncryptedBytes: true,
+              openBytesRemoved:
+                  indexed?.openBytesRemoved ??
+                  ((meta['openBytesRemoved'] as bool?) ?? false),
+              folderName:
+                  indexed?.folderName ?? (meta['folderName'] as String?),
+            );
+            return (asset: effectiveAsset, bytes: plainBytes, entry: entry);
+          } finally {
+            await reader.close();
+          }
+        } on ChunkedVaultIntegrityException catch (e) {
+          throw LockedFolderIntegrityException(e.message, cause: e);
+        }
+      }
+
+      final sealed = await _storage.readLockedBlob(blobKey);
+      if (sealed == null) {
+        throw LockedFolderIntegrityException(
+          'Encrypted Locked Folder blob is missing for "$assetId".',
+        );
+      }
+
       final _DecryptAssetResult parsed;
       if (_useIsolateCrypto) {
         parsed = await compute(
@@ -1499,28 +2472,72 @@ class LockedFolderService {
   }
 
   /// Decrypts `locked/<assetId>.lclock` (verifying Poly1305 AEAD tag and AAD),
-  /// restores original bytes to storage if present, shreds the `.lclock` blob,
-  /// and returns the restored [PhotoAsset] for re-insertion into the open
-  /// Library.
+  /// restores original bytes to storage if present (streaming in O(1) RAM for
+  /// `KSL3` videos), shreds the `.lclock` and `.lcthumb` blobs, and returns
+  /// the restored [PhotoAsset] for re-insertion into the open Library.
   Future<({PhotoAsset asset, Uint8List? bytes})> unlockAndRestoreAsset(
     String assetId, {
     bool restoreOpenBytes = true,
   }) async {
     _requireUnlocked();
-    final decrypted = await decryptLockedAsset(assetId);
-    if (restoreOpenBytes && decrypted.bytes != null) {
-      await _storage.writeSourceFileBytes(
-        decrypted.asset.sourcePath,
-        decrypted.bytes!,
-      );
+    final blobKey = blobStorageKey(assetId);
+    final magic = await _storage.readLockedBlobRange(blobKey, 0, 4);
+    PhotoAsset restoredAsset;
+    Uint8List? restoredBytes;
+
+    if (magic != null && ChunkedVaultCipher.hasKsl3Magic(magic)) {
+      final keySnapshot = Uint8List.fromList(_blobKey!);
+      try {
+        final reader = await ChunkedVaultBlobReader.open(
+          storage: _storage,
+          blobKey: blobKey,
+          assetId: assetId,
+          key: keySnapshot,
+        );
+        try {
+          final meta = reader.header.meta;
+          final blobAsset = PhotoAsset.fromJson(
+            Map<String, dynamic>.from(meta['asset'] as Map),
+          ).copyWith(isLocked: false);
+          restoredAsset = _entries[assetId]?.asset ?? blobAsset;
+          if (restoreOpenBytes && reader.totalSize > 0) {
+            await _storage.writeSourceFileFromStream(
+              restoredAsset.sourcePath,
+              reader.streamAll(),
+            );
+          }
+          if (reader.totalSize <= _kMaxInMemoryUndoVideoBytes) {
+            restoredBytes = await reader.readAllBytes();
+          }
+        } finally {
+          await reader.close();
+        }
+      } on ChunkedVaultIntegrityException catch (e) {
+        throw LockedFolderIntegrityException(e.message, cause: e);
+      } finally {
+        _zeroizeBytes(keySnapshot);
+      }
+    } else {
+      final decrypted = await decryptLockedAsset(assetId);
+      restoredAsset = decrypted.asset;
+      restoredBytes = decrypted.bytes;
+      if (restoreOpenBytes && restoredBytes != null) {
+        await _storage.writeSourceFileBytes(
+          restoredAsset.sourcePath,
+          restoredBytes,
+        );
+      }
     }
-    await _storage.deleteLockedBlob(blobStorageKey(assetId));
+
+    await _videoStreamServer.unregisterAsset(assetId);
+    await _storage.deleteLockedBlob(blobKey);
+    await _storage.deleteLockedBlob(thumbStorageKey(assetId));
     _entries.remove(assetId);
     _removeDecryptedCache(assetId);
     _removeAssetFromLockedReels(assetId);
     _lockedItemCount = _entries.length;
     await _persistEncryptedIndex();
-    return (asset: decrypted.asset, bytes: decrypted.bytes);
+    return (asset: restoredAsset, bytes: restoredBytes);
   }
 
   /// Updates metadata, tags, favorites, ratings, or non-destructive edits on a
@@ -1628,20 +2645,29 @@ class LockedFolderService {
     );
   }
 
-  /// Removes a locked photo from the encrypted Locked Folder and returns its
-  /// entry and decrypted bytes so the unlocked UI can offer instant Undo.
+  /// Removes a locked photo or video from the encrypted Locked Folder and
+  /// returns its entry and decrypted bytes (for bounded-size assets) so the
+  /// unlocked UI can offer instant Undo without risking OOM on huge videos.
   Future<({LockedFolderEntry entry, Uint8List? bytes})?> deleteLockedAsset(
     String assetId,
   ) async {
     _requireUnlocked();
     final current = _entries[assetId];
     if (current == null) return null;
+    final blobKey = blobStorageKey(assetId);
     Uint8List? bytes = peekDecryptedBytes(assetId);
     if (bytes == null && current.hasEncryptedBytes) {
-      bytes = (await decryptLockedAsset(assetId)).bytes;
+      final blobLen = await _storage.lockedBlobLength(blobKey);
+      final shouldBufferForUndo = !current.asset.isVideo ||
+          (blobLen != null && blobLen <= _kMaxInMemoryUndoVideoBytes);
+      if (shouldBufferForUndo) {
+        bytes = (await decryptLockedAsset(assetId)).bytes;
+      }
     }
     final bytesCopy = bytes == null ? null : Uint8List.fromList(bytes);
-    await _storage.deleteLockedBlob(blobStorageKey(assetId));
+    await _videoStreamServer.unregisterAsset(assetId);
+    await _storage.deleteLockedBlob(blobKey);
+    await _storage.deleteLockedBlob(thumbStorageKey(assetId));
     _entries.remove(assetId);
     _removeDecryptedCache(assetId);
     _removeAssetFromLockedReels(assetId);

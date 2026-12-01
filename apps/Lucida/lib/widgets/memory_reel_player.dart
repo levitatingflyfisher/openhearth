@@ -6,6 +6,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 
 import '../models/memory_reel.dart';
 import '../models/photo_asset.dart';
+import '../services/locked_folder_service.dart';
 import 'local_video_player.dart';
 import 'photo_thumbnail_card.dart';
 
@@ -21,6 +22,7 @@ class MemoryReelPlayerScreen extends StatefulWidget {
     required this.assets,
     this.memoryBytesById = const {},
     this.loadBytes,
+    this.lockedService,
     this.isLockedVault = false,
     this.slideDuration = const Duration(seconds: 4),
     this.onOpenAsset,
@@ -30,6 +32,7 @@ class MemoryReelPlayerScreen extends StatefulWidget {
   final List<PhotoAsset> assets;
   final Map<String, Uint8List> memoryBytesById;
   final Future<Uint8List?> Function(String assetId)? loadBytes;
+  final LockedFolderService? lockedService;
   final bool isLockedVault;
   final Duration slideDuration;
   final void Function(PhotoAsset asset)? onOpenAsset;
@@ -54,7 +57,12 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
       (idx + 1) % widget.assets.length,
     };
     for (final i in indices) {
-      final id = widget.assets[i].id;
+      final slideAsset = widget.assets[i];
+      if (slideAsset.isVideo && widget.lockedService != null) {
+        // Locked videos stream via openVideoPlaybackSession in O(1) RAM.
+        continue;
+      }
+      final id = slideAsset.id;
       if (widget.memoryBytesById.containsKey(id) || _lazyBytes.containsKey(id)) {
         continue;
       }
@@ -234,7 +242,8 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
                 child: LocalVideoPlayerWidget(
                   key: ValueKey('reel_video_player_${current.id}'),
                   asset: current,
-                  decryptedBytes: bytes,
+                  decryptedBytes: widget.lockedService == null ? bytes : null,
+                  lockedService: widget.lockedService,
                   autoPlay: _playing,
                   startMuted: _muted,
                   externalPlaying: _playing,

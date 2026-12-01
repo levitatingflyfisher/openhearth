@@ -470,6 +470,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
               return ZoomableMediaPage(
                 key: ValueKey('page_${item.id}'),
                 asset: item,
+                isActivePage: idx == safeIdx,
                 viewerKey: idx == safeIdx
                     ? const Key('photo_detail_interactive_viewer')
                     : null,

@@ -54,6 +54,8 @@ class _LockedPhotoDetailScreenState
   bool _chromeVisible = true;
   bool _isZoomed = false;
   final Map<String, Uint8List> _lazyBytes = {};
+  final Map<String, Uint8List> _videoPosters = {};
+  final Map<String, LockedDecryptTask> _posterTasks = {};
 
   @override
   void initState() {
@@ -75,6 +77,11 @@ class _LockedPhotoDetailScreenState
   @override
   void dispose() {
     _pageController.dispose();
+    for (final task in _posterTasks.values) {
+      task.cancel();
+    }
+    _posterTasks.clear();
+    _videoPosters.clear();
     _lazyBytes.clear();
     super.dispose();
   }
@@ -82,20 +89,59 @@ class _LockedPhotoDetailScreenState
   void _prefetchWindow(int centerIdx) {
     final ids = _carouselIds;
     if (ids.isEmpty) return;
+    final svc = ref.read(lucidaLockedFolderServiceProvider);
     final windowIds = <String>{};
     for (var offset = -1; offset <= 1; offset++) {
       final i = centerIdx + offset;
       if (i >= 0 && i < ids.length) {
-        windowIds.add(ids[i]);
-        _ensureBytesLoaded(ids[i]);
+        final id = ids[i];
+        windowIds.add(id);
+        final entry = svc.getLockedEntry(id);
+        if (entry != null && entry.asset.isVideo) {
+          // NEVER decrypt entire multi-MB videos into RAM for carousel
+          // prefetching! Load only the tiny .lcthumb poster sidecar.
+          _ensureVideoPosterLoaded(id);
+        } else {
+          _ensureBytesLoaded(id);
+        }
       }
     }
     _lazyBytes.removeWhere((id, _) => !windowIds.contains(id));
+    _videoPosters.removeWhere((id, _) => !windowIds.contains(id));
+    final staleTasks = _posterTasks.keys
+        .where((id) => !windowIds.contains(id))
+        .toList();
+    for (final id in staleTasks) {
+      _posterTasks.remove(id)?.cancel();
+    }
+  }
+
+  void _ensureVideoPosterLoaded(String id) {
+    final svc = ref.read(lucidaLockedFolderServiceProvider);
+    if (!svc.isUnlocked) return;
+    final cached = svc.peekVideoThumbnailBytes(id);
+    if (cached != null) {
+      _videoPosters[id] = cached;
+      return;
+    }
+    if (_posterTasks.containsKey(id)) return;
+    final task = svc.requestVideoThumbnailBytes(id);
+    _posterTasks[id] = task;
+    task.future.then((bytes) {
+      _posterTasks.remove(id);
+      if (mounted && !task.isCancelled && bytes != null && svc.isUnlocked) {
+        setState(() => _videoPosters[id] = bytes);
+      }
+    }).catchError((Object _) {
+      _posterTasks.remove(id);
+    });
   }
 
   Future<void> _ensureBytesLoaded(String id) async {
     final svc = ref.read(lucidaLockedFolderServiceProvider);
     if (!svc.isUnlocked) return;
+    final entry = svc.getLockedEntry(id);
+    if (entry != null && entry.asset.isVideo) return;
     final cached = svc.peekDecryptedBytes(id);
     if (cached != null) {
       _lazyBytes[id] = cached;
@@ -103,7 +149,7 @@ class _LockedPhotoDetailScreenState
     }
     try {
       final bytes = await svc.getDecryptedBytes(id);
-      if (mounted && bytes != null) {
+      if (mounted && bytes != null && svc.isUnlocked) {
         setState(() => _lazyBytes[id] = bytes);
       }
     } on Object {
@@ -307,13 +353,22 @@ class _LockedPhotoDetailScreenState
             itemBuilder: (ctx, idx) {
               final entry = state.findLockedEntry(ids[idx]);
               if (entry == null) return const SizedBox.shrink();
-              final bytes =
-                  _lazyBytes[entry.asset.id] ??
-                  state.lockedDecryptedBytes[entry.asset.id];
+              final lockedSvc = ref.read(lucidaLockedFolderServiceProvider);
+              final bytes = entry.asset.isVideo
+                  ? null
+                  : (_lazyBytes[entry.asset.id] ??
+                      state.lockedDecryptedBytes[entry.asset.id]);
+              final poster = entry.asset.isVideo
+                  ? (_videoPosters[entry.asset.id] ??
+                      lockedSvc.peekVideoThumbnailBytes(entry.asset.id))
+                  : null;
               return ZoomableMediaPage(
                 key: ValueKey('locked_page_${entry.asset.id}'),
                 asset: entry.asset,
                 imageBytes: bytes,
+                videoPosterBytes: poster,
+                lockedService: entry.asset.isVideo ? lockedSvc : null,
+                isActivePage: idx == safeIdx,
                 viewerKey: idx == safeIdx
                     ? const Key('locked_photo_interactive_viewer')
                     : null,

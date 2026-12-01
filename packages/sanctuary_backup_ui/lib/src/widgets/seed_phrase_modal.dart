@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// Displays the 12-word seed phrase in a modal bottom sheet.
 /// The user must tap "I've written this down" to dismiss.
 ///
+/// Includes a 1-tap Copy button and selectable single-line phrase so users
+/// saving into an external credential vault can copy cleanly without manual
+/// transcription errors.
+///
 /// App-agnostic: all colours and type come from [Theme.of].
-class SeedPhraseModal extends StatelessWidget {
+class SeedPhraseModal extends StatefulWidget {
   final String phrase;
   final VoidCallback onAcknowledged;
 
@@ -25,8 +30,25 @@ class SeedPhraseModal extends StatelessWidget {
   });
 
   @override
+  State<SeedPhraseModal> createState() => _SeedPhraseModalState();
+}
+
+class _SeedPhraseModalState extends State<SeedPhraseModal> {
+  bool _copied = false;
+
+  String get _cleanPhrase =>
+      widget.phrase.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
+
+  Future<void> _copyPhrase() async {
+    await Clipboard.setData(ClipboardData(text: _cleanPhrase));
+    if (!mounted) return;
+    setState(() => _copied = true);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final words = phrase.split(' ');
+    final cleanPhrase = _cleanPhrase;
+    final words = cleanPhrase.split(' ');
     final theme = Theme.of(context);
 
     return Padding(
@@ -49,8 +71,8 @@ class SeedPhraseModal extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Write these 12 words down on paper and keep them somewhere '
-              'safe. They are the only way to recover your data on a new '
+              'Write these 12 words down on paper or copy them into a safe '
+              'vault. They are the only way to recover your data on a new '
               'device.',
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
@@ -58,25 +80,49 @@ class SeedPhraseModal extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             _WordTable(words: words),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: SelectableText(
+                cleanPhrase,
+                key: const Key('seed_phrase_selectable_text'),
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const Key('copy_seed_phrase_button'),
+                onPressed: _copyPhrase,
+                icon: Icon(_copied ? Icons.check : Icons.copy_outlined),
+                label: Text(_copied ? 'Copied 12 words' : 'Copy 12 words'),
+              ),
+            ),
+            const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
                 onPressed: () {
-                  onAcknowledged();
+                  widget.onAcknowledged();
                   Navigator.pop(context, true);
                 },
                 icon: const Icon(Icons.check),
-                label: Text(acknowledgeLabel),
+                label: Text(widget.acknowledgeLabel),
               ),
             ),
-            if (declineLabel != null) ...[
+            if (widget.declineLabel != null) ...[
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
                 child: TextButton(
                   onPressed: () => Navigator.pop(context, false),
-                  child: Text(declineLabel!),
+                  child: Text(widget.declineLabel!),
                 ),
               ),
             ],

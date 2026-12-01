@@ -62,6 +62,7 @@ class PhotoCanvasView extends StatefulWidget {
     super.key,
     required this.asset,
     this.imageBytes,
+    this.videoPosterBytes,
     this.fit = BoxFit.cover,
     this.compact = false,
     this.applyAspectCrop = false,
@@ -73,6 +74,7 @@ class PhotoCanvasView extends StatefulWidget {
 
   final PhotoAsset asset;
   final Uint8List? imageBytes;
+  final Uint8List? videoPosterBytes;
   final BoxFit fit;
   final bool compact;
   final bool applyAspectCrop;
@@ -112,6 +114,7 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
         oldWidget.asset.sourcePath != widget.asset.sourcePath ||
         oldWidget.asset.isVideo != widget.asset.isVideo ||
         oldWidget.imageBytes != widget.imageBytes ||
+        oldWidget.videoPosterBytes != widget.videoPosterBytes ||
         oldWidget.blurPreview != widget.blurPreview ||
         oldWidget.isLockedVault != widget.isLockedVault) {
       _cancelPendingWork();
@@ -168,6 +171,13 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
   void _resolveAsyncSources() {
     final asset = widget.asset;
     if (asset.isVideo) {
+      // Pre-decrypted tiny .lcthumb poster renders directly without touching
+      // MediaMetadataRetriever or multi-MB video bytes!
+      if (widget.videoPosterBytes != null &&
+          widget.videoPosterBytes!.isNotEmpty) {
+        _videoKeyFrame = widget.videoPosterBytes;
+        return;
+      }
       final cachedThumb = VideoThumbnailCache.instance.peek(
         asset.id,
         maxWidth: _videoThumbMaxWidth,
@@ -177,17 +187,18 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
         _videoKeyFrame = cachedThumb;
         return;
       }
-      if (!widget.isLockedVault ||
-          (widget.imageBytes != null && widget.imageBytes!.isNotEmpty)) {
+      // Locked videos must NEVER pass giant decrypted video blobs over
+      // MethodChannel from grid tiles; they use .lcthumb via videoPosterBytes.
+      if (!widget.isLockedVault) {
         if (_deferIfFastFlinging()) return;
         final targetId = asset.id;
         _videoThumbTask?.cancel();
         final task = VideoThumbnailCache.instance.requestKeyFrame(
           assetId: asset.id,
-          sourcePath: widget.isLockedVault ? null : asset.sourcePath,
-          videoBytes: widget.imageBytes,
+          sourcePath: asset.sourcePath,
+          videoBytes: null,
           maxWidth: _videoThumbMaxWidth,
-          isLocked: widget.isLockedVault,
+          isLocked: false,
         );
         _videoThumbTask = task;
         unawaited(
@@ -290,7 +301,7 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
     final cacheWidth = _resolveCacheWidth(context);
 
     if (asset.isVideo) {
-      final keyFrame = _videoKeyFrame;
+      final keyFrame = widget.videoPosterBytes ?? _videoKeyFrame;
       if (keyFrame != null && keyFrame.isNotEmpty) {
         return Image(
           image: _boundedProvider(MemoryImage(keyFrame), cacheWidth),
@@ -604,9 +615,37 @@ class _LazyLockedPhotoViewState extends State<LazyLockedPhotoView> {
   }
 
   void _loadIfNeeded() {
-    final assetId = widget.entry.asset.id;
+    final asset = widget.entry.asset;
+    final assetId = asset.id;
     final svc = widget.lockedService;
     if (!svc.isUnlocked || !widget.entry.hasEncryptedBytes) return;
+
+    if (asset.isVideo) {
+      // Vault grid videos ONLY decrypt their tiny ~20 KB .lcthumb sidecar,
+      // NEVER the multi-megabyte encrypted .lclock video blob!
+      final cachedThumb = svc.peekVideoThumbnailBytes(assetId);
+      if (cachedThumb != null) {
+        _bytes = cachedThumb;
+        return;
+      }
+      if (_deferIfFastFlinging()) return;
+      _decryptTask?.cancel();
+      final task = svc.requestVideoThumbnailBytes(assetId);
+      _decryptTask = task;
+      unawaited(
+        task.future.then((thumb) {
+          if (!mounted || task.isCancelled || widget.entry.asset.id != assetId) {
+            return;
+          }
+          if (thumb != null && svc.isUnlocked) {
+            setState(() => _bytes = thumb);
+          }
+        }).catchError((Object _) {
+          // Missing/unreadable sidecar falls back cleanly to art frame.
+        }),
+      );
+      return;
+    }
 
     final cached = svc.peekDecryptedBytes(assetId);
     if (cached != null) {
@@ -636,11 +675,28 @@ class _LazyLockedPhotoViewState extends State<LazyLockedPhotoView> {
   @override
   Widget build(BuildContext context) {
     final svc = widget.lockedService;
+    final asset = widget.entry.asset;
+    if (asset.isVideo) {
+      final effectiveThumb = svc.isUnlocked
+          ? (_bytes ?? svc.peekVideoThumbnailBytes(asset.id))
+          : null;
+      return PhotoCanvasView(
+        asset: asset,
+        videoPosterBytes: effectiveThumb,
+        fit: widget.fit,
+        compact: widget.compact,
+        showDateStampOverlay: widget.showDateStampOverlay,
+        blurPreview: widget.blurPreview,
+        isLockedVault: true,
+        decodeWidth: widget.decodeWidth,
+      );
+    }
+
     final effectiveBytes = svc.isUnlocked
-        ? (_bytes ?? svc.peekDecryptedBytes(widget.entry.asset.id))
+        ? (_bytes ?? svc.peekDecryptedBytes(asset.id))
         : null;
     return PhotoCanvasView(
-      asset: widget.entry.asset,
+      asset: asset,
       imageBytes: effectiveBytes,
       fit: widget.fit,
       compact: widget.compact,

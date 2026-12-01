@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../models/photo_asset.dart';
+import '../services/locked_folder_service.dart';
 import 'local_video_player.dart';
 import 'photo_thumbnail_card.dart';
 
@@ -18,6 +19,9 @@ class ZoomableMediaPage extends StatefulWidget {
     super.key,
     required this.asset,
     this.imageBytes,
+    this.videoPosterBytes,
+    this.lockedService,
+    this.isActivePage = true,
     this.viewerKey,
     this.showVideoControls = true,
     this.onSingleTap,
@@ -26,6 +30,9 @@ class ZoomableMediaPage extends StatefulWidget {
 
   final PhotoAsset asset;
   final Uint8List? imageBytes;
+  final Uint8List? videoPosterBytes;
+  final LockedFolderService? lockedService;
+  final bool isActivePage;
   final Key? viewerKey;
   final bool showVideoControls;
   final VoidCallback? onSingleTap;
@@ -104,7 +111,10 @@ class _ZoomableMediaPageState extends State<ZoomableMediaPage>
       return LocalVideoPlayerWidget(
         key: Key('video_player_${widget.asset.id}'),
         asset: widget.asset,
-        decryptedBytes: widget.imageBytes,
+        decryptedBytes: widget.lockedService == null ? widget.imageBytes : null,
+        lockedService: widget.lockedService,
+        posterBytes: widget.videoPosterBytes,
+        isActive: widget.isActivePage,
         autoPlay: true,
         startMuted: true,
         showControls: widget.showVideoControls,
