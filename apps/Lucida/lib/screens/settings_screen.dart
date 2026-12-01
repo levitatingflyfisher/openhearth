@@ -9,6 +9,7 @@ import '../services/lucida_courier_service.dart';
 import '../services/punctum_bridge.dart';
 import '../state/lucida_providers.dart';
 import 'archived_screen.dart';
+import 'locked_folder_screen.dart';
 import 'memory_mutes_screen.dart';
 
 /// App Settings & Library Utilities: Originals mode, Blurred previews,
@@ -199,6 +200,21 @@ class SettingsScreen extends ConsumerWidget {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const MemoryMutesScreen(),
+                  ),
+                );
+              },
+            ),
+            const Divider(height: 1),
+            ListTile(
+              key: const Key('settings_open_locked_folder'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.lock_outline),
+              title: const Text('Private Vault'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LockedFolderScreen(),
                   ),
                 );
               },

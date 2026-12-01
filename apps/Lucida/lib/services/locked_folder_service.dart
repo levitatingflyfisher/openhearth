@@ -67,21 +67,46 @@ class LockedFolderEntry {
     required this.lockedAt,
     required this.hasEncryptedBytes,
     required this.openBytesRemoved,
+    this.folderName,
   });
 
   final PhotoAsset asset;
   final DateTime lockedAt;
   final bool hasEncryptedBytes;
   final bool openBytesRemoved;
+  final String? folderName;
+
+  /// Clean short folder name (never a raw filesystem path).
+  String get effectiveFolderName =>
+      LockedFolderService.normalizeFolderName(folderName ?? asset.folderName);
+
+  LockedFolderEntry copyWith({
+    PhotoAsset? asset,
+    DateTime? lockedAt,
+    bool? hasEncryptedBytes,
+    bool? openBytesRemoved,
+    String? folderName,
+  }) {
+    return LockedFolderEntry(
+      asset: asset ?? this.asset,
+      lockedAt: lockedAt ?? this.lockedAt,
+      hasEncryptedBytes: hasEncryptedBytes ?? this.hasEncryptedBytes,
+      openBytesRemoved: openBytesRemoved ?? this.openBytesRemoved,
+      folderName: folderName ?? this.folderName,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'asset': asset.toJson(),
         'lockedAt': lockedAt.toUtc().toIso8601String(),
         'hasEncryptedBytes': hasEncryptedBytes,
         'openBytesRemoved': openBytesRemoved,
+        if (folderName != null && folderName!.trim().isNotEmpty)
+          'folderName': LockedFolderService.normalizeFolderName(folderName),
       };
 
   factory LockedFolderEntry.fromJson(Map<String, dynamic> json) {
+    final rawFolder = json['folderName'] as String?;
     return LockedFolderEntry(
       asset: PhotoAsset.fromJson(
         Map<String, dynamic>.from(json['asset'] as Map),
@@ -89,6 +114,9 @@ class LockedFolderEntry {
       lockedAt: DateTime.parse(json['lockedAt'] as String).toUtc(),
       hasEncryptedBytes: (json['hasEncryptedBytes'] as bool?) ?? false,
       openBytesRemoved: (json['openBytesRemoved'] as bool?) ?? false,
+      folderName: rawFolder == null
+          ? null
+          : LockedFolderService.normalizeFolderName(rawFolder),
     );
   }
 }
@@ -673,11 +701,33 @@ class LockedFolderService {
             : maxConcurrentDecrypts;
 
   static const String appDomain = 'lucida_locked';
+  static const String defaultFolderName = 'General';
   static const int minPassphraseLength = 4;
   static const int defaultPbkdf2Iterations = 4096;
   static const int defaultMaxCachedEntries = 32;
   static const int defaultMaxCachedBytes = 32 * 1024 * 1024; // 32 MiB
   static const int defaultMaxConcurrentDecrypts = 2;
+
+  /// Normalizes any user folder label or source folder into a clean, short
+  /// display name and never exposes raw filesystem paths.
+  static String normalizeFolderName(String? raw) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return defaultFolderName;
+    final segments = trimmed
+        .split(RegExp(r'[/\\]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty && s != '.' && s != '..')
+        .toList();
+    if (segments.isEmpty) return defaultFolderName;
+    final candidate = segments.last;
+    if (candidate.isEmpty ||
+        candidate.toLowerCase() == 'library' ||
+        candidate.toLowerCase() == 'picked' ||
+        candidate == '0') {
+      return defaultFolderName;
+    }
+    return candidate;
+  }
 
   static const String metaBlobKey = 'locked/meta.json';
   static const String indexBlobKey = 'locked/index.lclock';
@@ -707,6 +757,7 @@ class LockedFolderService {
   int _cancelledDecryptCount = 0;
   bool _pumpScheduled = false;
   int _cachedBytesTotal = 0;
+  final List<String> _customLockedFolders = <String>[];
   final List<MemoryReel> _customLockedReels = <MemoryReel>[];
   final Set<String> _dismissedLockedReelIds = <String>{};
 
@@ -757,6 +808,28 @@ class LockedFolderService {
   Map<String, Uint8List> get decryptedBytesSnapshot {
     if (!isUnlocked) return const {};
     return Map<String, Uint8List>.unmodifiable(_decryptedBytesCache);
+  }
+
+  /// Sorted unique Private Vault folder names (combining custom folders and
+  /// clean short folder names of locked entries). Strictly empty when locked.
+  List<String> get lockedFolders {
+    if (!isUnlocked) return const [];
+    final byLower = <String, String>{};
+    for (final folder in _customLockedFolders) {
+      final clean = normalizeFolderName(folder);
+      byLower.putIfAbsent(clean.toLowerCase(), () => clean);
+    }
+    for (final entry in _entries.values) {
+      final clean = entry.effectiveFolderName;
+      byLower.putIfAbsent(clean.toLowerCase(), () => clean);
+    }
+    final list = byLower.values.toList()
+      ..sort((a, b) {
+        if (a == defaultFolderName && b != defaultFolderName) return -1;
+        if (b == defaultFolderName && a != defaultFolderName) return 1;
+        return a.toLowerCase().compareTo(b.toLowerCase());
+      });
+    return List<String>.unmodifiable(list);
   }
 
   /// User-created reels stored strictly inside the encrypted Locked Folder.
@@ -855,6 +928,7 @@ class LockedFolderService {
     _blobKey = keys.blobKey;
     _indexKey = keys.indexKey;
     _entries.clear();
+    _customLockedFolders.clear();
     _customLockedReels.clear();
     _dismissedLockedReelIds.clear();
     _isConfigured = true;
@@ -918,6 +992,7 @@ class LockedFolderService {
     }
 
     final loaded = <String, LockedFolderEntry>{};
+    final loadedFolders = <String>[];
     final loadedReels = <MemoryReel>[];
     final loadedDismissedReels = <String>{};
     final idxMap = unlockResult.indexMap;
@@ -929,6 +1004,16 @@ class LockedFolderService {
             Map<String, dynamic>.from(item),
           );
           loaded[entry.asset.id] = entry;
+        }
+      }
+      final rawFolders =
+          (idxMap['folders'] as List?)?.whereType<String>() ?? const [];
+      for (final rawName in rawFolders) {
+        final clean = normalizeFolderName(rawName);
+        if (!loadedFolders.any(
+          (f) => f.toLowerCase() == clean.toLowerCase(),
+        )) {
+          loadedFolders.add(clean);
         }
       }
       final rawReels = (idxMap['reels'] as List?) ?? const [];
@@ -957,6 +1042,9 @@ class LockedFolderService {
     _entries
       ..clear()
       ..addAll(loaded);
+    _customLockedFolders
+      ..clear()
+      ..addAll(loadedFolders);
     _customLockedReels
       ..clear()
       ..addAll(loadedReels);
@@ -1054,6 +1142,7 @@ class LockedFolderService {
     _indexKey = null;
     _lockedItemCount = _entries.isNotEmpty ? _entries.length : _lockedItemCount;
     _entries.clear();
+    _customLockedFolders.clear();
     _customLockedReels.clear();
     _dismissedLockedReelIds.clear();
   }
@@ -1264,12 +1353,14 @@ class LockedFolderService {
     Uint8List? fileBytes,
     bool removeOpenBytes = true,
     bool persistIndex = true,
+    String? folderName,
   }) async {
     _requireUnlocked();
 
     final sourceBytes =
         fileBytes ?? await _storage.readSourceFileBytes(asset.sourcePath);
     final now = _clock.now().toUtc();
+    final resolvedFolder = normalizeFolderName(folderName ?? asset.folderName);
 
     final preservedAsset = asset.copyWith(
       isLocked: false,
@@ -1284,6 +1375,7 @@ class LockedFolderService {
       'asset': preservedAsset.toJson(),
       'hasEncryptedBytes': sourceBytes != null,
       'openBytesRemoved': removeOpenBytes && sourceBytes != null,
+      'folderName': resolvedFolder,
     };
 
     final sealed = await _sealAssetBlob(
@@ -1303,6 +1395,7 @@ class LockedFolderService {
       lockedAt: now,
       hasEncryptedBytes: sourceBytes != null,
       openBytesRemoved: removeOpenBytes && sourceBytes != null,
+      folderName: resolvedFolder,
     );
     _entries[asset.id] = entry;
     if (sourceBytes != null) {
@@ -1396,6 +1489,8 @@ class LockedFolderService {
         openBytesRemoved:
             indexed?.openBytesRemoved ??
             ((parsed.meta['openBytesRemoved'] as bool?) ?? false),
+        folderName: indexed?.folderName ??
+            (parsed.meta['folderName'] as String?),
       );
       return (asset: effectiveAsset, bytes: bytes, entry: entry);
     } finally {
@@ -1452,8 +1547,47 @@ class LockedFolderService {
       lockedAt: currentEntry.lockedAt,
       hasEncryptedBytes: currentEntry.hasEncryptedBytes,
       openBytesRemoved: currentEntry.openBytesRemoved,
+      folderName: currentEntry.folderName,
     );
     _entries[nextAsset.id] = updatedEntry;
+    await _persistEncryptedIndex();
+    return updatedEntry;
+  }
+
+  /// Creates a named private folder stored strictly inside the encrypted
+  /// `locked/index.lclock`.
+  Future<String> createLockedFolder(String rawName) async {
+    _requireUnlocked();
+    final clean = normalizeFolderName(rawName);
+    final existing = _customLockedFolders.firstWhere(
+      (f) => f.toLowerCase() == clean.toLowerCase(),
+      orElse: () => '',
+    );
+    if (existing.isNotEmpty) return existing;
+    _customLockedFolders.add(clean);
+    await _persistEncryptedIndex();
+    return clean;
+  }
+
+  /// Moves a locked photo into [folderName] by updating only the encrypted
+  /// `locked/index.lclock` in O(1) without touching encrypted media blobs.
+  Future<LockedFolderEntry> moveLockedAssetToFolder(
+    String assetId,
+    String folderName,
+  ) async {
+    _requireUnlocked();
+    final currentEntry = _entries[assetId];
+    if (currentEntry == null) {
+      throw StateError('Locked photo not found: $assetId');
+    }
+    final clean = normalizeFolderName(folderName);
+    if (!_customLockedFolders.any(
+      (f) => f.toLowerCase() == clean.toLowerCase(),
+    )) {
+      _customLockedFolders.add(clean);
+    }
+    final updatedEntry = currentEntry.copyWith(folderName: clean);
+    _entries[assetId] = updatedEntry;
     await _persistEncryptedIndex();
     return updatedEntry;
   }
@@ -1727,6 +1861,7 @@ class LockedFolderService {
     final map = <String, Object?>{
       'version': 2,
       'entries': [for (final e in _entries.values) e.toJson()],
+      'folders': _customLockedFolders,
       'reels': [for (final r in _customLockedReels) r.toJson()],
       'dismissedReelIds': _dismissedLockedReelIds.toList()..sort(),
     };

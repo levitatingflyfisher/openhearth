@@ -681,8 +681,10 @@ void main() {
         await tester.tap(find.byKey(const Key('lightbox_back_button')));
         await tester.pumpAndSettle();
 
-        // Verify dedicated Private Vault tab ALSO respects Blurred previews!
-        await tester.tap(find.text('Vault'));
+        // Verify discreet Private Vault inside Settings ALSO respects Blurred previews!
+        await tester.tap(find.byKey(const Key('open_settings_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
         await tester.pumpAndSettle();
 
         await tester.enterText(

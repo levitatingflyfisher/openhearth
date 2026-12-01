@@ -145,6 +145,7 @@ class LucidaState {
     this.lockedFolderUnlocked = false,
     this.lockedFolderCount = 0,
     this.lockedEntries = const [],
+    this.lockedFolders = const [],
     this.lockedDecryptedBytes = const {},
     this.lockedReels = const [],
     this.openReels = const [],
@@ -200,6 +201,7 @@ class LucidaState {
   final bool lockedFolderUnlocked;
   final int lockedFolderCount;
   final List<LockedFolderEntry> lockedEntries;
+  final List<String> lockedFolders;
   final Map<String, Uint8List> lockedDecryptedBytes;
   final List<MemoryReel> lockedReels;
   final List<MemoryReel> openReels;
@@ -317,6 +319,7 @@ class LucidaState {
     bool? lockedFolderUnlocked,
     int? lockedFolderCount,
     List<LockedFolderEntry>? lockedEntries,
+    List<String>? lockedFolders,
     Map<String, Uint8List>? lockedDecryptedBytes,
     List<MemoryReel>? lockedReels,
     List<MemoryReel>? openReels,
@@ -367,6 +370,7 @@ class LucidaState {
       lockedFolderUnlocked: lockedFolderUnlocked ?? this.lockedFolderUnlocked,
       lockedFolderCount: lockedFolderCount ?? this.lockedFolderCount,
       lockedEntries: lockedEntries ?? this.lockedEntries,
+      lockedFolders: lockedFolders ?? this.lockedFolders,
       lockedDecryptedBytes: lockedDecryptedBytes ?? this.lockedDecryptedBytes,
       lockedReels: lockedReels ?? this.lockedReels,
       openReels: openReels ?? this.openReels,
@@ -921,6 +925,25 @@ class LucidaNotifier extends Notifier<LucidaState> {
     return entry;
   }
 
+  Future<String> createLockedFolder(String name) async {
+    final clean = await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .createLockedFolder(name);
+    _syncLockedFolderOnly(clearError: true);
+    return clean;
+  }
+
+  Future<LockedFolderEntry> moveLockedAssetToFolder(
+    String assetId,
+    String folderName,
+  ) async {
+    final entry = await ref
+        .read(lucidaLockedFolderServiceProvider)
+        .moveLockedAssetToFolder(assetId, folderName);
+    _syncLockedFolderOnly(clearError: true);
+    return entry;
+  }
+
   Future<LockedFolderEntry> revertLockedAssetToRevision(
     String assetId,
     int revisionNumber,
@@ -1145,6 +1168,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
       lockedFolderUnlocked: lockedSvc.isUnlocked,
       lockedFolderCount: lockedSvc.lockedItemCount,
       lockedEntries: entries,
+      lockedFolders: lockedSvc.lockedFolders,
       lockedEntriesById: Map<String, LockedFolderEntry>.unmodifiable(entriesById),
       lockedDecryptedBytes: lockedSvc.decryptedBytesSnapshot,
       lockedReels: lockedSvc.lockedReels,
@@ -1219,6 +1243,7 @@ class LucidaNotifier extends Notifier<LucidaState> {
       lockedFolderUnlocked: lockedSvc.isUnlocked,
       lockedFolderCount: lockedSvc.lockedItemCount,
       lockedEntries: lockedEntries,
+      lockedFolders: lockedSvc.lockedFolders,
       lockedEntriesById: Map<String, LockedFolderEntry>.unmodifiable(lockedById),
       lockedDecryptedBytes: lockedSvc.decryptedBytesSnapshot,
       lockedReels: lockedSvc.lockedReels,

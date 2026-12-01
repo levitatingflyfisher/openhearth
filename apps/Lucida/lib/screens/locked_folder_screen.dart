@@ -154,13 +154,12 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
 
 enum _LockedSubView { photos, memories }
 
-/// Dedicated AEAD-encrypted Private Photos Vault with full unlocked parity
-/// (3-column visual photo grid, pinch-zoom detail editor, Folio handoff,
-/// search/favorites filter, and animated Private Memories) and ZERO Share
-/// buttons.
+/// Dedicated AEAD-encrypted Private Vault with folder/album separation,
+/// 3-column visual photo grid, pinch-zoom detail editor, Folio handoff,
+/// search/favorites filter, animated Private Memories, and ZERO Share buttons.
 ///
 /// Automatically locks and zeros all in-memory keys and decrypted image bytes
-/// whenever the user switches tabs, leaves the screen, or backgrounds the app.
+/// whenever the user leaves the screen or backgrounds the app.
 class LockedFolderScreen extends ConsumerStatefulWidget {
   const LockedFolderScreen({super.key, this.embeddedInShell = false});
 
@@ -179,6 +178,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
   late final LucidaNotifier _notifier;
 
   _LockedSubView _subView = _LockedSubView.photos;
+  String? _selectedFolder;
   String _searchQuery = '';
   bool _favoritesOnly = false;
   bool _busy = false;
@@ -279,11 +279,96 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     _confirmCtrl.clear();
     _searchCtrl.clear();
     setState(() {
+      _selectedFolder = null;
       _searchQuery = '';
       _favoritesOnly = false;
       _subView = _LockedSubView.photos;
       _errorText = null;
     });
+  }
+
+  Future<void> _showCreateFolderDialog() async {
+    final created = await showDialog<String>(
+      context: context,
+      builder: (_) => const _FolderNameDialog(
+        fieldKey: Key('locked_new_folder_name_field'),
+        confirmKey: Key('locked_new_folder_confirm_button'),
+        confirmLabel: 'Create',
+      ),
+    );
+    if (created == null || created.isEmpty || !mounted) return;
+    final clean = await _notifier.createLockedFolder(created);
+    if (mounted) {
+      setState(() {
+        _subView = _LockedSubView.photos;
+        _selectedFolder = clean;
+      });
+    }
+  }
+
+  Future<void> _showMoveToFolderSheet(
+    LockedFolderEntry entry,
+    List<String> folders,
+  ) async {
+    final current = entry.effectiveFolderName;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: OhSpacing.insetMd,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Move to Folder',
+                style: Theme.of(ctx).textTheme.titleMedium,
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              for (final folder in folders) ...[
+                ListTile(
+                  key: Key('move_to_locked_folder_$folder'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.folder_outlined),
+                  title: Text(folder),
+                  trailing: folder == current
+                      ? const Icon(Icons.check)
+                      : null,
+                  onTap: () => Navigator.of(ctx).pop(folder),
+                ),
+                const Divider(height: 1),
+              ],
+              ListTile(
+                key: const Key('move_to_new_locked_folder_tile'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.create_new_folder_outlined),
+                title: const Text('New folder'),
+                onTap: () => Navigator.of(ctx).pop('__new__'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || selected == null) return;
+    if (selected == '__new__') {
+      final name = await showDialog<String>(
+        context: context,
+        builder: (_) => const _FolderNameDialog(
+          fieldKey: Key('locked_move_new_folder_field'),
+          confirmKey: Key('locked_move_new_folder_confirm'),
+          confirmLabel: 'Move',
+        ),
+      );
+      if (name != null && name.isNotEmpty && mounted) {
+        await _notifier.moveLockedAssetToFolder(entry.asset.id, name);
+      }
+      return;
+    }
+    if (selected != current) {
+      await _notifier.moveLockedAssetToFolder(entry.asset.id, selected);
+    }
   }
 
   Future<void> _openLockedDetail(
@@ -359,7 +444,11 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
 
   List<LockedFolderEntry> _filteredEntries(List<LockedFolderEntry> entries) {
     final q = _searchQuery.trim().toLowerCase();
+    final folderFilter = _selectedFolder;
     return entries.where((entry) {
+      if (folderFilter != null && entry.effectiveFolderName != folderFilter) {
+        return false;
+      }
       final a = entry.asset;
       if (_favoritesOnly && !a.isFavorite) return false;
       if (q.isEmpty) return true;
@@ -368,11 +457,133 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
         a.caption,
         a.dayKey,
         a.exif.placeLabel,
+        entry.effectiveFolderName,
         ...a.tags,
         ...a.people,
       ].join(' ').toLowerCase();
       return hay.contains(q);
     }).toList();
+  }
+
+  List<({String folder, List<LockedFolderEntry> entries})> _groupByFolder(
+    List<LockedFolderEntry> entries,
+  ) {
+    final grouped = <String, List<LockedFolderEntry>>{};
+    for (final entry in entries) {
+      grouped
+          .putIfAbsent(entry.effectiveFolderName, () => <LockedFolderEntry>[])
+          .add(entry);
+    }
+    final keys = grouped.keys.toList()
+      ..sort((a, b) {
+        if (a == LockedFolderService.defaultFolderName &&
+            b != LockedFolderService.defaultFolderName) {
+          return -1;
+        }
+        if (b == LockedFolderService.defaultFolderName &&
+            a != LockedFolderService.defaultFolderName) {
+          return 1;
+        }
+        return a.toLowerCase().compareTo(b.toLowerCase());
+      });
+    return [
+      for (final key in keys) (folder: key, entries: grouped[key]!),
+    ];
+  }
+
+  Widget _buildPhotoGridSliver({
+    required Key? gridKey,
+    required List<LockedFolderEntry> items,
+    required List<String> carouselIds,
+    required List<String> allFolders,
+    required bool blurPreviews,
+    required ThemeData theme,
+  }) {
+    return SliverGrid(
+      key: gridKey,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        mainAxisSpacing: 3,
+        crossAxisSpacing: 3,
+        childAspectRatio: 1.0,
+      ),
+      delegate: SliverChildBuilderDelegate(
+        (ctx, i) {
+          final entry = items[i];
+          final asset = entry.asset;
+          return Semantics(
+            button: true,
+            label: asset.displayTitle,
+            child: Material(
+              key: Key('locked_entry_card_${asset.id}'),
+              clipBehavior: Clip.antiAlias,
+              borderRadius: OhRadii.sm,
+              child: InkWell(
+                key: Key('locked_photo_tap_${asset.id}'),
+                onTap: () => _openLockedDetail(
+                  asset.id,
+                  assetIds: carouselIds,
+                ),
+                onLongPress: () => _showMoveToFolderSheet(entry, allFolders),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    LazyLockedPhotoView(
+                      lockedService: _lockedService,
+                      entry: entry,
+                      compact: true,
+                      showDateStampOverlay: false,
+                      blurPreview: blurPreviews,
+                    ),
+                    if (asset.isVideo)
+                      Positioned(
+                        top: 4,
+                        right: 4,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            asset.formattedDuration,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (asset.isFavorite)
+                      Positioned(
+                        bottom: 4,
+                        left: 4,
+                        child: Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.65),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(
+                            Icons.favorite,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+        childCount: items.length,
+      ),
+    );
   }
 
   @override
@@ -384,15 +595,21 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     final scaffold = Scaffold(
       key: const Key('private_vault_screen'),
       appBar: AppBar(
-        title: const Text('Vault'),
+        title: const Text('Private Vault'),
         actions: [
           if (state.lockedFolderUnlocked)
             OhBarActions(
               children: [
                 OhBarAction(
+                  key: const Key('locked_new_folder_button'),
+                  icon: Icons.create_new_folder_outlined,
+                  label: 'Folder',
+                  onPressed: _showCreateFolderDialog,
+                ),
+                OhBarAction(
                   key: const Key('locked_new_reel_button'),
                   icon: Icons.movie_creation_outlined,
-                  label: 'New Reel',
+                  label: 'Reel',
                   onPressed: state.lockedEntries.isEmpty
                       ? null
                       : () => _createLockedReel(state),
@@ -532,9 +749,24 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     OhColorRoles roles,
   ) {
     final entries = state.lockedEntries;
+    final folders = state.lockedFolders;
+    final activeFolder =
+        _selectedFolder != null && folders.contains(_selectedFolder)
+            ? _selectedFolder
+            : null;
+    if (activeFolder != _selectedFolder) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selectedFolder != activeFolder) {
+          setState(() => _selectedFolder = activeFolder);
+        }
+      });
+    }
     final filtered = _filteredEntries(entries);
     final reels = state.lockedReels;
     final blurPreviews = state.blurPreviewThumbnails;
+    final carouselIds = [for (final item in filtered) item.asset.id];
+    final folderSections =
+        activeFolder == null ? _groupByFolder(filtered) : const [];
 
     return Column(
       children: [
@@ -584,7 +816,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                   ),
                 ),
 
-                if (entries.isEmpty)
+                if (entries.isEmpty && folders.isEmpty)
                   SliverFillRemaining(
                     hasScrollBody: false,
                     child: Center(
@@ -607,6 +839,48 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                     ),
                   )
                 else if (_subView == _LockedSubView.photos) ...[
+                  if (folders.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: OhSpacing.xs),
+                        child: SingleChildScrollView(
+                          key: const Key('locked_folder_filter_row'),
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              Padding(
+                                padding:
+                                    const EdgeInsets.only(right: OhSpacing.xs),
+                                child: ChoiceChip(
+                                  key: const Key('locked_folder_chip_all'),
+                                  visualDensity: VisualDensity.compact,
+                                  selected: activeFolder == null,
+                                  label: const Text('All'),
+                                  onSelected: (_) =>
+                                      setState(() => _selectedFolder = null),
+                                ),
+                              ),
+                              for (final folder in folders)
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    right: OhSpacing.xs,
+                                  ),
+                                  child: ChoiceChip(
+                                    key: Key('locked_folder_chip_$folder'),
+                                    visualDensity: VisualDensity.compact,
+                                    selected: activeFolder == folder,
+                                    label: Text(folder),
+                                    onSelected: (_) => setState(
+                                      () => _selectedFolder = folder,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.only(bottom: OhSpacing.sm),
@@ -662,104 +936,52 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                         ),
                         child: Center(
                           child: Text(
-                            'No matching photos',
+                            activeFolder != null && _searchQuery.isEmpty
+                                ? 'No photos in $activeFolder'
+                                : 'No matching photos',
                             style: theme.textTheme.bodyMedium,
                           ),
                         ),
                       ),
                     )
-                  else
-                    SliverGrid(
-                      key: const Key('locked_photos_grid'),
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        mainAxisSpacing: 3,
-                        crossAxisSpacing: 3,
-                        childAspectRatio: 1.0,
-                      ),
-                      delegate: SliverChildBuilderDelegate(
-                        (ctx, i) {
-                          final entry = filtered[i];
-                          final asset = entry.asset;
-                          return Semantics(
-                            button: true,
-                            label: asset.displayTitle,
-                            child: Material(
-                              key: Key('locked_entry_card_${asset.id}'),
-                              clipBehavior: Clip.antiAlias,
-                              borderRadius: OhRadii.sm,
-                              child: InkWell(
-                                key: Key('locked_photo_tap_${asset.id}'),
-                                onTap: () => _openLockedDetail(
-                                  asset.id,
-                                  assetIds: [
-                                    for (final item in filtered) item.asset.id,
-                                  ],
-                                ),
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    LazyLockedPhotoView(
-                                      lockedService: _lockedService,
-                                      entry: entry,
-                                      compact: true,
-                                      showDateStampOverlay: false,
-                                      blurPreview: blurPreviews,
-                                    ),
-                                    if (asset.isVideo)
-                                      Positioned(
-                                        top: 4,
-                                        right: 4,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 5,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: Colors.black
-                                                .withValues(alpha: 0.72),
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                          ),
-                                          child: Text(
-                                            asset.formattedDuration,
-                                            style: theme.textTheme.labelSmall
-                                                ?.copyWith(
-                                              color: Colors.white,
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 10,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    if (asset.isFavorite)
-                                      Positioned(
-                                        bottom: 4,
-                                        left: 4,
-                                        child: Container(
-                                          padding: const EdgeInsets.all(3),
-                                          decoration: BoxDecoration(
-                                            color: Colors.black
-                                                .withValues(alpha: 0.65),
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                          ),
-                                          child: const Icon(
-                                            Icons.favorite,
-                                            size: 13,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
+                  else if (activeFolder == null && folderSections.length > 1)
+                    for (var sIdx = 0; sIdx < folderSections.length; sIdx++) ...[
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(
+                            top: OhSpacing.sm,
+                            bottom: OhSpacing.xs,
+                          ),
+                          child: Text(
+                            folderSections[sIdx].folder,
+                            key: Key(
+                              'locked_folder_section_${folderSections[sIdx].folder}',
                             ),
-                          );
-                        },
-                        childCount: filtered.length,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
                       ),
+                      _buildPhotoGridSliver(
+                        gridKey: sIdx == 0
+                            ? const Key('locked_photos_grid')
+                            : Key(
+                                'locked_photos_grid_${folderSections[sIdx].folder}',
+                              ),
+                        items: folderSections[sIdx].entries,
+                        carouselIds: carouselIds,
+                        allFolders: folders,
+                        blurPreviews: blurPreviews,
+                        theme: theme,
+                      ),
+                    ]
+                  else
+                    _buildPhotoGridSliver(
+                      gridKey: const Key('locked_photos_grid'),
+                      items: filtered,
+                      carouselIds: carouselIds,
+                      allFolders: folders,
+                      blurPreviews: blurPreviews,
+                      theme: theme,
                     ),
                 ] else ...[
                   if (reels.isEmpty && state.dismissedLockedReelIds.isNotEmpty)
@@ -929,6 +1151,64 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
           ),
         ),
         OhUndoBar(controller: _undoController),
+      ],
+    );
+  }
+}
+
+class _FolderNameDialog extends StatefulWidget {
+  const _FolderNameDialog({
+    required this.fieldKey,
+    required this.confirmKey,
+    required this.confirmLabel,
+  });
+
+  final Key fieldKey;
+  final Key confirmKey;
+  final String confirmLabel;
+
+  @override
+  State<_FolderNameDialog> createState() => _FolderNameDialogState();
+}
+
+class _FolderNameDialogState extends State<_FolderNameDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _ctrl.text.trim();
+    if (text.isEmpty) return;
+    Navigator.of(context).pop(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('New Folder'),
+      content: TextField(
+        key: widget.fieldKey,
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: 'Folder name'),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: widget.confirmKey,
+          onPressed: _submit,
+          style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+          child: Text(widget.confirmLabel),
+        ),
       ],
     );
   }

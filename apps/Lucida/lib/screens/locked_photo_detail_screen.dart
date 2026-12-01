@@ -588,6 +588,26 @@ class _LockedEditInfoSheetState extends ConsumerState<_LockedEditInfoSheet> {
     super.dispose();
   }
 
+  Future<void> _pickFolder(
+    BuildContext context,
+    LockedFolderEntry entry,
+    List<String> folders,
+  ) async {
+    final current = entry.effectiveFolderName;
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (_) => _DetailFolderPickerDialog(
+        currentFolder: current,
+        folders: folders,
+      ),
+    );
+    if (chosen != null && chosen.isNotEmpty && chosen != current && mounted) {
+      await ref
+          .read(lucidaProvider.notifier)
+          .moveLockedAssetToFolder(entry.asset.id, chosen);
+    }
+  }
+
   Future<void> _save(PhotoAsset updated) async {
     try {
       await ref.read(lucidaProvider.notifier).updateLockedAsset(updated);
@@ -810,9 +830,35 @@ class _LockedEditInfoSheetState extends ConsumerState<_LockedEditInfoSheet> {
                 key: const Key('locked_detail_info_tile'),
                 initiallyExpanded: widget.expandInfo,
                 title: const Text('Tags & Info'),
-                subtitle: Text('${asset.dayKey} | Rev ${asset.revisionCount}'),
+                subtitle: Text(
+                  '${entry.effectiveFolderName} | ${asset.dayKey}',
+                ),
                 childrenPadding: OhSpacing.insetSm,
                 children: [
+                  ListTile(
+                    key: const Key('locked_detail_folder_tile'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.folder_outlined),
+                    title: const Text('Folder'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          entry.effectiveFolderName,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                    onTap: () => _pickFolder(
+                      context,
+                      entry,
+                      state.lockedFolders,
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  const SizedBox(height: OhSpacing.xs),
                   Wrap(
                     spacing: OhSpacing.xs,
                     runSpacing: OhSpacing.xs,
@@ -975,6 +1021,78 @@ class _LockedEditInfoSheetState extends ConsumerState<_LockedEditInfoSheet> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _DetailFolderPickerDialog extends StatefulWidget {
+  const _DetailFolderPickerDialog({
+    required this.currentFolder,
+    required this.folders,
+  });
+
+  final String currentFolder;
+  final List<String> folders;
+
+  @override
+  State<_DetailFolderPickerDialog> createState() =>
+      _DetailFolderPickerDialogState();
+}
+
+class _DetailFolderPickerDialogState extends State<_DetailFolderPickerDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Folder'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final folder in widget.folders)
+              ListTile(
+                key: Key('detail_locked_folder_option_$folder'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(folder),
+                trailing:
+                    folder == widget.currentFolder ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.of(context).pop(folder),
+              ),
+            const SizedBox(height: OhSpacing.xs),
+            TextField(
+              key: const Key('detail_locked_new_folder_field'),
+              controller: _ctrl,
+              decoration: const InputDecoration(labelText: 'New folder'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('detail_locked_new_folder_save'),
+          onPressed: () {
+            final text = _ctrl.text.trim();
+            if (text.isEmpty) return;
+            Navigator.of(context).pop(text);
+          },
+          style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+          child: const Text('Move'),
+        ),
+      ],
     );
   }
 }

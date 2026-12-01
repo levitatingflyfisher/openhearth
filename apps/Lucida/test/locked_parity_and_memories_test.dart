@@ -256,8 +256,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Open dedicated Vault tab directly
-      await tester.tap(find.text('Vault'));
+      // Open Settings -> discreet Private Vault entry
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
       await tester.pumpAndSettle();
 
       // Unlock
@@ -307,8 +309,14 @@ void main() {
       // Lock folder and return to main app -> ZERO leak anywhere!
       await tester.tap(find.byKey(const Key('locked_lock_now_button')));
       await tester.pumpAndSettle();
-      expect(find.text('Private Vault'), findsOneWidget);
+      expect(find.byKey(const Key('locked_unlock_pin_field')), findsOneWidget);
       expect(find.text('Secret Weekend'), findsNothing);
+
+      // Pop back out of Private Vault and Settings to main shell
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
       // Check Main Memories tab -> zero locked photos & zero locked reels!
       await tester.tap(find.text('Memories'));

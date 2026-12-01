@@ -177,11 +177,13 @@ void main() {
     // Verify passport does NOT appear in Library!
     expect(find.text('Family Passport Scan'), findsNothing);
 
-    // Go directly to dedicated Vault tab (clean Private Vault, zero Settings clutter!)
-    await tester.tap(find.text('Vault'));
+    // Open Settings -> discreet Private Vault entry (no prominent Vault tab)
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Private Vault'), findsOneWidget);
+    expect(find.text('Private Vault'), findsWidgets);
 
     // Enter wrong PIN -> rejected cleanly
     await tester.enterText(
@@ -214,16 +216,16 @@ void main() {
     Navigator.of(tester.element(find.text('OpenHearth Folio Handoff'))).pop();
     await tester.pumpAndSettle();
 
-    // Return to Vault grid and switch to Photos tab -> MUST auto-lock immediately!
+    // Return to Vault grid, then back to Settings -> MUST auto-lock immediately!
     await tester.tap(find.byKey(const Key('locked_lightbox_back_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Photos'));
+    await tester.pageBack();
     await tester.pumpAndSettle();
 
-    // Return to Vault tab -> MUST show the Locked Gate again!
-    await tester.tap(find.text('Vault'));
+    // Re-open Private Vault -> MUST show the Locked Gate again!
+    await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
     await tester.pumpAndSettle();
-    expect(find.text('Private Vault'), findsOneWidget);
+    expect(find.byKey(const Key('locked_unlock_pin_field')), findsOneWidget);
     expect(find.byKey(Key('locked_photo_tap_${passport.id}')), findsNothing);
 
     // Unlock again, open detail, and unlock photo back to Library!
@@ -277,6 +279,6 @@ void main() {
     // Lock button locks immediately
     await tester.tap(find.byKey(const Key('locked_lock_now_button')));
     await tester.pumpAndSettle();
-    expect(find.text('Private Vault'), findsOneWidget);
+    expect(find.byKey(const Key('locked_unlock_pin_field')), findsOneWidget);
   });
 }

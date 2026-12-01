@@ -400,8 +400,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Open Vault tab and unlock.
-        await tester.tap(find.text('Vault'));
+        // Open Settings -> discreet Private Vault and unlock.
+        await tester.tap(find.byKey(const Key('open_settings_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const Key('locked_unlock_pin_field')),
@@ -432,7 +434,7 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pumpAndSettle();
-        expect(find.text('Private Vault'), findsOneWidget);
+        expect(find.byKey(const Key('locked_unlock_pin_field')), findsOneWidget);
 
         // Repeat full close (resumed -> inactive -> hidden -> paused -> detached) -> reopen cycle.
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -443,7 +445,7 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         await tester.pumpAndSettle();
 
-        // App remains responsive: can re-unlock Vault and navigate tabs cleanly.
+        // App remains responsive: can re-unlock Vault and return to Photos cleanly.
         await tester.enterText(
           find.byKey(const Key('locked_unlock_pin_field')),
           pin,
@@ -453,16 +455,19 @@ void main() {
         expect(liveLockedSvc.isUnlocked, isTrue);
         expect(find.byKey(Key('locked_photo_tap_${a0.id}')), findsOneWidget);
 
-        await tester.tap(find.text('Photos'));
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(liveLockedSvc.isUnlocked, isFalse);
+        await tester.pageBack();
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('library_scroll_view')), findsOneWidget);
       },
     );
   });
 
-  group('Clean Vault / Private Photos IA separation', () {
+  group('Discreet 3-tab shell & Private Vault folder separation', () {
     testWidgets(
-      'Vault tab contains ONLY Private Photos, Settings lives in Photos top bar without Locked mixing, and switching away from Vault auto-locks',
+      'Bottom nav has ONLY 3 tabs (Photos, Memories, Search) with no prominent Vault tab, and Private Vault opens discreetly from Settings and auto-locks on back',
       (tester) async {
         final storage = InMemoryLucidaStorage();
         final lib = LucidaLibraryService(
@@ -503,21 +508,65 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Vault tab shows ONLY Private Vault (zero unrelated Settings/Tools/Backup).
-        await tester.tap(find.text('Vault'));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('private_vault_screen')), findsOneWidget);
-        expect(find.text('Private Vault'), findsOneWidget);
-        expect(find.byKey(const Key('settings_list_view')), findsNothing);
-        expect(find.byKey(const Key('offline_ml_toggle')), findsNothing);
-        expect(find.byKey(const Key('settings_open_archived')), findsNothing);
-        expect(find.byKey(const Key('settings_open_memory_mutes')), findsNothing);
+        // 1. Bottom nav has strictly 3 destinations: Photos, Memories, Search (NO Vault tab!).
+        final nav = tester.widget<NavigationBar>(
+          find.byKey(const Key('lucida_bottom_nav')),
+        );
+        expect(nav.destinations.length, 3);
         expect(
-          find.text('Encrypted Catalog & Edits Backup (.ohbk)'),
+          find.descendant(
+            of: find.byKey(const Key('lucida_bottom_nav')),
+            matching: find.text('Vault'),
+          ),
           findsNothing,
         );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('lucida_bottom_nav')),
+            matching: find.text('Photos'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('lucida_bottom_nav')),
+            matching: find.text('Memories'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('lucida_bottom_nav')),
+            matching: find.text('Search'),
+          ),
+          findsOneWidget,
+        );
 
-        // Unlock Vault, then switch to Search tab -> MUST auto-lock immediately!
+        // 2. Search stays focused on discovery (no Locked/Integrity cards).
+        await tester.tap(find.text('Search'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('dam_search_field')), findsOneWidget);
+        expect(find.byKey(const Key('search_open_locked_folder')), findsNothing);
+        expect(find.byKey(const Key('run_integrity_audit_button')), findsNothing);
+
+        // 3. Settings opens from Photos AppBar with discreet Private Vault entry.
+        await tester.tap(find.text('Photos'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('open_settings_button')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('settings_screen')), findsOneWidget);
+        expect(find.byKey(const Key('settings_open_archived')), findsOneWidget);
+        expect(find.byKey(const Key('settings_open_memory_mutes')), findsOneWidget);
+        expect(find.byKey(const Key('settings_open_locked_folder')), findsOneWidget);
+
+        // 4. Opening Private Vault shows ONLY Private Vault (zero Settings/Backup widgets).
+        await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('private_vault_screen')), findsOneWidget);
+        expect(find.byKey(const Key('settings_list_view')), findsNothing);
+        expect(find.byKey(const Key('offline_ml_toggle')), findsNothing);
+
+        // Unlock, then pop back -> MUST auto-lock immediately!
         await tester.enterText(
           find.byKey(const Key('locked_unlock_pin_field')),
           pin,
@@ -526,27 +575,190 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('locked_photos_grid')), findsOneWidget);
 
-        await tester.tap(find.text('Search'));
+        await tester.pageBack();
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('dam_search_field')), findsOneWidget);
-        expect(find.byKey(const Key('search_open_locked_folder')), findsNothing);
-        expect(find.byKey(const Key('run_integrity_audit_button')), findsNothing);
-
-        // Returning to Vault tab shows sealed gate again.
-        await tester.tap(find.text('Vault'));
+        await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
         await tester.pumpAndSettle();
-        expect(find.text('Private Vault'), findsOneWidget);
+        expect(find.byKey(const Key('locked_unlock_pin_field')), findsOneWidget);
         expect(find.byKey(const Key('locked_photos_grid')), findsNothing);
+      },
+    );
 
-        // 2. Settings opens cleanly from Photos top bar with zero Private Vault entry.
-        await tester.tap(find.text('Photos'));
+    testWidgets(
+      'Private Vault separates photos into clean short folder names (zero raw paths), supports creating folders, moving photos, and filtering by folder chips',
+      (tester) async {
+        final storage = InMemoryLucidaStorage();
+        final seedLocked = LockedFolderService(
+          storage: storage,
+          lockedClock: fixedClock,
+          pbkdf2Iterations: 128,
+          useBackgroundIsolates: false,
+        );
+        await seedLocked.setupPassphrase(pin);
+
+        final now = fixedClock.now().toUtc();
+        final camAsset = PhotoAsset(
+          id: 'vault_cam_1',
+          sourcePath: '/storage/emulated/0/DCIM/Camera/IMG_101.png',
+          folderName: '/storage/emulated/0/DCIM/Camera',
+          fileName: 'IMG_101.png',
+          byteSize: 256,
+          sha256Hex: 'cam_sha',
+          capturedAt: now,
+          importedAt: now,
+          dayKey: formatDayKey(now),
+          title: 'Camera Shot',
+        );
+        final dlAsset = PhotoAsset(
+          id: 'vault_dl_1',
+          sourcePath: '/storage/emulated/0/Download/SCAN_202.png',
+          folderName: 'Downloads',
+          fileName: 'SCAN_202.png',
+          byteSize: 256,
+          sha256Hex: 'dl_sha',
+          capturedAt: now.subtract(const Duration(minutes: 5)),
+          importedAt: now,
+          dayKey: formatDayKey(now),
+          title: 'Passport Scan',
+        );
+        final genericAsset = PhotoAsset(
+          id: 'vault_gen_1',
+          sourcePath: '/picked/doc.png',
+          folderName: 'Library',
+          fileName: 'doc.png',
+          byteSize: 256,
+          sha256Hex: 'gen_sha',
+          capturedAt: now.subtract(const Duration(minutes: 10)),
+          importedAt: now,
+          dayKey: formatDayKey(now),
+          title: 'Tax Note',
+        );
+
+        await seedLocked.lockAsset(
+          camAsset,
+          fileBytes: _makePng(1),
+          removeOpenBytes: false,
+          persistIndex: false,
+        );
+        await seedLocked.lockAsset(
+          dlAsset,
+          fileBytes: _makePng(2),
+          removeOpenBytes: false,
+          persistIndex: false,
+        );
+        await seedLocked.lockAsset(
+          genericAsset,
+          fileBytes: _makePng(3),
+          removeOpenBytes: false,
+          persistIndex: true,
+        );
+        seedLocked.lock();
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sanctuaryAppDomainProvider.overrideWithValue(
+                LucidaLibraryService.appDomain,
+              ),
+              sanctuaryBackupConfigProvider.overrideWithValue(lucidaBackupConfig),
+              backupSerializerProvider.overrideWith(
+                (ref) => ref.watch(lucidaBackupSerializerProvider),
+              ),
+              secureKeyStoreProvider.overrideWithValue(InMemorySecureKeyStore()),
+              vaultStoreProvider.overrideWithValue(InMemoryVaultStore()),
+              lucidaStorageProvider.overrideWithValue(storage),
+              lucidaClockProvider.overrideWithValue(fixedClock),
+            ],
+            child: MaterialApp(
+              theme: OhTheme.light(),
+              home: const LockedFolderScreen(),
+            ),
+          ),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('open_settings_button')));
+
+        await tester.enterText(
+          find.byKey(const Key('locked_unlock_pin_field')),
+          pin,
+        );
+        await tester.tap(find.byKey(const Key('locked_unlock_submit_button')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('settings_screen')), findsOneWidget);
-        expect(find.byKey(const Key('settings_open_locked_folder')), findsNothing);
-        expect(find.byKey(const Key('settings_open_archived')), findsOneWidget);
-        expect(find.byKey(const Key('settings_open_memory_mutes')), findsOneWidget);
+
+        // Raw filesystem paths must NEVER be displayed anywhere!
+        expect(find.textContaining('/storage/emulated'), findsNothing);
+        expect(find.textContaining('/DCIM/'), findsNothing);
+
+        // Clean short folder chips + grouped folder sections rendered!
+        expect(find.byKey(const Key('locked_folder_chip_all')), findsOneWidget);
+        expect(find.byKey(const Key('locked_folder_chip_General')), findsOneWidget);
+        expect(find.byKey(const Key('locked_folder_chip_Camera')), findsOneWidget);
+        expect(find.byKey(const Key('locked_folder_chip_Downloads')), findsOneWidget);
+        expect(find.byKey(const Key('locked_folder_section_General')), findsOneWidget);
+        expect(find.byKey(const Key('locked_folder_section_Camera')), findsOneWidget);
+        await tester.dragUntilVisible(
+          find.byKey(const Key('locked_folder_section_Downloads')),
+          find.byKey(const Key('locked_unlocked_list_view')),
+          const Offset(0, -180),
+        );
+        expect(find.byKey(const Key('locked_folder_section_Downloads')), findsOneWidget);
+
+        // Scroll back to top and filter to Downloads -> shows ONLY Passport Scan!
+        await tester.dragUntilVisible(
+          find.byKey(const Key('locked_folder_chip_Downloads')),
+          find.byKey(const Key('locked_unlocked_list_view')),
+          const Offset(0, 220),
+        );
+        await tester.tap(find.byKey(const Key('locked_folder_chip_Downloads')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('locked_photo_tap_vault_dl_1')), findsOneWidget);
+        expect(find.byKey(const Key('locked_photo_tap_vault_cam_1')), findsNothing);
+        expect(find.byKey(const Key('locked_photo_tap_vault_gen_1')), findsNothing);
+
+        // Create a brand-new Private Vault folder ("IDs")
+        await tester.tap(find.byKey(const Key('locked_new_folder_button')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('locked_new_folder_name_field')),
+          'IDs',
+        );
+        await tester.tap(
+          find.byKey(const Key('locked_new_folder_confirm_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('locked_folder_chip_IDs')), findsOneWidget);
+        expect(find.text('No photos in IDs'), findsOneWidget);
+
+        // Switch to Downloads, long-press Passport Scan, and move it into "IDs"!
+        await tester.tap(find.byKey(const Key('locked_folder_chip_Downloads')));
+        await tester.pumpAndSettle();
+        await tester.longPress(
+          find.byKey(const Key('locked_photo_tap_vault_dl_1')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('move_to_locked_folder_IDs')));
+        await tester.pumpAndSettle();
+
+        // Filter to IDs -> Passport Scan is now inside IDs!
+        await tester.tap(find.byKey(const Key('locked_folder_chip_IDs')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('locked_photo_tap_vault_dl_1')), findsOneWidget);
+
+        // Lock and verify encrypted persistence across fresh reload (zero plaintext leak).
+        final rawIndex = await storage.readLockedBlob(
+          LockedFolderService.indexBlobKey,
+        );
+        expect(rawIndex, isNotNull);
+        expect(String.fromCharCodes(rawIndex!), isNot(contains('IDs')));
+
+        final reloaded = LockedFolderService(
+          storage: storage,
+          lockedClock: fixedClock,
+          pbkdf2Iterations: 128,
+          useBackgroundIsolates: false,
+        );
+        expect(await reloaded.unlock(pin), isTrue);
+        expect(reloaded.lockedFolders, contains('IDs'));
+        expect(reloaded.getLockedEntry('vault_dl_1')?.effectiveFolderName, 'IDs');
       },
     );
   });
