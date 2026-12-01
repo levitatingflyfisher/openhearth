@@ -36,7 +36,7 @@ Widget _harness({
         routes: [
           GoRoute(
             path: '/timer',
-            builder: (_, __) => const SizedBox.shrink(),
+            builder: (_, _) => const SizedBox.shrink(),
           ),
         ],
       ),
@@ -46,7 +46,7 @@ Widget _harness({
     overrides: [
       sharedPreferencesProvider.overrideWithValue(prefs),
       appDatabaseProvider.overrideWith((_) => db),
-      widgetLaunchOverrideProvider.overrideWithBuild((_, __) => widgetLaunch),
+      widgetLaunchOverrideProvider.overrideWithBuild((_, _) => widgetLaunch),
       appModeProvider.overrideWith((_) => Stream.value(mode)),
     ],
     child: MaterialApp.router(routerConfig: router),
@@ -153,7 +153,7 @@ void main() {
         routes: [
           GoRoute(
             path: '/timer',
-            builder: (_, __) => const Scaffold(body: ModePill()),
+            builder: (_, _) => const Scaffold(body: ModePill()),
           ),
         ],
       );
@@ -161,7 +161,7 @@ void main() {
       final container = ProviderContainer(overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
         appDatabaseProvider.overrideWith((_) => db),
-        widgetLaunchOverrideProvider.overrideWithBuild((_, __) => true),
+        widgetLaunchOverrideProvider.overrideWithBuild((_, _) => true),
         appModeProvider.overrideWith((_) => Stream.value(AppMode.flow)),
       ]);
       addTearDown(container.dispose);

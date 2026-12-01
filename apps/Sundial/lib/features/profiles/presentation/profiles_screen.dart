@@ -57,7 +57,7 @@ class _ProfilesScreenState extends ConsumerState<ProfilesScreen> {
           data: (profiles) => ListView.separated(
             padding: const EdgeInsets.all(AppSpacing.md),
             itemCount: profiles.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
+            separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) {
               final p = profiles[i];
               final canDelete = profiles.length > 1;

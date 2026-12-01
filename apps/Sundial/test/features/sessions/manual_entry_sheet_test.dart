@@ -58,11 +58,11 @@ Future<AppDatabase> _pumpSheet(
     routes: [
       GoRoute(
         path: '/',
-        builder: (_, __) => const Scaffold(body: Text('home')),
+        builder: (_, _) => const Scaffold(body: Text('home')),
       ),
       GoRoute(
         path: '/add',
-        builder: (_, __) => sheet,
+        builder: (_, _) => sheet,
       ),
     ],
   );

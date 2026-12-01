@@ -24,7 +24,6 @@ void main() {
     registerFallbackValue(FakeNotificationDetails());
     registerFallbackValue(FakeTZDateTime());
     registerFallbackValue(AndroidScheduleMode.inexactAllowWhileIdle);
-    registerFallbackValue(UILocalNotificationDateInterpretation.absoluteTime);
     registerFallbackValue(DateTimeComponents.dateAndTime);
   });
 
@@ -35,22 +34,26 @@ void main() {
     mockPlugin = MockPlugin();
     service = NotificationService(plugin: mockPlugin);
 
-    when(() => mockPlugin.initialize(any())).thenAnswer((_) async => true);
     when(
-      () => mockPlugin.show(any(), any(), any(), any()),
+      () => mockPlugin.initialize(settings: any(named: 'settings')),
+    ).thenAnswer((_) async => true);
+    when(
+      () => mockPlugin.show(
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        notificationDetails: any(named: 'notificationDetails'),
+      ),
     ).thenAnswer((_) async {});
-    when(() => mockPlugin.cancel(any())).thenAnswer((_) async {});
+    when(() => mockPlugin.cancel(id: any(named: 'id'))).thenAnswer((_) async {});
     when(
       () => mockPlugin.zonedSchedule(
-        any(),
-        any(),
-        any(),
-        any(),
-        any(),
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        scheduledDate: any(named: 'scheduledDate'),
+        notificationDetails: any(named: 'notificationDetails'),
         androidScheduleMode: any(named: 'androidScheduleMode'),
-        uiLocalNotificationDateInterpretation: any(
-          named: 'uiLocalNotificationDateInterpretation',
-        ),
         matchDateTimeComponents: any(named: 'matchDateTimeComponents'),
       ),
     ).thenAnswer((_) async {});
@@ -71,28 +74,37 @@ void main() {
   group('NotificationService.initialize', () {
     test('calls plugin.initialize', () async {
       await service.initialize();
-      verify(() => mockPlugin.initialize(any())).called(1);
+      verify(
+        () => mockPlugin.initialize(settings: any(named: 'settings')),
+      ).called(1);
     });
   });
 
   group('NotificationService.showImmediate', () {
     test('calls plugin.show with supplied title and body', () async {
       await service.showImmediate(id: 1, title: 'T', body: 'B');
-      verify(() => mockPlugin.show(1, 'T', 'B', any())).called(1);
+      verify(
+        () => mockPlugin.show(
+          id: 1,
+          title: 'T',
+          body: 'B',
+          notificationDetails: any(named: 'notificationDetails'),
+        ),
+      ).called(1);
     });
   });
 
   group('NotificationService.cancelWarrantyReminder', () {
     test('calls plugin.cancel', () async {
       await service.cancelWarrantyReminder('item-1');
-      verify(() => mockPlugin.cancel(any())).called(1);
+      verify(() => mockPlugin.cancel(id: any(named: 'id'))).called(1);
     });
   });
 
   group('NotificationService.cancelMaintenanceReminder', () {
     test('calls plugin.cancel', () async {
       await service.cancelMaintenanceReminder('log-1');
-      verify(() => mockPlugin.cancel(any())).called(1);
+      verify(() => mockPlugin.cancel(id: any(named: 'id'))).called(1);
     });
   });
 
@@ -107,15 +119,13 @@ void main() {
       );
       verifyNever(
         () => mockPlugin.zonedSchedule(
-          any(),
-          any(),
-          any(),
-          any(),
-          any(),
+          id: any(named: 'id'),
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+          scheduledDate: any(named: 'scheduledDate'),
+          notificationDetails: any(named: 'notificationDetails'),
           androidScheduleMode: any(named: 'androidScheduleMode'),
-          uiLocalNotificationDateInterpretation: any(
-            named: 'uiLocalNotificationDateInterpretation',
-          ),
+          matchDateTimeComponents: any(named: 'matchDateTimeComponents'),
         ),
       );
     });
@@ -129,15 +139,12 @@ void main() {
       );
       verify(
         () => mockPlugin.zonedSchedule(
-          any(),
-          any(),
-          any(),
-          any(),
-          any(),
+          id: any(named: 'id'),
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+          scheduledDate: any(named: 'scheduledDate'),
+          notificationDetails: any(named: 'notificationDetails'),
           androidScheduleMode: any(named: 'androidScheduleMode'),
-          uiLocalNotificationDateInterpretation: any(
-            named: 'uiLocalNotificationDateInterpretation',
-          ),
           matchDateTimeComponents: any(named: 'matchDateTimeComponents'),
         ),
       ).called(1);
@@ -154,15 +161,13 @@ void main() {
       );
       verifyNever(
         () => mockPlugin.zonedSchedule(
-          any(),
-          any(),
-          any(),
-          any(),
-          any(),
+          id: any(named: 'id'),
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+          scheduledDate: any(named: 'scheduledDate'),
+          notificationDetails: any(named: 'notificationDetails'),
           androidScheduleMode: any(named: 'androidScheduleMode'),
-          uiLocalNotificationDateInterpretation: any(
-            named: 'uiLocalNotificationDateInterpretation',
-          ),
+          matchDateTimeComponents: any(named: 'matchDateTimeComponents'),
         ),
       );
     });
@@ -176,15 +181,12 @@ void main() {
       );
       verify(
         () => mockPlugin.zonedSchedule(
-          any(),
-          any(),
-          any(),
-          any(),
-          any(),
+          id: any(named: 'id'),
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+          scheduledDate: any(named: 'scheduledDate'),
+          notificationDetails: any(named: 'notificationDetails'),
           androidScheduleMode: any(named: 'androidScheduleMode'),
-          uiLocalNotificationDateInterpretation: any(
-            named: 'uiLocalNotificationDateInterpretation',
-          ),
           matchDateTimeComponents: any(named: 'matchDateTimeComponents'),
         ),
       ).called(1);

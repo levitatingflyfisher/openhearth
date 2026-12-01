@@ -25,7 +25,7 @@ CustomTransitionPage<T> _fadePage<T>({
       key: key,
       child: child,
       transitionDuration: duration,
-      transitionsBuilder: (_, animation, __, child) => FadeTransition(
+      transitionsBuilder: (_, animation, _, child) => FadeTransition(
         opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
         child: child,
       ),
@@ -39,7 +39,7 @@ CustomTransitionPage<T> _slideUpPage<T>({
       key: key,
       child: child,
       transitionDuration: const Duration(milliseconds: 350),
-      transitionsBuilder: (_, animation, __, child) => SlideTransition(
+      transitionsBuilder: (_, animation, _, child) => SlideTransition(
         position: Tween<Offset>(
           begin: const Offset(0, 1),
           end: Offset.zero,

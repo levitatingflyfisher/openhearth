@@ -300,6 +300,7 @@ class Receipt {
     this.exportedAt,
     required this.createdAt,
     this.deletedAt,
+    this.isExample = false,
   });
 
   final String id;
@@ -320,8 +321,17 @@ class Receipt {
   final DateTime? exportedAt;
   final DateTime createdAt;
   final DateTime? deletedAt;
+  final bool isExample;
 
   bool get isDeleted => deletedAt != null;
+
+  /// True for tagged example receipts and legacy saved Trader Joe's sample
+  /// receipts created before example tagging existed.
+  bool get isExampleOrLegacySample =>
+      isExample ||
+      (merchant == "Trader Joe's" &&
+          totalCents == 2719 &&
+          rawOcrText.contains("TRADER JOE'S #142"));
 
   MathCheckResult get mathCheck {
     final sum = lineItems.fold<int>(0, (acc, item) => acc + item.totalCents);
@@ -386,6 +396,7 @@ class Receipt {
     DateTime? createdAt,
     DateTime? deletedAt,
     bool clearDeletedAt = false,
+    bool? isExample,
   }) {
     return Receipt(
       id: id ?? this.id,
@@ -406,6 +417,7 @@ class Receipt {
       exportedAt: clearExportedAt ? null : (exportedAt ?? this.exportedAt),
       createdAt: createdAt ?? this.createdAt,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
+      isExample: isExample ?? this.isExample,
     );
   }
 
@@ -428,6 +440,7 @@ class Receipt {
         'exportedAt': exportedAt?.toUtc().toIso8601String(),
         'createdAt': createdAt.toUtc().toIso8601String(),
         'deletedAt': deletedAt?.toUtc().toIso8601String(),
+        'isExample': isExample,
       };
 
   static Receipt fromJson(Map<String, dynamic> json) {
@@ -462,6 +475,7 @@ class Receipt {
       createdAt: _parseOptionalDateTime(json['createdAt']) ??
           DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
       deletedAt: _parseOptionalDateTime(json['deletedAt']),
+      isExample: json['isExample'] as bool? ?? false,
     );
   }
 

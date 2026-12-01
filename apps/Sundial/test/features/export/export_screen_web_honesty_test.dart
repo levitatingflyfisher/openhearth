@@ -56,25 +56,19 @@ class _FakeFilePicker extends FilePicker {
   }
 }
 
-/// Records the shareXFiles call the export tiles make. Extending
-/// [SharePlatform] (not the method channel) keeps the platform-interface
-/// token valid and never touches a real channel.
+/// Records the share call the export tiles make. Extending [SharePlatform]
+/// (not the method channel) keeps the platform-interface token valid and
+/// never touches a real channel.
 class _RecordingSharePlatform extends SharePlatform {
   List<XFile>? files;
   List<String>? fileNameOverrides;
   String? text;
 
   @override
-  Future<ShareResult> shareXFiles(
-    List<XFile> files, {
-    String? subject,
-    String? text,
-    Rect? sharePositionOrigin,
-    List<String>? fileNameOverrides,
-  }) async {
-    this.files = files;
-    this.fileNameOverrides = fileNameOverrides;
-    this.text = text;
+  Future<ShareResult> share(ShareParams params) async {
+    files = params.files;
+    fileNameOverrides = params.fileNameOverrides;
+    text = params.text;
     return const ShareResult('recorded', ShareResultStatus.success);
   }
 }
@@ -174,16 +168,22 @@ void main() {
   });
 
   group('ExportScreen — share works from bytes (no temp-file write)', () {
-    late _RecordingSharePlatform share;
+    final share = _RecordingSharePlatform();
     late SharePlatform previous;
 
-    setUp(() {
+    setUpAll(() {
       previous = SharePlatform.instance;
-      share = _RecordingSharePlatform();
       SharePlatform.instance = share;
     });
 
-    tearDown(() => SharePlatform.instance = previous);
+    setUp(() {
+      share
+        ..files = null
+        ..fileNameOverrides = null
+        ..text = null;
+    });
+
+    tearDownAll(() => SharePlatform.instance = previous);
 
     Finder shareButtonOf(String tileTitle) => find.descendant(
           of: find.ancestor(
@@ -228,7 +228,9 @@ void main() {
 
       await tester.runAsync(() async {
         await tester.tap(shareButtonOf('Plaintext (.sundial)'));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        for (var i = 0; i < 10 && share.files == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
       });
       await tester.pumpAndSettle();
 

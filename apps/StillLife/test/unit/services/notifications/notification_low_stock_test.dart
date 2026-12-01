@@ -17,7 +17,12 @@ void main() {
   test('showLowStockAlert calls plugin.show with low-stock message', () async {
     final plugin = _MockPlugin();
     when(
-      () => plugin.show(any(), any(), any(), any()),
+      () => plugin.show(
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        notificationDetails: any(named: 'notificationDetails'),
+      ),
     ).thenAnswer((_) async {});
     final svc = NotificationService(plugin: plugin);
 
@@ -30,10 +35,10 @@ void main() {
 
     verify(
       () => plugin.show(
-        any(),
-        'Low Stock: Coffee',
-        '2.0 remaining (threshold: 3.0)',
-        any(),
+        id: any(named: 'id'),
+        title: 'Low Stock: Coffee',
+        body: '2.0 remaining (threshold: 3.0)',
+        notificationDetails: any(named: 'notificationDetails'),
       ),
     ).called(1);
   });

@@ -407,4 +407,61 @@ void main() {
     expect(find.text('31-60d: 1'), findsOneWidget);
     expect(find.text('61-90d: 1'), findsOneWidget);
   });
+
+  testWidgets(
+    'PdfReaderScreen renders decrypted image documents via Image.memory with InteractiveViewer pinch and double-tap zoom',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // Minimal valid 1x1 transparent PNG.
+      final pngBytes = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      );
+
+      final storage = InMemoryVaultStorage();
+      final seedVault = VaultService(storage: storage, vaultClock: fixedClock);
+      await seedVault.unlockWithMasterKey(testKey);
+      final doc = await seedVault.addDocument(
+        title: 'Passport Photo Page',
+        category: DocumentCategory.identityPassports,
+        contentBytes: Uint8List.fromList(pngBytes),
+        fileName: 'passport.png',
+        mimeType: 'image/png',
+      );
+      seedVault.lock();
+
+      await tester.pumpWidget(
+        _wrapWithProviders(
+          storage: storage,
+          masterKey: testKey,
+          clock: fixedClock,
+          home: PdfReaderScreen(documentId: doc.id),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Decrypted image renders directly via Image.memory inside InteractiveViewer.
+      expect(find.byKey(const Key('pdf_interactive_viewer')), findsOneWidget);
+      expect(find.byKey(const Key('folio_decrypted_image')), findsOneWidget);
+      expect(find.textContaining('no extractable text'), findsNothing);
+      expect(find.text('100%'), findsOneWidget);
+
+      // Double-tap zooms to 200% and a second double-tap resets to 100%.
+      final zoomTarget = find.byKey(const Key('pdf_double_tap_zoom_target'));
+      final center = tester.getCenter(zoomTarget);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(find.text('200%'), findsOneWidget);
+
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(find.text('100%'), findsOneWidget);
+    },
+  );
 }

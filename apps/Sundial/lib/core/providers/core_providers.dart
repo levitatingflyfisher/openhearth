@@ -103,7 +103,7 @@ ThemeMode themeMode(Ref ref) {
   return prefs.when(
     data: (p) => p.themeMode.themeMode,
     loading: () => ThemeMode.system,
-    error: (_, __) => ThemeMode.system,
+    error: (_, _) => ThemeMode.system,
   );
 }
 

@@ -52,8 +52,9 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(tester.takeException(), isNotNull,
-        reason: 'the failure is said, as on riverpod 2');
+    expect(tester.takeException(), isNull,
+        reason: 'the failure is shown inline via OhReadError');
+    expect(find.text('Couldn’t read this item'), findsOneWidget);
     expect(find.byType(TextFormField), findsNothing,
         reason: 'no empty form to save over the item');
 

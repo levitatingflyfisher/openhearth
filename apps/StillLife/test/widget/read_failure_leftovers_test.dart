@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:openhearth_design/openhearth_design.dart';
@@ -220,6 +221,7 @@ void main() {
       (tester) async {
     var builds = 0;
     await tester.pumpWidget(ProviderScope(
+      retry: (_, _) => null,
       overrides: [
         authNotifierProvider.overrideWith(() => _FailingAuth(() => builds++)),
       ],

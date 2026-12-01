@@ -31,7 +31,7 @@ Map<String, Object?> _session(String id, int dur, {String? notes}) => {
       'end_time': 1000 + dur * 1000,
       'duration_secs': dur,
       'date_day': '2026-09-01',
-      if (notes != null) 'notes': notes,
+      'notes': ?notes,
       'created_at': 1000,
       'updated_at': 1000,
     };

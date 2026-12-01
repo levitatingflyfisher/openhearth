@@ -31,11 +31,11 @@ void main() {
         ShellRoute(
           builder: (context, state, child) => AppShell(child: child),
           routes: [
-            GoRoute(path: '/timer', builder: (_, __) => stub('timer page')),
-            GoRoute(path: '/history', builder: (_, __) => stub('history page')),
-            GoRoute(path: '/stats', builder: (_, __) => stub('stats page')),
+            GoRoute(path: '/timer', builder: (_, _) => stub('timer page')),
+            GoRoute(path: '/history', builder: (_, _) => stub('history page')),
+            GoRoute(path: '/stats', builder: (_, _) => stub('stats page')),
             GoRoute(
-                path: '/settings', builder: (_, __) => stub('settings page')),
+                path: '/settings', builder: (_, _) => stub('settings page')),
           ],
         ),
       ]);

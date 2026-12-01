@@ -183,16 +183,18 @@ class ExportScreen extends ConsumerWidget {
       // Web Share API is missing) and native alike. XFile.fromData's `name`
       // is ignored by share_plus; fileNameOverrides is the supported way to
       // name an in-memory file.
-      await Share.shareXFiles(
-        [
-          XFile.fromData(
-            Uint8List.fromList(utf8.encode(content)),
-            mimeType:
-                filename.endsWith('.json') ? 'application/json' : 'text/plain',
-          ),
-        ],
-        text: 'Sundial backup',
-        fileNameOverrides: [filename],
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              Uint8List.fromList(utf8.encode(content)),
+              mimeType:
+                  filename.endsWith('.json') ? 'application/json' : 'text/plain',
+            ),
+          ],
+          text: 'Sundial backup',
+          fileNameOverrides: [filename],
+        ),
       );
     } catch (e, st) {
       debugPrint('Share failed: $e\n$st');

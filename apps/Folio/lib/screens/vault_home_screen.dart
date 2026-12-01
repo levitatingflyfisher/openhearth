@@ -735,7 +735,7 @@ class _EmptyVaultCard extends StatelessWidget {
             ),
             const SizedBox(height: OhSpacing.xs),
             Text(
-              'Store passports, tax returns, insurance policies, and medical records encrypted on this device, assemble multi-page scans, or sign a PDF completely offline.',
+              'Store IDs, tax forms, and records encrypted on this phone.',
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: OhSpacing.md),

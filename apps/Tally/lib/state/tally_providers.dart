@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -7,6 +11,47 @@ import '../services/hledger_exporter.dart';
 import '../services/ocr_engine.dart';
 import '../services/receipt_parser.dart';
 import '../services/receipt_repository.dart';
+
+/// Result from picking a receipt capture file via the platform file picker.
+class PickedReceiptFile {
+  const PickedReceiptFile({
+    required this.name,
+    this.path,
+    this.textContent,
+  });
+
+  final String name;
+  final String? path;
+  final String? textContent;
+}
+
+/// Pluggable phone-first file picker abstraction so widget tests can exercise
+/// receipt file import deterministically without platform channels.
+typedef ReceiptFilePicker = Future<PickedReceiptFile?> Function();
+
+Future<PickedReceiptFile?> _defaultReceiptFilePicker() async {
+  final result = await FilePicker.platform.pickFiles(
+    withData: true,
+    type: FileType.custom,
+    allowedExtensions: const ['txt', 'ocr', 'jpg', 'jpeg', 'png'],
+  );
+  if (result == null || result.files.isEmpty) return null;
+  final file = result.files.first;
+  final lower = file.name.toLowerCase();
+  String? textContent;
+  if (lower.endsWith('.txt') || lower.endsWith('.ocr')) {
+    if (file.bytes != null) {
+      textContent = utf8.decode(file.bytes!, allowMalformed: true);
+    } else if (file.path != null) {
+      textContent = await File(file.path!).readAsString();
+    }
+  }
+  return PickedReceiptFile(
+    name: file.name,
+    path: file.path,
+    textContent: textContent,
+  );
+}
 
 /// Filter status for the home receipt ledger.
 enum ExportStatusFilter {
@@ -86,6 +131,10 @@ final receiptParserProvider = Provider<ReceiptParser>(
 
 final ocrEngineProvider = Provider<ReceiptOcrEngine>(
   (_) => const LocalTextFileOcrEngine(),
+);
+
+final receiptFilePickerProvider = Provider<ReceiptFilePicker>(
+  (_) => _defaultReceiptFilePicker,
 );
 
 final journalFileWriterProvider = Provider<JournalFileWriter>(
@@ -192,6 +241,35 @@ class ReceiptsNotifier extends Notifier<List<Receipt>> {
           r.copyWith(exportedToGlean: true, exportedAt: stamp)
         else
           r,
+    ];
+    state = updated;
+    await ref.read(receiptRepositoryProvider).saveReceipts(updated);
+  }
+
+  /// Removes all tagged or legacy sample receipts without touching user data.
+  /// Returns the removed receipts so the caller can wire 1-tap Undo.
+  Future<List<Receipt>> removeExampleReceipts() async {
+    final removed = <Receipt>[];
+    final kept = <Receipt>[];
+    for (final r in state) {
+      if (!r.isDeleted && r.isExampleOrLegacySample) {
+        removed.add(r);
+      } else {
+        kept.add(r);
+      }
+    }
+    if (removed.isEmpty) return const [];
+    state = kept;
+    await ref.read(receiptRepositoryProvider).saveReceipts(kept);
+    return removed;
+  }
+
+  Future<void> restoreReceipts(List<Receipt> receipts) async {
+    if (receipts.isEmpty) return;
+    final existingIds = state.map((r) => r.id).toSet();
+    final updated = [
+      ...receipts.where((r) => !existingIds.contains(r.id)),
+      ...state,
     ];
     state = updated;
     await ref.read(receiptRepositoryProvider).saveReceipts(updated);

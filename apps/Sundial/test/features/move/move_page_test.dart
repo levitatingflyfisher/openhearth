@@ -149,7 +149,7 @@ void main() {
       final router = GoRouter(initialLocation: '/onboarding', routes: [
         GoRoute(
             path: '/onboarding',
-            builder: (_, __) => const OnboardingScreen()),
+            builder: (_, _) => const OnboardingScreen()),
       ]);
       await tester.pumpWidget(ProviderScope(
         overrides: [

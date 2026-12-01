@@ -24,7 +24,7 @@ class ProfileChipRow extends ConsumerWidget {
       },
       loading: () => const SizedBox.shrink(),
       // Said, never a missing row: the household's people are still there.
-      error: (_, __) => InlineReadError(
+      error: (_, _) => InlineReadError(
         title: peopleReadFailed,
         onRetry: () => ref.invalidate(profilesListProvider),
       ),

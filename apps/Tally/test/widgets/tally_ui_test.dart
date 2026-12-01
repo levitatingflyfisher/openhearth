@@ -261,5 +261,122 @@ void main() {
         expect(content.contains('<uses-permission'), isFalse);
       },
     );
+
+    testWidgets(
+      'phone-first Pick file imports receipt, hides Sample when editing, and supports 1-tap sample cleanup & line-item Undo',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final prefs = await createPrefs();
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(prefs),
+              vaultStoreProvider.overrideWithValue(InMemoryVaultStore()),
+              receiptFilePickerProvider.overrideWithValue(
+                () async => const PickedReceiptFile(
+                  name: 'bakery_receipt.txt',
+                  textContent:
+                      'SUNRISE BAKERY\n2026-11-20\nCROISSANT 4.50\nESPRESSO 3.50\nTOTAL 8.00\n',
+                ),
+              ),
+              ...tallyBackupOverrides(
+                keyStoreOverride: InMemorySecureKeyStore(),
+              ),
+            ],
+            child: const TallyApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Add a real receipt via the phone-first Pick file button.
+        await tester.tap(find.byKey(const Key('scan_receipt_primary_button')));
+        await tester.pumpAndSettle();
+
+        // Manual desktop path field is collapsed inside Advanced tile.
+        expect(find.byKey(const Key('ocr_image_path_input')), findsNothing);
+        expect(find.textContaining('/path/to/receipt.txt'), findsNothing);
+
+        await tester.ensureVisible(
+          find.byKey(const Key('pick_receipt_file_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('pick_receipt_file_button')));
+        await tester.pumpAndSettle();
+
+        final captureScroll = find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('math_check_banner')),
+          -200,
+          scrollable: captureScroll,
+        );
+        expect(find.textContaining('Math balanced'), findsOneWidget);
+
+        // Remove a line item and restore it with persistent OhUndoBar.
+        await tester.scrollUntilVisible(
+          find.text('Remove'),
+          200,
+          scrollable: captureScroll,
+        );
+        await tester.ensureVisible(find.text('Remove').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove').first);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Removed "'), findsOneWidget);
+        await tester.tap(find.text('Undo'));
+        await tester.pumpAndSettle();
+        expect(find.text('Croissant'), findsOneWidget);
+
+        // Save user receipt.
+        await tester.tap(find.byKey(const Key('save_receipt_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Sunrise Bakery'), findsOneWidget);
+        expect(
+          find.byKey(const Key('remove_example_receipts_banner')),
+          findsNothing,
+        );
+
+        // Editing an existing receipt hides the Sample AppBar action.
+        await tester.tap(find.text('Sunrise Bakery'));
+        await tester.pumpAndSettle();
+        expect(find.text('Edit receipt'), findsOneWidget);
+        expect(find.text('Sample'), findsNothing);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        // 2. Load and save a Sample receipt; verify 1-tap Remove sample deletes
+        // ONLY the sample receipt while preserving Sunrise Bakery.
+        await tester.tap(find.byKey(const Key('scan_receipt_primary_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sample'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('save_receipt_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text("Trader Joe's"), findsOneWidget);
+        expect(find.text('Sunrise Bakery'), findsOneWidget);
+        expect(
+          find.byKey(const Key('remove_example_receipts_banner')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('remove_example_receipts_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text("Trader Joe's"), findsNothing);
+        expect(find.text('Sunrise Bakery'), findsOneWidget);
+        expect(find.text('Removed sample receipt'), findsOneWidget);
+      },
+    );
   });
 }

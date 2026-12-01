@@ -60,7 +60,7 @@ void main() {
       ),
       GoRoute(
         path: '/edit',
-        builder: (_, __) =>
+        builder: (_, _) =>
             SessionEditSheet(sessionId: session.id, initialSession: session),
       ),
     ]);
@@ -153,7 +153,7 @@ void main() {
         ProviderScope.containerOf(tester.element(find.byType(Scaffold).last));
     // In the app the Timer screen under this route keeps the (auto-dispose)
     // timer provider alive; stand in for it.
-    final keepAlive = container.listen(timerProvider, (_, __) {});
+    final keepAlive = container.listen(timerProvider, (_, _) {});
     addTearDown(keepAlive.close);
     final notifier = container.read(timerProvider.notifier);
     await tester.runAsync(() async {

@@ -33,7 +33,7 @@ void main() {
         sharedPreferencesProvider.overrideWithValue(prefs),
         appRouterProvider.overrideWith(
           (ref) => GoRouter(routes: [
-            GoRoute(path: '/', builder: (_, __) => const SizedBox()),
+            GoRoute(path: '/', builder: (_, _) => const SizedBox()),
           ]),
         ),
         appDatabaseProvider.overrideWithValue(db),

@@ -34,7 +34,12 @@ void main() {
     repo = _MockRepo();
     plugin = _MockPlugin();
     when(
-      () => plugin.show(any(), any(), any(), any()),
+      () => plugin.show(
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        notificationDetails: any(named: 'notificationDetails'),
+      ),
     ).thenAnswer((_) async {});
     ctrl = QuantityController(
       repo: repo,
@@ -57,7 +62,14 @@ void main() {
         () => repo.decrementQuantity('i1'),
       ).thenAnswer((_) async => Success(_item(quantity: 2.0, threshold: 3.0)));
       await ctrl.decrement('i1');
-      verify(() => plugin.show(any(), any(), any(), any())).called(1);
+      verify(
+        () => plugin.show(
+          id: any(named: 'id'),
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+          notificationDetails: any(named: 'notificationDetails'),
+        ),
+      ).called(1);
     },
   );
 
@@ -66,7 +78,14 @@ void main() {
       () => repo.decrementQuantity('i1'),
     ).thenAnswer((_) async => Success(_item(quantity: 5.0, threshold: 3.0)));
     await ctrl.decrement('i1');
-    verifyNever(() => plugin.show(any(), any(), any(), any()));
+    verifyNever(
+      () => plugin.show(
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        notificationDetails: any(named: 'notificationDetails'),
+      ),
+    );
   });
 
   test('does not fire notification when lowStockThreshold is null', () async {
@@ -74,7 +93,14 @@ void main() {
       () => repo.decrementQuantity('i1'),
     ).thenAnswer((_) async => Success(_item(quantity: 2.0)));
     await ctrl.decrement('i1');
-    verifyNever(() => plugin.show(any(), any(), any(), any()));
+    verifyNever(
+      () => plugin.show(
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        notificationDetails: any(named: 'notificationDetails'),
+      ),
+    );
   });
 
   test('silently swallows repo failure', () async {

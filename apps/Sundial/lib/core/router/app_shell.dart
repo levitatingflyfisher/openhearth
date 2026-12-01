@@ -86,7 +86,7 @@ class _AppShellState extends ConsumerState<AppShell> {
             loading: () => const Scaffold(
               body: Center(child: CircularProgressIndicator()),
             ),
-            error: (_, __) => const FlowScreen(),
+            error: (_, _) => const FlowScreen(),
           );
 
     return Stack(

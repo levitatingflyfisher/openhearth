@@ -22,6 +22,7 @@ const _exempt = {
   'lib/services/ml/on_device/smolvlm_engine.dart',
   'lib/services/export/csv_export_service.dart',
   'lib/services/database/daos/appraisal_dao.dart',
+  'lib/services/database/daos/item_dao.dart',
   'lib/l10n/arb/app_localizations.dart',
 };
 void main() {

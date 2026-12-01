@@ -38,7 +38,7 @@ void main() {
             routes: [
               ShellRoute(
                 builder: (context, state, child) => AppShell(child: child),
-                routes: [GoRoute(path: '/timer', builder: (_, __) => tab)],
+                routes: [GoRoute(path: '/timer', builder: (_, _) => tab)],
               ),
             ],
           ),

@@ -62,7 +62,7 @@ void main() {
                 routes: [
                   GoRoute(
                     path: '/timer',
-                    builder: (_, __) =>
+                    builder: (_, _) =>
                         const SizedBox.expand(key: Key('tab-content')),
                   ),
                 ],

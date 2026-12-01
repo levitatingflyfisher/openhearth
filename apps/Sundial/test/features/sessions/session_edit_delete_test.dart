@@ -67,7 +67,7 @@ void main() {
       ),
       GoRoute(
         path: '/edit',
-        builder: (_, __) =>
+        builder: (_, _) =>
             SessionEditSheet(sessionId: session.id, initialSession: session),
       ),
     ]);

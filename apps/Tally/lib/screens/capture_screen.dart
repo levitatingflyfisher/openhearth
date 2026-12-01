@@ -48,6 +48,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
   late final TextEditingController _totalController;
 
   late Receipt _draft;
+  final OhUndoController _undoController = OhUndoController();
   String? _ocrNotice;
   bool _ocrRunning = false;
   int _manualLineCounter = 0;
@@ -95,6 +96,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
     _taxController.dispose();
     _tipController.dispose();
     _totalController.dispose();
+    _undoController.dispose();
     super.dispose();
   }
 
@@ -111,11 +113,11 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
     return '${neg ? '-' : ''}${abs ~/ 100}.${(abs % 100).toString().padLeft(2, '0')}';
   }
 
-  void _runParse() {
+  void _runParse({bool asExample = false}) {
     final raw = _ocrController.text.trim();
     if (raw.isEmpty) {
       setState(() {
-        _ocrNotice = 'Paste receipt text or load the sample receipt first.';
+        _ocrNotice = 'Paste receipt text or pick a local file first.';
       });
       return;
     }
@@ -135,6 +137,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       _draft = parsed.copyWith(
         exportedToGlean: _draft.exportedToGlean,
         exportedAt: _draft.exportedAt,
+        isExample: asExample,
       );
       _merchantController.text = parsed.merchant;
       _dateController.text = _formatDate(parsed.date);
@@ -143,6 +146,46 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       _totalController.text = _centsToPlainDecimal(parsed.totalCents);
       _ocrNotice = null;
     });
+  }
+
+  Future<void> _pickReceiptFile() async {
+    setState(() {
+      _ocrRunning = true;
+      _ocrNotice = null;
+    });
+    try {
+      final picked = await ref.read(receiptFilePickerProvider)();
+      if (!mounted) return;
+      if (picked == null) {
+        setState(() => _ocrRunning = false);
+        return;
+      }
+      if (picked.path != null && picked.path!.isNotEmpty) {
+        _imagePathController.text = picked.path!;
+      }
+      if (picked.textContent != null && picked.textContent!.trim().isNotEmpty) {
+        _ocrController.text = picked.textContent!;
+        setState(() => _ocrRunning = false);
+        _runParse(asExample: false);
+        return;
+      }
+      if (picked.path != null && picked.path!.isNotEmpty) {
+        setState(() => _ocrRunning = false);
+        await _runLocalOcrFromPath();
+        return;
+      }
+      setState(() {
+        _ocrRunning = false;
+        _ocrNotice =
+            'Could not read ${picked.name} locally. Pick a .txt/.ocr file or paste receipt text.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _ocrRunning = false;
+        _ocrNotice = 'Could not open the file picker. Paste receipt text instead.';
+      });
+    }
   }
 
   Future<void> _runLocalOcrFromPath() async {
@@ -165,7 +208,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       if (!mounted) return;
       _ocrController.text = result.rawText;
       setState(() => _ocrRunning = false);
-      _runParse();
+      _runParse(asExample: false);
     } on OcrEngineUnavailableException catch (err) {
       if (!mounted) return;
       setState(() {
@@ -184,7 +227,34 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
 
   void _loadSampleReceipt() {
     _ocrController.text = kSampleGroceryReceiptText.trim();
-    _runParse();
+    _imagePathController.clear();
+    _runParse(asExample: true);
+  }
+
+  void _clearOcrInput() {
+    setState(() {
+      _ocrController.clear();
+      _imagePathController.clear();
+      _ocrNotice = null;
+      if (_draft.isExample) {
+        _merchantController.clear();
+        _taxController.text = '0.00';
+        _tipController.text = '0.00';
+        _totalController.text = '0.00';
+        _draft = _draft.copyWith(
+          merchant: '',
+          lineItems: const [],
+          subtotalCents: 0,
+          taxCents: 0,
+          tipCents: 0,
+          totalCents: 0,
+          rawOcrText: '',
+          clearImagePath: true,
+          parseConfidence: 0.0,
+          isExample: false,
+        );
+      }
+    });
   }
 
   Receipt _buildCurrentReceipt() {
@@ -366,10 +436,26 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
   }
 
   void _removeLineItem(String id) {
+    final index = _draft.lineItems.indexWhere((i) => i.id == id);
+    if (index < 0) return;
+    final removed = _draft.lineItems[index];
     setState(() {
-      final nextItems = _draft.lineItems.where((i) => i.id != id).toList();
+      final nextItems = List<ReceiptLineItem>.of(_draft.lineItems)
+        ..removeAt(index);
       _draft = _buildCurrentReceipt().copyWith(lineItems: nextItems);
     });
+    _undoController.show(
+      message: 'Removed "${removed.description}"',
+      onUndo: () async {
+        if (!mounted) return;
+        setState(() {
+          final restored = List<ReceiptLineItem>.of(_draft.lineItems);
+          final insertAt = index.clamp(0, restored.length);
+          restored.insert(insertAt, removed);
+          _draft = _buildCurrentReceipt().copyWith(lineItems: restored);
+        });
+      },
+    );
   }
 
   Future<void> _saveReceipt() async {
@@ -395,16 +481,17 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
       appBar: AppBar(
         title: Text(isEditing ? 'Edit receipt' : 'Scan receipt'),
         actions: [
-          OhBarActions(
-            children: [
-              OhBarAction(
-                icon: Icons.science_outlined,
-                label: 'Sample',
-                semanticLabel: 'Load sample receipt',
-                onPressed: _loadSampleReceipt,
-              ),
-            ],
-          ),
+          if (!isEditing)
+            OhBarActions(
+              children: [
+                OhBarAction(
+                  icon: Icons.science_outlined,
+                  label: 'Sample',
+                  semanticLabel: 'Load sample receipt',
+                  onPressed: _loadSampleReceipt,
+                ),
+              ],
+            ),
         ],
       ),
       body: OhPage(
@@ -427,12 +514,12 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'Receipt OCR text',
+                      'Receipt text',
                       style: theme.textTheme.titleMedium,
                     ),
                     const SizedBox(height: OhSpacing.xs),
                     Text(
-                      'Paste thermal receipt text or import a local capture file. Parsing stays 100% offline.',
+                      'Pick a capture file or paste receipt text. Parsing stays offline.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: OhSpacing.sm),
@@ -441,6 +528,7 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
                       controller: _ocrController,
                       minLines: 4,
                       maxLines: 6,
+                      onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(
                         hintText: 'Paste receipt OCR text here...',
                       ),
@@ -460,40 +548,72 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
                           ),
                         ),
                         OutlinedButton.icon(
-                          key: const Key('load_sample_button'),
-                          onPressed: _loadSampleReceipt,
-                          icon: const Icon(Icons.receipt_outlined),
-                          label: const Text('Try sample'),
+                          key: const Key('pick_receipt_file_button'),
+                          onPressed: _ocrRunning ? null : _pickReceiptFile,
+                          icon: const Icon(Icons.folder_open_outlined),
+                          label: Text(
+                            _ocrRunning ? 'Reading...' : 'Pick file',
+                          ),
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(48, 48),
                           ),
                         ),
+                        if (_ocrController.text.isNotEmpty)
+                          TextButton.icon(
+                            key: const Key('clear_ocr_text_button'),
+                            onPressed: _clearOcrInput,
+                            icon: const Icon(Icons.clear),
+                            label: const Text('Clear'),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                            ),
+                          ),
                       ],
                     ),
-                    const SizedBox(height: OhSpacing.md),
-                    TextField(
-                      key: const Key('ocr_image_path_input'),
-                      controller: _imagePathController,
-                      decoration: const InputDecoration(
-                        labelText: 'Local file path (optional)',
-                        hintText: '/path/to/receipt.txt',
-                      ),
-                    ),
                     const SizedBox(height: OhSpacing.xs),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        key: const Key('run_local_ocr_button'),
-                        onPressed: _ocrRunning ? null : _runLocalOcrFromPath,
-                        icon: const Icon(Icons.document_scanner_outlined),
-                        label: Text(
-                          _ocrRunning
-                              ? 'Reading local file...'
-                              : 'Import from local path',
+                    Theme(
+                      data: theme.copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        key: const Key('advanced_local_path_tile'),
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(
+                          bottom: OhSpacing.xs,
                         ),
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(48, 48),
+                        title: Text(
+                          'Advanced: Local file path',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: roles.textSecondary,
+                          ),
                         ),
+                        children: [
+                          TextField(
+                            key: const Key('ocr_image_path_input'),
+                            controller: _imagePathController,
+                            decoration: const InputDecoration(
+                              labelText: 'Local file path',
+                              hintText: 'receipt.txt',
+                            ),
+                          ),
+                          const SizedBox(height: OhSpacing.xs),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              key: const Key('run_local_ocr_button'),
+                              onPressed:
+                                  _ocrRunning ? null : _runLocalOcrFromPath,
+                              icon:
+                                  const Icon(Icons.document_scanner_outlined),
+                              label: Text(
+                                _ocrRunning
+                                    ? 'Reading local file...'
+                                    : 'Import from local path',
+                              ),
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     if (_ocrNotice != null) ...[
@@ -764,45 +884,51 @@ class _CaptureScreenState extends ConsumerState<CaptureScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: Material(
-        elevation: 2,
-        color: theme.colorScheme.surface,
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              OhSpacing.md,
-              OhSpacing.sm,
-              OhSpacing.md,
-              OhSpacing.sm,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                FilledButton.icon(
-                  key: const Key('save_receipt_button'),
-                  onPressed: _saveReceipt,
-                  icon: const Icon(Icons.check),
-                  label: Text(isEditing ? 'Save changes' : 'Save receipt'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(52),
-                  ),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OhUndoBar(controller: _undoController),
+          Material(
+            elevation: 2,
+            color: theme.colorScheme.surface,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  OhSpacing.md,
+                  OhSpacing.sm,
+                  OhSpacing.md,
+                  OhSpacing.sm,
                 ),
-                const SizedBox(height: OhSpacing.xs),
-                OutlinedButton.icon(
-                  key: const Key('preview_journal_button'),
-                  onPressed: _previewExport,
-                  icon: const Icon(Icons.code),
-                  label: const Text('Preview Glean .journal'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                  ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    FilledButton.icon(
+                      key: const Key('save_receipt_button'),
+                      onPressed: _saveReceipt,
+                      icon: const Icon(Icons.check),
+                      label: Text(isEditing ? 'Save changes' : 'Save receipt'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52),
+                      ),
+                    ),
+                    const SizedBox(height: OhSpacing.xs),
+                    OutlinedButton.icon(
+                      key: const Key('preview_journal_button'),
+                      onPressed: _previewExport,
+                      icon: const Icon(Icons.code),
+                      label: const Text('Preview Glean .journal'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }

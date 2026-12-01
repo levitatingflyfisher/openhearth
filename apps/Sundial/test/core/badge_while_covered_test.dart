@@ -37,13 +37,13 @@ void main() {
           routes: [
             GoRoute(
               path: '/timer',
-              builder: (_, __) => const SizedBox.shrink(),
+              builder: (_, _) => const SizedBox.shrink(),
             ),
           ],
         ),
         GoRoute(
           path: '/export',
-          builder: (_, __) => const Scaffold(body: Text('covering page')),
+          builder: (_, _) => const Scaffold(body: Text('covering page')),
         ),
       ],
     );

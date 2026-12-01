@@ -24,7 +24,6 @@ void main() {
     registerFallbackValue(_FakeTZDateTime());
     registerFallbackValue(_FakeDetails());
     registerFallbackValue(AndroidScheduleMode.inexactAllowWhileIdle);
-    registerFallbackValue(UILocalNotificationDateInterpretation.absoluteTime);
     registerFallbackValue(DateTimeComponents.dateAndTime);
   });
 
@@ -32,15 +31,12 @@ void main() {
     final plugin = _MockPlugin();
     when(
       () => plugin.zonedSchedule(
-        any(),
-        any(),
-        any(),
-        any(),
-        any(),
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        scheduledDate: any(named: 'scheduledDate'),
+        notificationDetails: any(named: 'notificationDetails'),
         androidScheduleMode: any(named: 'androidScheduleMode'),
-        uiLocalNotificationDateInterpretation: any(
-          named: 'uiLocalNotificationDateInterpretation',
-        ),
         matchDateTimeComponents: any(named: 'matchDateTimeComponents'),
       ),
     ).thenAnswer((_) async {});
@@ -56,15 +52,12 @@ void main() {
 
     final captured = verify(
       () => plugin.zonedSchedule(
-        any(),
-        any(),
-        any(),
-        captureAny(),
-        any(),
+        id: any(named: 'id'),
+        title: any(named: 'title'),
+        body: any(named: 'body'),
+        scheduledDate: captureAny(named: 'scheduledDate'),
+        notificationDetails: any(named: 'notificationDetails'),
         androidScheduleMode: any(named: 'androidScheduleMode'),
-        uiLocalNotificationDateInterpretation: any(
-          named: 'uiLocalNotificationDateInterpretation',
-        ),
         matchDateTimeComponents: any(named: 'matchDateTimeComponents'),
       ),
     ).captured.single as tz.TZDateTime;

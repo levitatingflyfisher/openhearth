@@ -95,10 +95,10 @@ void main() {
       ShellRoute(
         builder: (context, state, child) => AppShell(child: child),
         routes: [
-          GoRoute(path: '/timer', builder: (_, __) => const TimerScreen()),
+          GoRoute(path: '/timer', builder: (_, _) => const TimerScreen()),
           GoRoute(
               path: '/history',
-              builder: (_, __) => const Center(child: Text('history tab'))),
+              builder: (_, _) => const Center(child: Text('history tab'))),
         ],
       ),
     ]);

@@ -67,6 +67,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
+  Future<void> _removeExampleReceipts() async {
+    final removed =
+        await ref.read(receiptsProvider.notifier).removeExampleReceipts();
+    if (!mounted || removed.isEmpty) return;
+    final n = removed.length;
+    _undoController.show(
+      message: n == 1 ? 'Removed sample receipt' : 'Removed $n sample receipts',
+      onUndo: () => ref.read(receiptsProvider.notifier).restoreReceipts(removed),
+    );
+  }
+
   Future<void> _exportPendingReceipts() async {
     final active = ref.read(activeReceiptsProvider);
     if (active.isEmpty) return;
@@ -86,6 +97,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ref.watch(clockProvider)(),
     );
     final activeCount = activeReceipts.length;
+    final exampleCount =
+        activeReceipts.where((r) => r.isExampleOrLegacySample).length;
     final themePref = ref.watch(themeModePreferenceProvider);
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
@@ -191,6 +204,42 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ),
                       ),
                   ],
+                ),
+              ),
+            ],
+            if (exampleCount > 0) ...[
+              const SizedBox(height: OhSpacing.sm),
+              Card(
+                key: const Key('remove_example_receipts_banner'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: OhSpacing.md,
+                    vertical: OhSpacing.sm,
+                  ),
+                  child: Wrap(
+                    spacing: OhSpacing.sm,
+                    runSpacing: OhSpacing.xs,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        exampleCount == 1
+                            ? '1 sample receipt in ledger'
+                            : '$exampleCount sample receipts in ledger',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      TextButton.icon(
+                        key: const Key('remove_example_receipts_button'),
+                        onPressed: _removeExampleReceipts,
+                        icon: const Icon(Icons.cleaning_services_outlined,
+                            size: 18),
+                        label: const Text('Remove sample'),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -437,6 +486,13 @@ class _ReceiptCard extends StatelessWidget {
                       foreground: roles.warningText,
                       iconColor: roles.warningIcon,
                     ),
+                  if (receipt.isExampleOrLegacySample)
+                    _StatusBadge(
+                      icon: Icons.science_outlined,
+                      label: 'Sample',
+                      background: roles.attentionSurface,
+                      foreground: roles.attention,
+                    ),
                   if (receipt.hasMathDiscrepancy)
                     _StatusBadge(
                       icon: Icons.warning_amber_rounded,
@@ -610,8 +666,8 @@ class _EmptyLedgerState extends StatelessWidget {
             const SizedBox(height: OhSpacing.xs),
             Text(
               hasAnyReceipts
-                  ? 'Clear your search or category filter to see your saved receipts.'
-                  : 'Tap Scan receipt below to scan or enter a receipt, double-check the total, and send category splits to Glean.',
+                  ? 'Clear search or filters to see your receipts.'
+                  : 'Scan or paste a receipt to verify totals and export to Glean.',
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: OhSpacing.md),

@@ -386,7 +386,7 @@ class _DocumentDetailScreenState extends ConsumerState<DocumentDetailScreen> {
                     ),
                     const SizedBox(height: OhSpacing.xs),
                     Text(
-                      'Inspect pages, search text, bookmark pages, place stamps directly on any page, or export a watermarked copy with metadata stripped.',
+                      'Read, search, stamp, or export a watermarked copy offline.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: OhSpacing.sm),

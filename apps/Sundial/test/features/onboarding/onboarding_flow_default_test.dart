@@ -19,10 +19,10 @@ void main() {
     final db = AppDatabase(NativeDatabase.memory());
     final router = GoRouter(initialLocation: '/onboarding', routes: [
       GoRoute(
-          path: '/onboarding', builder: (_, __) => const OnboardingScreen()),
+          path: '/onboarding', builder: (_, _) => const OnboardingScreen()),
       GoRoute(
           path: '/timer',
-          builder: (_, __) => const Scaffold(body: Text('timer here'))),
+          builder: (_, _) => const Scaffold(body: Text('timer here'))),
     ]);
     await tester.pumpWidget(ProviderScope(
       overrides: [

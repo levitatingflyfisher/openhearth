@@ -339,7 +339,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
 
                 return ListView.separated(
                   itemCount: sessions.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (context, i) {
                     final s = sessions[i];
                     // In Everyone view with 2+ profiles, show a colored dot
@@ -539,7 +539,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
         else
           SliverList.separated(
             itemCount: detailSessions.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
+            separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) {
               final s = detailSessions[i];
               // In Everyone view with 2+ profiles, show a colored dot

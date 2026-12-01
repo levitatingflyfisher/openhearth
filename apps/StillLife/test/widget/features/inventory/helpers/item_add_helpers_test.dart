@@ -309,7 +309,7 @@ void main() {
       await tester.pump();
       expect(find.text('Listening...'), findsOneWidget);
 
-      await tester.tap(find.text('Cancel'));
+      await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
 
       expect(
@@ -332,7 +332,7 @@ void main() {
       await tester.pumpWidget(buildHarness(voice: voice));
       await tester.tap(find.text('voice-add'));
       await tester.pump();
-      await tester.tap(find.text('Cancel'));
+      await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
 
       expect(find.text('MANUAL ADD FORM'), findsOneWidget);
@@ -354,7 +354,7 @@ void main() {
       await tester.pumpWidget(buildHarness(voice: voice));
       await tester.tap(find.text('voice-add'));
       await tester.pump();
-      await tester.tap(find.text('Cancel'));
+      await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
 
       expect(find.text('MANUAL ADD FORM'), findsOneWidget);

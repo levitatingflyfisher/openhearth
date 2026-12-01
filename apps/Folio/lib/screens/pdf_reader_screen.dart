@@ -40,12 +40,14 @@ class PdfReaderScreen extends ConsumerStatefulWidget {
 
 class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
   final _scrollController = ScrollController();
+  final _zoomController = TransformationController();
   final _searchController = TextEditingController();
   final _signerNameController = TextEditingController();
   final _initialsController = TextEditingController();
   final _customTextController = TextEditingController();
 
   ParsedPdfDocument? _parsedDoc;
+  Uint8List? _imageBytes;
   bool _isLoading = true;
   bool _isSavingRevision = false;
   String? _loadErrorMessage;
@@ -79,7 +81,12 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
 
   @override
   void dispose() {
+    if (_imageBytes != null) {
+      _imageBytes!.fillRange(0, _imageBytes!.length, 0);
+      _imageBytes = null;
+    }
     _scrollController.dispose();
+    _zoomController.dispose();
     _searchController.dispose();
     _signerNameController.dispose();
     _initialsController.dispose();
@@ -123,15 +130,22 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
 
       final notifier = ref.read(folioVaultProvider.notifier);
       Uint8List? bytes;
+      var viewingSigned = false;
       if (widget.revisionId != null) {
         bytes = await notifier.readSignedRevisionBytes(
           doc.id,
           widget.revisionId!,
         );
+        viewingSigned = bytes != null;
       } else if (widget.viewSignedRevision && doc.isSigned) {
         bytes = await notifier.readSignedPdfBytes(doc.id);
+        viewingSigned = bytes != null;
       }
       bytes ??= await notifier.readDocumentBytes(doc.id);
+
+      final isImageDoc =
+          !viewingSigned && doc.mimeType.toLowerCase().startsWith('image/');
+      final decryptedImage = isImageDoc ? Uint8List.fromList(bytes) : null;
 
       final parser = ref.read(pdfParserProvider);
       final parsed = parser.parse(
@@ -140,9 +154,16 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
         fallbackText: doc.ocrText.isNotEmpty ? doc.ocrText : doc.notes,
       );
 
-      if (!mounted) return;
+      if (!mounted) {
+        decryptedImage?.fillRange(0, decryptedImage.length, 0);
+        return;
+      }
+      if (_imageBytes != null) {
+        _imageBytes!.fillRange(0, _imageBytes!.length, 0);
+      }
       setState(() {
         _parsedDoc = parsed;
+        _imageBytes = decryptedImage;
         _currentPageIndex = 0;
         _isLoading = false;
       });
@@ -186,9 +207,28 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
   }
 
   void _setZoom(double next) {
+    final clamped = next.clamp(0.75, 4.0);
+    _zoomController.value = Matrix4.diagonal3Values(clamped, clamped, 1.0);
     setState(() {
-      _zoom = next.clamp(0.75, 2.50);
+      _zoom = clamped;
     });
+  }
+
+  void _toggleDoubleTapZoom() {
+    if (_zoom > 1.15) {
+      _setZoom(1.0);
+    } else {
+      _setZoom(2.0);
+    }
+  }
+
+  void _syncZoomFromController() {
+    final scale = _zoomController.value.getMaxScaleOnAxis().clamp(0.75, 4.0);
+    if ((scale - _zoom).abs() >= 0.01) {
+      setState(() {
+        _zoom = scale;
+      });
+    }
   }
 
   Future<void> _openSignatureCaptureSheet() async {
@@ -910,7 +950,7 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
                 OutlinedButton(
                   key: const Key('pdf_zoom_in_button'),
                   onPressed:
-                      _zoom < 2.49 ? () => _setZoom(_zoom + 0.25) : null,
+                      _zoom < 3.99 ? () => _setZoom(_zoom + 0.25) : null,
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size(48, 48),
                     padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -923,32 +963,43 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
         ),
         const SizedBox(height: OhSpacing.sm),
 
-        // Proportional Rendered Document Sheet Canvas
+        // Proportional Rendered Document Sheet Canvas with native pinch-zoom
         LayoutBuilder(
           builder: (context, constraints) {
             final viewportWidth = constraints.maxWidth.isFinite &&
                     constraints.maxWidth > 0
                 ? constraints.maxWidth
                 : 300.0;
-            final baseWidth = math.min(viewportWidth, 540.0);
-            final sheetWidth = baseWidth * _zoom;
+            final sheetWidth = math.min(viewportWidth, 540.0);
             final sheetHeight =
                 (sheetWidth / currentPage.aspectRatio).clamp(320.0, 1400.0);
 
-            return SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Center(
-                child: _DocumentPageCanvas(
-                  page: currentPage,
-                  width: sheetWidth,
-                  height: sheetHeight,
-                  searchQuery: _searchQuery,
-                  stampMode: _stampMode,
-                  placedStamps: pageStamps,
-                  selectedStampId: _selectedStampId,
-                  onTapNormalized: _placeStampAt,
-                  onSelectStamp: (id) => setState(() => _selectedStampId = id),
-                  onDragStamp: _moveStamp,
+            return GestureDetector(
+              key: const Key('pdf_double_tap_zoom_target'),
+              onDoubleTap: _stampMode ? null : _toggleDoubleTapZoom,
+              child: InteractiveViewer(
+                key: const Key('pdf_interactive_viewer'),
+                transformationController: _zoomController,
+                minScale: 0.75,
+                maxScale: 4.0,
+                panEnabled: !_stampMode,
+                scaleEnabled: !_stampMode,
+                onInteractionUpdate: (_) => _syncZoomFromController(),
+                onInteractionEnd: (_) => _syncZoomFromController(),
+                child: Center(
+                  child: _DocumentPageCanvas(
+                    page: currentPage,
+                    width: sheetWidth,
+                    height: sheetHeight,
+                    imageBytes: safeIndex == 0 ? _imageBytes : null,
+                    searchQuery: _searchQuery,
+                    stampMode: _stampMode,
+                    placedStamps: pageStamps,
+                    selectedStampId: _selectedStampId,
+                    onTapNormalized: _placeStampAt,
+                    onSelectStamp: (id) => setState(() => _selectedStampId = id),
+                    onDragStamp: _moveStamp,
+                  ),
                 ),
               ),
             );
@@ -1063,6 +1114,7 @@ class _DocumentPageCanvas extends StatelessWidget {
     required this.page,
     required this.width,
     required this.height,
+    this.imageBytes,
     required this.searchQuery,
     required this.stampMode,
     required this.placedStamps,
@@ -1075,6 +1127,7 @@ class _DocumentPageCanvas extends StatelessWidget {
   final ParsedPdfPage page;
   final double width;
   final double height;
+  final Uint8List? imageBytes;
   final String searchQuery;
   final bool stampMode;
   final List<PdfPlacedStamp> placedStamps;
@@ -1120,60 +1173,80 @@ class _DocumentPageCanvas extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Rendered page text layer with live search highlight
-            Padding(
-              padding: EdgeInsets.all(math.max(12, width * 0.06)),
-              child: SingleChildScrollView(
-                physics: stampMode
-                    ? const NeverScrollableScrollPhysics()
-                    : const ClampingScrollPhysics(),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'Page ${page.pageIndex + 1} (${page.widthPoints.round()}x${page.heightPoints.round()} pt)',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: OhColors.linen700,
-                            ),
-                          ),
-                        ),
-                        if (stampMode)
-                          Text(
-                            'Tap to place',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: roles.attention,
-                            ),
-                          ),
-                      ],
-                    ),
-                    const Divider(height: 14, color: OhColors.linen300),
-                    if (page.plainText.trim().isEmpty)
-                      Text(
-                        'Page ${page.pageIndex + 1} has no extractable text layer.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: OhColors.linen700,
-                        ),
-                      )
-                    else
-                      Text.rich(
-                        _buildHighlightedSpan(
-                          page.plainText,
-                          searchQuery,
-                          baseStyle: TextStyle(
-                            fontSize: (width / 34).clamp(10.0, 18.0),
-                            height: 1.4,
-                            color: OhColors.linen900,
-                          ),
-                        ),
+            if (imageBytes != null)
+              Container(
+                color: Colors.black,
+                alignment: Alignment.center,
+                child: Image.memory(
+                  imageBytes!,
+                  key: const Key('folio_decrypted_image'),
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => Center(
+                    child: Text(
+                      'Image preview unavailable',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: Colors.white70,
                       ),
-                  ],
+                    ),
+                  ),
+                ),
+              )
+            else
+              // Rendered page text layer with live search highlight
+              Padding(
+                padding: EdgeInsets.all(math.max(12, width * 0.06)),
+                child: SingleChildScrollView(
+                  physics: stampMode
+                      ? const NeverScrollableScrollPhysics()
+                      : const ClampingScrollPhysics(),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Page ${page.pageIndex + 1} (${page.widthPoints.round()}x${page.heightPoints.round()} pt)',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: OhColors.linen700,
+                              ),
+                            ),
+                          ),
+                          if (stampMode)
+                            Text(
+                              'Tap to place',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: roles.attention,
+                              ),
+                            ),
+                        ],
+                      ),
+                      const Divider(height: 14, color: OhColors.linen300),
+                      if (page.plainText.trim().isEmpty)
+                        Text(
+                          'Page ${page.pageIndex + 1} has no extractable text layer.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: OhColors.linen700,
+                          ),
+                        )
+                      else
+                        Text.rich(
+                          _buildHighlightedSpan(
+                            page.plainText,
+                            searchQuery,
+                            baseStyle: TextStyle(
+                              fontSize: (width / 34).clamp(10.0, 18.0),
+                              height: 1.4,
+                              color: OhColors.linen900,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-            ),
 
             // Interactive placed stamps overlay
             for (final stamp in placedStamps)

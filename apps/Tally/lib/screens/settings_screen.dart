@@ -34,6 +34,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(tallySettingsProvider);
+    final activeReceipts = computeActiveReceipts(ref.watch(receiptsProvider));
+    final exampleCount =
+        activeReceipts.where((r) => r.isExampleOrLegacySample).length;
     final themePref = ref.watch(themeModePreferenceProvider);
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
@@ -159,6 +162,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const BackupSettingsSection(
               title: 'Encrypted backup (.ohbk)',
             ),
+            if (exampleCount > 0) ...[
+              const SizedBox(height: OhSpacing.md),
+              Card(
+                child: ListTile(
+                  key: const Key('settings_remove_examples_tile'),
+                  leading: const Icon(Icons.cleaning_services_outlined),
+                  title: const Text('Remove sample receipts'),
+                  subtitle: Text(
+                    exampleCount == 1
+                        ? '1 sample receipt (your own receipts stay untouched)'
+                        : '$exampleCount sample receipts (your own receipts stay untouched)',
+                  ),
+                  trailing: TextButton(
+                    key: const Key('settings_remove_examples_button'),
+                    onPressed: () async {
+                      await ref
+                          .read(receiptsProvider.notifier)
+                          .removeExampleReceipts();
+                    },
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    child: const Text('Remove'),
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: OhSpacing.md),
             Card(
               child: Padding(
@@ -180,7 +210,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ),
                           const SizedBox(height: OhSpacing.xs),
                           Text(
-                            'OpenHearth Tally Receipt Scanner requests zero network permissions and runs all OCR parsing, category splitting, and Glean .journal generation on this device.',
+                            'Zero network permissions. All OCR parsing and Glean .journal export run locally.',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],
