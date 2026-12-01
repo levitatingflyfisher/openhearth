@@ -18,7 +18,8 @@ import '../models/format.dart';
 import '../models/model_store.dart';
 import '../models/models_screen.dart' show modelLabel;
 import '../player/player_controller.dart';
-import '../reader/reader_prefs.dart' show readAloudSystemVoicePrefix;
+import '../reader/reader_prefs.dart'
+    show readAloudModelVoicePrefix, readAloudSystemVoicePrefix;
 import '../reader/speech/phone_voice.dart';
 import '../reader/speech/speech_engine.dart' show SpeechPace;
 import '../reader/translation/language_names.dart';
@@ -108,9 +109,10 @@ Future<List<LanguageAbilities>> deviceLanguageAbilities(
   final voiceHere = <String>{...services.phoneVoices.langs};
   final voiceToDownload = <String>{};
   for (final l in services.registry.voiceLangs(services.tier)) {
-    final spec = _voiceSpec(services, l);
-    if (spec == null) continue;
-    (here.contains(spec.id) ? voiceHere : voiceToDownload).add(l);
+    final specs = services.registry.voicesFor(l, services.tier);
+    if (specs.isEmpty) continue;
+    (specs.any((s) => here.contains(s.id)) ? voiceHere : voiceToDownload)
+        .add(l);
   }
   voiceToDownload.removeAll(voiceHere);
   final canTranslate = services.translation != null;
@@ -177,9 +179,24 @@ String? listenMissingNoteFor(DeviceServices services,
       source: source);
 }
 
-/// Trellis's own voice for [lang], one per language (board-0211).
-ModelSpec? _voiceSpec(DeviceServices services, String lang) =>
-    services.registry.voiceFor(lang, services.tier);
+/// Trellis's own voice for [lang]: honors an explicit `model:<id>` choice
+/// when registered for [lang], else the highest-priority downloaded voice,
+/// else the catalog's default voice (`irina` for Russian).
+Future<ModelSpec?> _resolveVoiceSpec(
+    DeviceServices services, String lang, String? choice) async {
+  final specs = services.registry.voicesFor(lang, services.tier);
+  if (specs.isEmpty) return null;
+  if (choice != null && choice.startsWith(readAloudModelVoicePrefix)) {
+    final wantedId = choice.substring(readAloudModelVoicePrefix.length);
+    for (final s in specs) {
+      if (s.id == wantedId) return s;
+    }
+  }
+  for (final s in specs) {
+    if (await services.modelStore.isDownloaded(s)) return s;
+  }
+  return specs.first;
+}
 
 /// The voice that saves [work] in [lang], by [savedVoiceKind], with the
 /// choice made for [lang] in Read aloud's voices (by the work's profile);
@@ -193,7 +210,6 @@ Future<
       ModelSpec? download,
     })?> _savedVoicePlan(
     AppDatabase db, DeviceServices services, Work work, String lang) async {
-  final spec = _voiceSpec(services, lang);
   final phone = services.phoneVoices;
   final phoneSpeaks = phone.saver != null && phone.langs.contains(lang);
   String? choice;
@@ -202,6 +218,7 @@ Future<
   } catch (_) {
     choice = null; // No choice to honour: the rule decides.
   }
+  final spec = await _resolveVoiceSpec(services, lang, choice);
   final here = spec != null && await services.modelStore.isDownloaded(spec);
   final kind = savedVoiceKind(
       downloadedSpeaks: spec != null,

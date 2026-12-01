@@ -1823,14 +1823,19 @@ void main() {
       expect(await db.feedsDao.feedsOf(profileId), hasLength(1));
     });
 
-    test('a private-network URL is refused by the SSRF guard, no fetch runs',
+    test('a loopback or metadata URL is refused by the SSRF guard, no fetch runs',
         () async {
       final fetcher = ScriptedFetcher((url, headers) => textResponse(_rssTwo));
-      final result = await repo(fetcher)
-          .subscribe(profileId: profileId, rawUrl: 'http://192.168.1.10/feed');
-      expect(result, isA<SubscribeFailure>());
-      expect((result as SubscribeFailure).message,
-          contains("Local and private-network addresses"));
+      for (final blocked in const [
+        'http://127.0.0.1/feed',
+        'http://169.254.169.254/latest/meta-data/',
+      ]) {
+        final result = await repo(fetcher)
+            .subscribe(profileId: profileId, rawUrl: blocked);
+        expect(result, isA<SubscribeFailure>(), reason: blocked);
+        expect((result as SubscribeFailure).message,
+            contains("Local and private-network addresses"));
+      }
       expect(fetcher.calls, isEmpty);
     });
 

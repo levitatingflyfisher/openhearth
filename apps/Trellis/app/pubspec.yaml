@@ -79,6 +79,7 @@ flutter:
   assets:
     - assets/courses/kalman.ohcourse
     - assets/licenses/pdfium.txt
+    - assets/models/neuro_fsrs_v6_int8.onnx
   fonts:
     - family: NotoSansMono
       fonts:

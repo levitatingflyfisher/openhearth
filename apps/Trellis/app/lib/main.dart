@@ -127,7 +127,7 @@ class TrellisApp extends StatefulWidget {
       this.feedCheckScheduler = const UnavailableFeedCheckScheduler(),
       this.shareSource = const UnavailableShareSource(),
       this.homeWidget = const UnavailableHomeWidgetHost()})
-      : fetcher = fetcher ?? IoHttpFetcher(),
+      : fetcher = fetcher ?? IoHttpFetcher(allowLocalNetwork: true),
         // Each player reports to the app's media session, read when the
         // player is made: by then main() has started the session.
         createPlayer = createPlayer ??

@@ -806,6 +806,12 @@ class _RiverScreenState extends State<RiverScreen>
       onTap: selecting
           ? () => _selection.toggle(e.work.id)
           : () => _openItem(e),
+      onTapArtwork: selecting
+          ? null
+          : () async {
+              await _actions.openShowForEpisode(context, e.episode);
+              if (mounted) await _reloadLoaded();
+            },
       onPlay: isAudio ? () => _playItem(e) : null,
       player: widget.playerController,
       second: _actions.listenButton(entry,

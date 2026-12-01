@@ -454,73 +454,122 @@ void main() {
           {'de', 'en', 'es', 'fr', 'it', 'nl', 'pt', 'ru', 'zh'});
     });
 
-    test('the Russian voice (Piper ru_RU denis) ships as a preview: in the '
-        'starter catalog, and the only voice marked preview (owner, 20 Nov)',
-        () {
+    test('the Russian voices ship as previews, with irina as the clearer '
+        'default ahead of dmitri and denis', () {
       final starter = ModelRegistry.starter();
-      expect(starter.voiceFor('ru', DeviceTier.t1)?.id, 'piper-ru-denis');
+      expect(starter.voiceFor('ru', DeviceTier.t1)?.id, 'piper-ru-irina');
+      expect(
+          starter.voicesFor('ru', DeviceTier.t1).map((s) => s.id).toList(),
+          ['piper-ru-irina', 'piper-ru-dmitri', 'piper-ru-denis']);
       expect([for (final s in voiceCatalog()) if (s.preview) s.id],
-          ['piper-ru-denis']);
+          ['piper-ru-irina', 'piper-ru-dmitri', 'piper-ru-denis']);
       expect([for (final s in starter.specs) if (s.preview) s.id],
-          ['piper-ru-denis']);
+          ['piper-ru-irina', 'piper-ru-dmitri', 'piper-ru-denis']);
     });
 
-    test('the Russian voice: denis medium at a pinned revision, MIT '
-        'weights and CC0 recordings, its stress table from the voices '
-        'release, every file hashed', () {
-      final ru = piperRuDenis();
-      expect(ru.id, 'piper-ru-denis');
-      expect(ru.task, ModelTask.tts);
-      expect(ru.langs, {'ru'});
-      expect(ru.licenses, ['MIT', 'CC0-1.0', 'BSD-style']);
-      expect(ru.preview, isTrue);
+    test('the Russian voices (irina, dmitri, denis) are pinned at a fixed '
+        'revision and share one stress table', () {
       const base = 'https://huggingface.co/rhasspy/piper-voices/resolve/'
-          '6b9cfaacb4fb2e02a9621227e3c1a48bec9710c3/ru/ru_RU/denis/medium/';
-      final layout = ru.piperLayout!;
-      expect(layout.modelFileName, 'ru_RU-denis-medium.onnx');
-      expect(layout.configFileName, 'ru_RU-denis-medium.onnx.json');
-      expect(layout.stressTableFileName, 'ru-stress-1.tsv');
-      final byName = {
-        for (final f in ru.files) Uri.parse(f.url).pathSegments.last: f
-      };
-      expect(byName.keys, {
-        layout.modelFileName,
-        layout.configFileName,
-        layout.stressTableFileName,
-      });
-      final stress = byName[layout.stressTableFileName]!;
-      expect(
-          stress.url,
-          'https://github.com/levitatingflyfisher/Trellis/releases/download/'
-          'models-voices-1/ru-stress-1.tsv');
-      expect(stress.sha256,
-          'a374858f3532f9eaf76cd5a06b81e9b6072d006f3140d5c5a0ba9244d994812c');
-      expect(stress.bytes, 34124744);
-      final model = byName[layout.modelFileName]!;
-      expect(model.url, '$base${layout.modelFileName}');
-      expect(model.sha256,
-          '879bc365cb14d1380e3f5ed6044162ccf54c99f6161871569b7f830aec3ce841');
-      expect(model.bytes, 63221984);
-      final config = byName[layout.configFileName]!;
-      expect(config.url, '$base${layout.configFileName}');
-      expect(config.sha256,
-          'e4fb4ab60262d1ab802c8c39301976c4135e545bc834a33c6eedc1f764df3bd6');
-      expect(config.bytes, 5464);
-      for (final f in ru.files) {
-        expect(f.isPinned, isTrue, reason: f.url);
+          '6b9cfaacb4fb2e02a9621227e3c1a48bec9710c3/ru/ru_RU/';
+      final cases = [
+        (
+          spec: piperRuIrina(),
+          id: 'piper-ru-irina',
+          speaker: 'irina',
+          modelFile: 'ru_RU-irina-medium.onnx',
+          modelSha:
+              '8ff38212d23da300bbe3705c645e6e5b9475f0bfde01558eb17813e22acaaaaa',
+          modelBytes: 63201294,
+          configFile: 'ru_RU-irina-medium.onnx.json',
+          configSha:
+              'c2ec28bb38e2b59e93b959b3e40348c1afebbd272f30fed5d41205d08e98a9d7',
+          configBytes: 4765,
+        ),
+        (
+          spec: piperRuDmitri(),
+          id: 'piper-ru-dmitri',
+          speaker: 'dmitri',
+          modelFile: 'ru_RU-dmitri-medium.onnx',
+          modelSha:
+              '9ed9941bac7373f2ec1be36627e0e71a349a59ca5522d4363fd50701db05193a',
+          modelBytes: 63221984,
+          configFile: 'ru_RU-dmitri-medium.onnx.json',
+          configSha:
+              'b7ed744f65ec73deb57fc8e419a5db5c0c5532026cf1cd21247f75937b6fbee2',
+          configBytes: 5465,
+        ),
+        (
+          spec: piperRuDenis(),
+          id: 'piper-ru-denis',
+          speaker: 'denis',
+          modelFile: 'ru_RU-denis-medium.onnx',
+          modelSha:
+              '879bc365cb14d1380e3f5ed6044162ccf54c99f6161871569b7f830aec3ce841',
+          modelBytes: 63221984,
+          configFile: 'ru_RU-denis-medium.onnx.json',
+          configSha:
+              'e4fb4ab60262d1ab802c8c39301976c4135e545bc834a33c6eedc1f764df3bd6',
+          configBytes: 5464,
+        ),
+      ];
+      for (final c in cases) {
+        final ru = c.spec;
+        expect(ru.id, c.id);
+        expect(ru.task, ModelTask.tts);
+        expect(ru.langs, {'ru'});
+        expect(ru.preview, isTrue);
+        final layout = ru.piperLayout!;
+        expect(layout.speakerName, c.speaker);
+        expect(layout.modelFileName, c.modelFile);
+        expect(layout.configFileName, c.configFile);
+        expect(layout.stressTableFileName, 'ru-stress-1.tsv');
+        final byName = {
+          for (final f in ru.files) Uri.parse(f.url).pathSegments.last: f
+        };
+        expect(byName.keys, {
+          layout.modelFileName,
+          layout.configFileName,
+          layout.stressTableFileName,
+        });
+        final stress = byName[layout.stressTableFileName]!;
+        expect(
+            stress.url,
+            'https://github.com/levitatingflyfisher/Trellis/releases/download/'
+            'models-voices-1/ru-stress-1.tsv');
+        expect(stress.sha256,
+            'a374858f3532f9eaf76cd5a06b81e9b6072d006f3140d5c5a0ba9244d994812c');
+        expect(stress.bytes, 34124744);
+        expect(stress.shared, isTrue);
+        final model = byName[layout.modelFileName]!;
+        expect(model.url, '$base${c.speaker}/medium/${c.modelFile}');
+        expect(model.sha256, c.modelSha);
+        expect(model.bytes, c.modelBytes);
+        final config = byName[layout.configFileName]!;
+        expect(config.url, '$base${c.speaker}/medium/${c.configFile}');
+        expect(config.sha256, c.configSha);
+        expect(config.bytes, c.configBytes);
+        for (final f in ru.files) {
+          expect(f.isPinned, isTrue, reason: f.url);
+        }
       }
     });
 
-    test('one voice per language: no two voices claim the same language '
-        '(owner, 13 Nov)', () {
+    test('each non-Russian language has one voice, while Russian offers '
+        'selectable Piper speakers with irina first', () {
       final starter = ModelRegistry.starter();
-      final seen = <String, String>{};
+      final seen = <String, List<String>>{};
       for (final s in starter.specs.where((s) => s.task == ModelTask.tts)) {
         expect(s.langs, isNotNull, reason: '${s.id} names its languages');
         for (final l in s.langs!) {
-          expect(seen[l], isNull,
-              reason: '$l is claimed by both ${seen[l]} and ${s.id}');
-          seen[l] = s.id;
+          seen.putIfAbsent(l, () => []).add(s.id);
+        }
+      }
+      for (final e in seen.entries) {
+        if (e.key == 'ru') {
+          expect(e.value, ['piper-ru-irina', 'piper-ru-dmitri', 'piper-ru-denis']);
+        } else {
+          expect(e.value, hasLength(1),
+              reason: '${e.key} has one voice: ${e.value}');
         }
       }
     });

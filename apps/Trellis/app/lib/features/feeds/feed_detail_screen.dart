@@ -238,7 +238,17 @@ class _FeedDetailScreenState extends State<FeedDetailScreen> {
           : AppBar(
               title: Text(_feed.title.isEmpty ? _feed.url : _feed.title,
                   overflow: TextOverflow.ellipsis),
-              // No ⋮: a long press selects (owner, 12 Nov).
+              actions: [
+                if (!isSharedFeed(_feed))
+                  OhBarActions(children: [
+                    OhBarAction(
+                      key: const Key('podcast-settings'),
+                      icon: Icons.tune,
+                      label: 'Settings',
+                      onPressed: _openSettings,
+                    ),
+                  ]),
+              ],
             ),
       body: CappedBody(child: _bulk.scope(child: switch (episodes) {
         null => const Center(child: CircularProgressIndicator()),
@@ -305,36 +315,21 @@ class _FeedDetailScreenState extends State<FeedDetailScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (unplayed > 0)
-                FilledButton.tonalIcon(
-                  key: const Key('add-unplayed'),
-                  onPressed: _addUnplayed,
-                  icon: const Icon(Icons.playlist_add),
-                  label: const Text('Add unplayed to Queue'),
-                ),
-              // The Shared source is no podcast: nothing to fetch, skip
-              // or tune.
-              if (!isSharedFeed(_feed))
-              OutlinedButton.icon(
-                key: const Key('podcast-settings'),
-                onPressed: _openSettings,
-                icon: const Icon(Icons.tune),
-                label: const Text('Podcast settings'),
-              ),
-            ],
-          ),
-          if (!isSharedFeed(_feed) && _actions.listenJobs != null)
-            MakeAheadTile(jobs: _actions.listenJobs!, feed: _feed),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (unplayed > 0)
+                FilledButton.tonalIcon(
+                  key: const Key('add-unplayed'),
+                  style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 48)),
+                  onPressed: _addUnplayed,
+                  icon: const Icon(Icons.playlist_add),
+                  label: const Text('Add unplayed to Queue'),
+                ),
               ChoiceChip(
                 key: const Key('sort-newest'),
                 label: const Text('Newest first'),
@@ -349,6 +344,8 @@ class _FeedDetailScreenState extends State<FeedDetailScreen> {
               ),
             ],
           ),
+          if (!isSharedFeed(_feed) && _actions.listenJobs != null)
+            MakeAheadTile(jobs: _actions.listenJobs!, feed: _feed),
         ],
       ),
     );

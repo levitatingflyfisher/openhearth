@@ -97,13 +97,13 @@ void main() {
             '"couldn\'t be reached as a feed" sentence');
   });
 
-  testWidgets('a private-network address is refused by the guard',
+  testWidgets('a metadata address is refused by the guard',
       (tester) async {
     final fetcher = ScriptedFetcher((u, h) => textResponse(_rss));
     await pumpToSubscribe(tester, fetcher);
 
     await tester.enterText(
-        find.byKey(const Key('subscribe-url')), 'http://192.168.1.10/feed');
+        find.byKey(const Key('subscribe-url')), 'http://169.254.169.254/feed');
     await tester.tap(find.byKey(const Key('subscribe-submit')));
     await tester.pumpAndSettle();
 

@@ -89,6 +89,7 @@ class CommsClient {
     this.binaryProxies = defaultBinaryProxies,
     this.maxTextBytes = maxTextFetchBytes,
     this.maxAudioBytes = maxAudioFetchBytes,
+    this.allowLocalNetwork = false,
     DateTime Function()? now,
   })  : _fetcher = fetcher,
         _consent = consent,
@@ -102,6 +103,11 @@ class CommsClient {
   /// Caps are donor constants by default; injectable for tests.
   final int maxTextBytes;
   final int maxAudioBytes;
+
+  /// When true, allows direct fetches to standard local-network addresses
+  /// (RFC 1918, RFC 6598, IPv6 ULA, `.local`/`.lan`/`.home.arpa`) without
+  /// routing them to public CORS proxies.
+  final bool allowLocalNetwork;
 
   /// Injectable clock (Retry-After date arithmetic).
   final DateTime Function() nowFn;
@@ -128,7 +134,7 @@ class CommsClient {
   /// Donor `fetchWithProxies`: SSRF guard → direct (5 s) → consent gate →
   /// proxy ladder (8 s each).
   Future<String> fetchWithProxies(String url, {bool interactive = true}) async {
-    final safe = assertSafeFetchUrl(url);
+    final safe = assertSafeFetchUrl(url, allowLocalNetwork: allowLocalNetwork);
     // Try direct first (short timeout — CORS failures are fast, hangs are not)
     try {
       final r = await _fetcher.get(safe, timeout: const Duration(seconds: 5));
@@ -137,6 +143,10 @@ class CommsClient {
     } on SizeCapException {
       rethrow; // a proxy cannot shrink the body — surface the cap, no ladder
     } catch (_) {}
+    if (isLocalNetworkUri(safe)) {
+      throw const FetchFailedException(
+          'Could not reach that local-network address.');
+    }
     // Direct failed → public-proxy fallback leaves the device. Gate on consent.
     if (!await ensureProxyConsent(interactive: interactive)) {
       throw const FetchFailedException(
@@ -166,7 +176,8 @@ class CommsClient {
     String? etag,
     String? lastModified,
   }) async {
-    final safe = assertSafeFetchUrl(url);
+    final safe = assertSafeFetchUrl(url, allowLocalNetwork: allowLocalNetwork);
+    final isLocal = isLocalNetworkUri(safe);
     final headers = <String, String>{};
     if (etag != null && etag.isNotEmpty) headers['If-None-Match'] = etag;
     if (lastModified != null && lastModified.isNotEmpty) {
@@ -231,9 +242,12 @@ class CommsClient {
         return const FeedFetchResult.error(null, feedStalledReason);
       }
     } catch (_) {}
-    // Fall back to proxies — but never prompt here (background refresh);
-    // only use them if the profile already consented (C5).
-    if (!_consent.proxyConsented) return const FeedFetchResult.error();
+    // Fall back to proxies, never prompting here (background refresh);
+    // only use them if the profile already consented (C5), and never leak
+    // local-network addresses to public proxies.
+    if (isLocal || !_consent.proxyConsented) {
+      return const FeedFetchResult.error();
+    }
     for (final mkUrl in corsProxies) {
       try {
         final r = await _fetcher.get(Uri.parse(mkUrl(url)),

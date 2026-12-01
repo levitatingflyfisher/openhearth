@@ -70,7 +70,14 @@ final Map<String, String> _voiceLabels = {
             'Kokoro, ${k.voiceFileName.replaceAll('.bin', '')}, offline',
         _ when s.piperLayout != null && s.preview =>
           '${languageDisplayName(langs.single)} voice (preview): Piper, '
-              'denis, offline. Some words are stressed wrong for now',
+              '${s.piperLayout!.speakerName.isEmpty ? s.id : s.piperLayout!.speakerName}'
+              '${s.piperLayout!.voiceNote.isEmpty ? '' : ' (${s.piperLayout!.voiceNote})'}, '
+              'offline. Some words are stressed wrong for now',
+        _ when s.piperLayout != null =>
+          '${languageDisplayName(langs.single)} voice: Piper, '
+              '${s.piperLayout!.speakerName.isEmpty ? s.id : s.piperLayout!.speakerName}'
+              '${s.piperLayout!.voiceNote.isEmpty ? '' : ' (${s.piperLayout!.voiceNote})'}, '
+              'offline',
         _ => '${languageDisplayName(langs.single)} voice, offline',
       },
 };
@@ -89,8 +96,9 @@ const String voicesCredit =
     'Chinese: Kokoro-82M v1.1-zh by hexgrad, under Apache-2.0 '
     '(https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh), reading text '
     'with jieba and pypinyin (MIT) and misaki (Apache-2.0).\n'
-    'Russian (preview): Piper ru_RU denis, weights under MIT and '
-    'recordings under CC0 (https://huggingface.co/rhasspy/piper-voices). '
+    'Russian (preview): Piper ru_RU irina (recommended default), dmitri, and '
+    'denis; weights under MIT, dmitri and denis recordings under CC0 '
+    '(https://huggingface.co/rhasspy/piper-voices). '
     'Its stress table is modified from Hunspell ru_RU by Alexander Lebedev '
     '(BSD-style licence), with stress from public-domain printed books.\n'
     'The files are kept at https://github.com/levitatingflyfisher/Trellis/'

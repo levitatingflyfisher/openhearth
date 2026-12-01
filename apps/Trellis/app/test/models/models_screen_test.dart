@@ -172,22 +172,33 @@ void main() {
     expect(zh, findsOneWidget);
   });
 
-  testWidgets('the Russian voice is listed with Trellis’s voices as a '
-      'preview, and its credit names Piper, denis and the Hunspell word '
-      'list it was modified from (owner, 20 Nov)', (tester) async {
+  testWidgets('the Russian voices are listed with Trellis’s voices as '
+      'previews, with irina recommended alongside dmitri and denis, and '
+      'credit Piper and the Hunspell word list', (tester) async {
+    expect(modelLabel('piper-ru-irina'),
+        'Russian voice (preview): Piper, irina (clear female voice, '
+        'recommended), offline. Some words are stressed wrong for now');
+    expect(modelLabel('piper-ru-dmitri'),
+        'Russian voice (preview): Piper, dmitri (male voice, CC0), '
+        'offline. Some words are stressed wrong for now');
     expect(modelLabel('piper-ru-denis'),
-        'Russian voice (preview): Piper, denis, offline. Some words are '
-        'stressed wrong for now');
-    expect(voicesCredit, contains('Piper ru_RU denis'));
+        'Russian voice (preview): Piper, denis (earlier male voice, CC0), '
+        'offline. Some words are stressed wrong for now');
+    expect(voicesCredit, contains('Piper ru_RU irina'));
+    expect(voicesCredit, contains('dmitri'));
+    expect(voicesCredit, contains('denis'));
     expect(voicesCredit, contains('Hunspell ru_RU by Alexander Lebedev'));
     await pump(tester, store: FakeModelStore());
     await tester.scrollUntilVisible(
         find.byKey(const Key('models-voices')), 200);
     await tester.tap(find.byKey(const Key('models-voices')));
     await tester.pumpAndSettle();
-    final ru = find.byKey(const Key('model-download-piper-ru-denis'));
-    await tester.scrollUntilVisible(ru, 200);
-    expect(ru, findsOneWidget);
+    final irina = find.byKey(const Key('model-download-piper-ru-irina'));
+    await tester.scrollUntilVisible(irina, 200);
+    expect(irina, findsOneWidget);
+    final dmitri = find.byKey(const Key('model-download-piper-ru-dmitri'));
+    await tester.scrollUntilVisible(dmitri, 200);
+    expect(dmitri, findsOneWidget);
   });
 
   testWidgets('translation pairs fold into one section that names each '

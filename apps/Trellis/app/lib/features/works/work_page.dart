@@ -396,11 +396,18 @@ class _WorkPageState extends State<WorkPage> {
     } else if (_isAudio && _language.isOriginal) {
       await _doors.readFromRow(context, _entry);
     } else {
+      // Ensure the reader loads the chosen translation on the very first
+      // open even when _load auto-selected it without an explicit row tap.
+      if (!_language.isOriginal && !_language.layer && _language.tag != null) {
+        await _db.spineDao.setActiveTranslationLang(_work.id, _language.tag!);
+      }
+      if (!mounted) return;
       // The reader shows the chosen translation.
       await _doors.read(
         context,
         _entry,
         layerLang: _language.layer ? _language.tag : null,
+        openOnPage: _isAudio,
         note: _translationNote(_language.tag),
       );
     }
@@ -417,6 +424,10 @@ class _WorkPageState extends State<WorkPage> {
     final lang = _bare(tag);
     final name = languageNameOf(lang);
     if (v.withAudio(lang) case final made?) {
+      if (_doors.player?.current?.id == made.workId &&
+          (_doors.player?.playing ?? false)) {
+        return null;
+      }
       return ReaderNote(
         'This is the $name text, with its $name audio.',
         action: 'Play the $name audio',
@@ -766,7 +777,7 @@ class _WorkPageState extends State<WorkPage> {
         color: scheme.onSurfaceVariant,
       ),
     );
-    final picture = art == null
+    final rawPicture = art == null
         ? glyph
         : ClipRRect(
             borderRadius: BorderRadius.circular(12),
@@ -779,6 +790,28 @@ class _WorkPageState extends State<WorkPage> {
               errorBuilder: (_, _, _) => glyph,
             ),
           );
+    final feed = _feed;
+    final openShow = _doors.openShow;
+    final Widget picture = feed != null && openShow != null
+        ? Tooltip(
+            message: feed.title.isEmpty ? 'Open show' : 'Open ${feed.title}',
+            child: Semantics(
+              button: true,
+              label: feed.title.isEmpty ? 'Open show' : 'Open ${feed.title}',
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const Key('work-page-artwork'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => unawaited(openShow(context, feed)),
+                  child: rawPicture,
+                ),
+              ),
+            ),
+          )
+        : rawPicture;
     // At large text on a phone the words need the width more than the
     // picture does.
     final scale = MediaQuery.textScalerOf(context).scale(16) / 16;

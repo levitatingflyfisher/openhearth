@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:ml_runtime/ml_runtime.dart' show ModelSpec;
 import 'package:openhearth_design/openhearth_design.dart';
 
 import '../../app_version.dart';
@@ -47,6 +48,7 @@ class SettingsScreen extends StatefulWidget {
     this.feedCheck,
     this.localMlAvailable = false,
     this.downloadedVoiceLangs,
+    this.downloadedVoiceModels,
     this.listVoices,
     this.openVoiceSettings,
     this.brainStore,
@@ -75,6 +77,11 @@ class SettingsScreen extends StatefulWidget {
   /// the system voice" has something to set aside, and the voices sheet
   /// knows which languages they read.
   final Future<Set<String>> Function()? downloadedVoiceLangs;
+
+  /// Every downloaded voice model per language, so the voices sheet can
+  /// list multiple selectable speakers for a language (e.g. Russian Irina
+  /// and Dmitri).
+  final Future<Map<String, List<ModelSpec>>> Function()? downloadedVoiceModels;
 
   /// The phone's installed voices, for Read aloud voices; null hides it.
   final Future<List<SystemVoice>?> Function()? listVoices;
@@ -246,6 +253,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final prefs = await db.profilesDao.readerPrefs(id);
     final systemVoice = await db.profilesDao.preferSystemVoice(id);
     final installed = await listVoices();
+    final modelsByLang = await widget.downloadedVoiceModels?.call();
     final langs =
         {
           for (final l in [learning, ...used]) ?baseLanguage(l),
@@ -261,6 +269,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (_) => ReadAloudVoicesSheet(
         langs: langs,
         neuralLangs: systemVoice ? const {} : _voiceLangs,
+        downloadedModels: systemVoice ? null : modelsByLang,
         installed: installed,
         choices: choices,
         systemVoiceOn: _downloadedVoice && systemVoice,

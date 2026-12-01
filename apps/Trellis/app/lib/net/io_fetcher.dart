@@ -32,21 +32,41 @@ class IoHttpFetcher implements HttpFetcher {
       {Uri Function(String rawUrl)? checkRedirectTarget,
       this.maxBodyTime = const Duration(minutes: 3),
       HostResolver? resolve,
-      AddressPolicy allowAddress = isPublicAddress})
-      : _checkRedirectTarget = checkRedirectTarget ?? assertSafeFetchUrl,
-        _client = resolve == null
-            ? guardedHttpClient(allow: allowAddress)
-            : guardedHttpClient(resolve: resolve, allow: allowAddress) {
-    _client.autoUncompress = true;
-    _client.userAgent = trellisUserAgent;
+      AddressPolicy? allowAddress,
+      this.allowLocalNetwork = false})
+      : _checkRedirectTarget = checkRedirectTarget,
+        _client = _buildClient(
+            resolve: resolve,
+            allow: allowAddress ?? isPublicAddress),
+        _localClient = allowLocalNetwork && allowAddress == null
+            ? _buildClient(
+                resolve: resolve,
+                allow: isPublicOrLocalNetworkAddress)
+            : null;
+
+  static HttpClient _buildClient(
+      {HostResolver? resolve, required AddressPolicy allow}) {
+    final c = resolve == null
+        ? guardedHttpClient(allow: allow)
+        : guardedHttpClient(resolve: resolve, allow: allow);
+    c.autoUncompress = true;
+    c.userAgent = trellisUserAgent;
+    return c;
   }
 
   /// SSRF re-check applied to every redirect target. Defaults to
   /// comms_core's [assertSafeFetchUrl]; injectable so hermetic loopback
   /// tests can exercise the redirect mechanics.
-  final Uri Function(String rawUrl) _checkRedirectTarget;
+  final Uri Function(String rawUrl)? _checkRedirectTarget;
 
   final HttpClient _client;
+  final HttpClient? _localClient;
+
+  /// When true, allows initial fetches to standard local-network feeds
+  /// (RFC 1918, RFC 6598, IPv6 ULA, `.local`/`.lan`/`.home.arpa`) and
+  /// same-network redirects, while still blocking public-to-private redirect
+  /// hops and always refusing loopback and link-local / metadata addresses.
+  final bool allowLocalNetwork;
 
   /// The whole body's ceiling, so a server trickling a byte at a time can't
   /// hold a refresh forever. Three minutes carries a 25 MB feed at about
@@ -57,7 +77,10 @@ class IoHttpFetcher implements HttpFetcher {
   /// legitimately need more than a handful).
   static const int maxRedirects = 5;
 
-  void close() => _client.close(force: true);
+  void close() {
+    _client.close(force: true);
+    _localClient?.close(force: true);
+  }
 
   @override
   Future<FetchResponse> get(Uri url,
@@ -74,10 +97,18 @@ class IoHttpFetcher implements HttpFetcher {
     }
 
     var current = url;
+    final originHost = url.host.toLowerCase();
+    final originIsLocal = allowLocalNetwork && isLocalNetworkUri(url);
     Uri? permanent;
     var unbroken = true;
     for (var hop = 0; hop <= maxRedirects; hop++) {
-      final request = await _client.getUrl(current).timeout(remaining());
+      final useLocal = allowLocalNetwork &&
+          _localClient != null &&
+          (hop == 0 ||
+              originIsLocal ||
+              current.host.toLowerCase() == originHost);
+      final activeClient = useLocal ? _localClient : _client;
+      final request = await activeClient.getUrl(current).timeout(remaining());
       request.followRedirects = false; // hops are ours, so the guard runs
       headers?.forEach(request.headers.set);
       final response = await request.close().timeout(remaining());
@@ -90,7 +121,16 @@ class IoHttpFetcher implements HttpFetcher {
               'Redirect response carried no Location header.');
         }
         // Resolve relative targets, then re-run the SSRF guard on the hop.
-        current = _checkRedirectTarget(current.resolve(location).toString());
+        // Cross-origin redirects from a public host into a private LAN stay
+        // blocked even when local-network feeds are enabled.
+        final resolved = current.resolve(location);
+        final allowHopLocal = allowLocalNetwork &&
+            (originIsLocal || resolved.host.toLowerCase() == originHost);
+        final customCheck = _checkRedirectTarget;
+        current = customCheck != null
+            ? customCheck(resolved.toString())
+            : assertSafeFetchUrl(resolved.toString(),
+                allowLocalNetwork: allowHopLocal);
         final isPermanent =
             response.statusCode == 301 || response.statusCode == 308;
         unbroken = unbroken && isPermanent;

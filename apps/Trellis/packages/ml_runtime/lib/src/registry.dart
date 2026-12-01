@@ -138,10 +138,18 @@ class PiperVoiceLayout {
   final String configFileName;
   final String? stressTableFileName;
 
+  /// Human-readable speaker name (e.g. `irina`, `dmitri`, `denis`).
+  final String speakerName;
+
+  /// Brief honest description of the speaker timbre and licence.
+  final String voiceNote;
+
   const PiperVoiceLayout({
     required this.modelFileName,
     required this.configFileName,
     this.stressTableFileName,
+    this.speakerName = '',
+    this.voiceNote = '',
   });
 }
 
@@ -344,20 +352,27 @@ class ModelRegistry {
     return best;
   }
 
-  /// The voice that speaks [lang] (a bare or region tag) at [tier]: the
-  /// tts spec whose [ModelSpec.langs] names it, one per language (owner,
-  /// 13 Nov, board-0211). Null when none does. Unlike [pickModel], a spec
-  /// that names no languages never matches: a voice must say what it
-  /// speaks.
+  /// The default voice that speaks [lang] (a bare or region tag) at [tier]:
+  /// the first matching tts spec in registration order. Null when none does.
+  /// Unlike [pickModel], a spec that names no languages never matches: a
+  /// voice must say what it speaks.
   ModelSpec? voiceFor(String lang, DeviceTier tier) {
+    final all = voicesFor(lang, tier);
+    return all.isEmpty ? null : all.first;
+  }
+
+  /// Every voice that speaks [lang] (a bare or region tag) at [tier], in
+  /// registration order (the recommended default first).
+  List<ModelSpec> voicesFor(String lang, DeviceTier tier) {
     final base = baseLangTag(lang);
-    if (base.isEmpty) return null;
-    for (final s in specs) {
-      if (s.task != ModelTask.tts) continue;
-      if (!tier.atLeast(s.minTier)) continue;
-      if (s.langs?.contains(base) ?? false) return s;
-    }
-    return null;
+    if (base.isEmpty) return const [];
+    return [
+      for (final s in specs)
+        if (s.task == ModelTask.tts &&
+            tier.atLeast(s.minTier) &&
+            (s.langs?.contains(base) ?? false))
+          s,
+    ];
   }
 
   /// Every language some voice speaks at [tier].

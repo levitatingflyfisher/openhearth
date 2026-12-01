@@ -25,6 +25,7 @@ import '../features/backup/backup_custody.dart';
 import '../features/models/model_store.dart';
 import '../features/reader/speech/phone_voice.dart';
 import '../features/reader/speech/speech_engine.dart';
+import '../features/reader/reader_prefs.dart' show readAloudModelVoicePrefix;
 import '../features/reader/speech/downloaded_voices.dart';
 import '../features/reader/speech/kokoro/kokoro_engine.dart';
 import '../features/reader/speech/kokoro/kokoro_model.dart';
@@ -42,6 +43,7 @@ import '../features/reader/translation/translation_service.dart';
 import '../features/reader/translation/translation_route.dart'
     show baseLanguage;
 import '../features/storage/recently_deleted.dart';
+import '../net/guarded_http_client.dart' show isPublicOrLocalNetworkAddress;
 import '../features/transcribe/audio_fetcher.dart';
 import '../features/transcribe/decoder.dart';
 import '../features/transcribe/ffmpeg_decoder.dart';
@@ -375,7 +377,10 @@ class DeviceServices {
         ),
         registry: ModelRegistry.starter(),
         decoder: _isAndroid ? FfmpegDecoder() : WavPassthroughDecoder(),
-        audioFetcher: DioAudioFetcher.guarded(userAgent: trellisUserAgent),
+        audioFetcher: DioAudioFetcher.guarded(
+          userAgent: trellisUserAgent,
+          allow: isPublicOrLocalNetworkAddress,
+        ),
         executor: IsolateTranscribeExecutor(),
         foregroundGate: _isAndroid
             ? SharedJobForegroundGate(AndroidJobForegroundGate())
@@ -405,7 +410,10 @@ class DeviceServices {
         ),
         registry: ModelRegistry.starter(),
         decoder: WavPassthroughDecoder(),
-        audioFetcher: DioAudioFetcher.guarded(userAgent: trellisUserAgent),
+        audioFetcher: DioAudioFetcher.guarded(
+          userAgent: trellisUserAgent,
+          allow: isPublicOrLocalNetworkAddress,
+        ),
         executor: InlineTranscribeExecutor(),
         foregroundGate: NoopJobForegroundGate(),
         engineFor: (modelPath) => WhisperEngineSpec(
@@ -578,9 +586,27 @@ class DeviceServices {
   /// ([DownloadedVoices]) that hands each sentence to the voice for its
   /// language. Null when none is downloaded, or when [lang] is given and
   /// no downloaded voice speaks it: the system voice then. Never throws.
-  Future<SynthesisSpeechEngine?> resolveSpeechEngine({String? lang}) async {
-    final byLang = await _downloadedVoices();
-    if (byLang.isEmpty) return null;
+  Future<SynthesisSpeechEngine?> resolveSpeechEngine({
+    String? lang,
+    Map<String, String>? voiceChoices,
+  }) async {
+    final all = await downloadedVoiceModels();
+    if (all.isEmpty) return null;
+    final byLang = <String, ModelSpec>{};
+    for (final e in all.entries) {
+      var chosen = e.value.first;
+      final picked = voiceChoices?[e.key];
+      if (picked != null && picked.startsWith(readAloudModelVoicePrefix)) {
+        final wanted = picked.substring(readAloudModelVoicePrefix.length);
+        for (final s in e.value) {
+          if (s.id == wanted) {
+            chosen = s;
+            break;
+          }
+        }
+      }
+      byLang[e.key] = chosen;
+    }
     if (lang != null && lang.trim().isNotEmpty) {
       if (!byLang.containsKey(baseLangTag(lang))) return null;
     }
@@ -600,17 +626,26 @@ class DeviceServices {
   Future<Set<String>> downloadedVoiceLangs() async =>
       (await _downloadedVoices()).keys.toSet();
 
-  /// Each language some downloaded, runnable voice speaks, with it.
-  Future<Map<String, ModelSpec>> _downloadedVoices() async {
+  /// Every downloaded, runnable voice spec per language, in catalog priority
+  /// order (recommended default first).
+  Future<Map<String, List<ModelSpec>>> downloadedVoiceModels() async {
     if (!localMlAvailable) return const {};
-    final out = <String, ModelSpec>{};
+    final out = <String, List<ModelSpec>>{};
     for (final lang in registry.voiceLangs(tier)) {
-      final spec = registry.voiceFor(lang, tier);
-      if (spec == null) continue;
-      if (!await modelStore.isDownloaded(spec)) continue;
-      out[lang] = spec;
+      final list = <ModelSpec>[];
+      for (final spec in registry.voicesFor(lang, tier)) {
+        if (await modelStore.isDownloaded(spec)) list.add(spec);
+      }
+      if (list.isNotEmpty) out[lang] = list;
     }
     return out;
+  }
+
+  /// Each language some downloaded, runnable voice speaks, with its highest
+  /// priority downloaded voice.
+  Future<Map<String, ModelSpec>> _downloadedVoices() async {
+    final all = await downloadedVoiceModels();
+    return {for (final e in all.entries) e.key: e.value.first};
   }
 
   /// The Marian translator (ADR-0008 "Babel" Phase 3) for [modelSpec], if

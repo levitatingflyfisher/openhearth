@@ -161,8 +161,10 @@ Future<bool> _runHeadless(FeedCheckTask task, StopSignal stop) async {
       DeviceServices.background(await getApplicationSupportDirectory());
   final db = createDb(readPool: 0);
   final downloads = EpisodeDownloadCoordinator(services: services, db: db);
-  final repository =
-      FeedsRepository(db: db, fetcher: IoHttpFetcher(), services: services);
+  final repository = FeedsRepository(
+      db: db,
+      fetcher: IoHttpFetcher(allowLocalNetwork: true),
+      services: services);
   final runner = FeedCheckRunner.withCoordinator(
     db: db,
     repository: repository,

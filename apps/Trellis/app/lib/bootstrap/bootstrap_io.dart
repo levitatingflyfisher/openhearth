@@ -129,7 +129,7 @@ DeviceServices detachedServices() => DeviceServices.detached();
 /// browser's CORS wall); native apps fetch directly regardless, so it is
 /// accepted only to keep this signature identical to the web side's.
 HttpFetcher createFetcher({WebFetchLane lane = WebFetchLane.direct}) =>
-    IoHttpFetcher();
+    IoHttpFetcher(allowLocalNetwork: true);
 
 /// Campaign 9 Phase 2e (ADR-0015 Decision 3): the lock-screen/pull-down-
 /// tray media session. Since 1.6.0 it is Trellis's own audio_service

@@ -10,7 +10,11 @@
 library;
 
 import '../reader/reader_prefs.dart'
-    show readAloudDefaultVoice, readAloudNeuralVoice, readAloudSystemVoicePrefix;
+    show
+        readAloudDefaultVoice,
+        readAloudModelVoicePrefix,
+        readAloudNeuralVoice,
+        readAloudSystemVoicePrefix;
 
 /// The two kinds of voice whose speech can be kept as a file.
 enum SavedVoiceKind { downloaded, phone }
@@ -34,7 +38,9 @@ SavedVoiceKind? savedVoiceKind({
   final wantsPhone = choice == readAloudDefaultVoice ||
       (choice?.startsWith(readAloudSystemVoicePrefix) ?? false);
   if (wantsPhone && phoneSpeaks) return SavedVoiceKind.phone;
-  if (choice == readAloudNeuralVoice && downloadedSpeaks) {
+  if ((choice == readAloudNeuralVoice ||
+          (choice?.startsWith(readAloudModelVoicePrefix) ?? false)) &&
+      downloadedSpeaks) {
     return SavedVoiceKind.downloaded;
   }
   if (downloadedSpeaks && downloadedHere) return SavedVoiceKind.downloaded;

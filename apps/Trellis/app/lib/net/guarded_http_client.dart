@@ -26,6 +26,12 @@ Future<List<InternetAddress>> _lookup(String host) =>
 /// The default policy: anything comms_core's blocklist names is refused.
 bool isPublicAddress(InternetAddress a) => !isBlockedIpAddress(a.rawAddress);
 
+/// Allows public internet addresses plus standard local-network ranges
+/// (RFC 1918, RFC 6598, IPv6 ULA) while still refusing loopback, link-local /
+/// cloud metadata, unspecified, and broadcast addresses.
+bool isPublicOrLocalNetworkAddress(InternetAddress a) =>
+    !isBlockedIpAddress(a.rawAddress, allowLocalNetwork: true);
+
 const _blockedMessage =
     'Local and private-network addresses can’t be loaded.';
 

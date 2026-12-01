@@ -23,7 +23,13 @@ import 'exceptions.dart';
 /// Validates [raw] for fetching. Returns the parsed [Uri] on success,
 /// throws [UnsafeUrlException] (with the donor's user-facing messages)
 /// otherwise.
-Uri assertSafeFetchUrl(String raw) {
+///
+/// When [allowLocalNetwork] is true, standard local-network hosts (RFC 1918
+/// private IPv4, RFC 6598 shared IPv4, IPv6 ULA, and `.local`/`.lan`/
+/// `.home.arpa` hostnames) are permitted while loopback, link-local / cloud
+/// metadata (`169.254.0.0/16`, `fe80::/10`), unspecified, broadcast, and
+/// `.internal` remain blocked.
+Uri assertSafeFetchUrl(String raw, {bool allowLocalNetwork = false}) {
   Uri u;
   try {
     u = Uri.parse(raw);
@@ -42,23 +48,75 @@ Uri assertSafeFetchUrl(String raw) {
   while (host.endsWith('.')) {
     host = host.substring(0, host.length - 1);
   }
-  if (host.isEmpty || _isBlockedHost(host)) {
+  if (host.isEmpty ||
+      _isBlockedHost(host, allowLocalNetwork: allowLocalNetwork)) {
     throw const UnsafeUrlException(
         "Local and private-network addresses can't be loaded.");
   }
   return u;
 }
 
-bool _isBlockedHost(String host) {
+/// True when [host] is a standard local-network host: RFC 1918 private IPv4
+/// (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), RFC 6598 shared IPv4
+/// (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`), or a local-LAN suffix (`.local`,
+/// `.lan`, `.home.arpa`).
+///
+/// Always false for loopback (`localhost`, `127.0.0.0/8`, `::1`), link-local
+/// and cloud metadata (`169.254.0.0/16`, `fe80::/10`), unspecified, broadcast,
+/// `.internal`, and public hosts.
+bool isLocalNetworkHost(String host) {
+  var h = host.trim().toLowerCase();
+  while (h.endsWith('.')) {
+    h = h.substring(0, h.length - 1);
+  }
+  if (h.isEmpty) return false;
+  if (h.endsWith('.local') || h.endsWith('.lan') || h.endsWith('.home.arpa')) {
+    return true;
+  }
+  if (h.contains(':')) {
+    final groups = _parseIpv6(h);
+    if (groups == null) return false;
+    return _isLocalNetworkIpv6(groups);
+  }
+  final v4 = _parseIpv4(h);
+  if (v4 != null) return _isLocalNetworkIpv4(v4);
+  return false;
+}
+
+/// True when [uri] is an http(s) URI targeting a standard local-network host.
+bool isLocalNetworkUri(Uri uri) =>
+    (uri.scheme == 'http' || uri.scheme == 'https') &&
+    isLocalNetworkHost(uri.host);
+
+/// True when raw resolved IP bytes (4 for IPv4, 16 for IPv6) fall in a
+/// standard local-network range (RFC 1918, RFC 6598, or IPv6 ULA).
+bool isLocalNetworkIpAddress(List<int> raw) {
+  if (raw.length == 4) {
+    return _isLocalNetworkIpv4(
+        (raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3]);
+  }
+  if (raw.length == 16) {
+    return _isLocalNetworkIpv6(
+        [for (var i = 0; i < 16; i += 2) (raw[i] << 8) | raw[i + 1]]);
+  }
+  return false;
+}
+
+bool _isBlockedHost(String host, {bool allowLocalNetwork = false}) {
   if (host == 'localhost' || host.endsWith('.localhost')) return true;
-  if (host.endsWith('.local') || host.endsWith('.internal')) return true;
+  if (host.endsWith('.internal')) return true;
+  if (host.endsWith('.local')) return !allowLocalNetwork;
   if (host.contains(':')) {
     final groups = _parseIpv6(host);
     if (groups == null) return true; // unparseable IPv6-looking host: fail closed
+    if (allowLocalNetwork && _isLocalNetworkIpv6(groups)) return false;
     return _isBlockedIpv6(groups);
   }
   final v4 = _parseIpv4(host);
-  if (v4 != null) return _isBlockedIpv4(v4);
+  if (v4 != null) {
+    if (allowLocalNetwork && _isLocalNetworkIpv4(v4)) return false;
+    return _isBlockedIpv4(v4);
+  }
   return false;
 }
 
@@ -66,16 +124,43 @@ bool _isBlockedHost(String host) {
 /// (4 for IPv4, 16 for IPv6; anything else fails closed). [HttpFetcher]
 /// implementations check every resolved address with this before
 /// connecting, since a public name can resolve to the LAN.
-bool isBlockedIpAddress(List<int> raw) {
+bool isBlockedIpAddress(List<int> raw, {bool allowLocalNetwork = false}) {
   if (raw.length == 4) {
-    return _isBlockedIpv4(
-        (raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3]);
+    final v4 = (raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3];
+    if (allowLocalNetwork && _isLocalNetworkIpv4(v4)) return false;
+    return _isBlockedIpv4(v4);
   }
   if (raw.length == 16) {
-    return _isBlockedIpv6(
-        [for (var i = 0; i < 16; i += 2) (raw[i] << 8) | raw[i + 1]]);
+    final groups = [for (var i = 0; i < 16; i += 2) (raw[i] << 8) | raw[i + 1]];
+    if (allowLocalNetwork && _isLocalNetworkIpv6(groups)) return false;
+    return _isBlockedIpv6(groups);
   }
   return true;
+}
+
+bool _isLocalNetworkIpv4(int a) {
+  final b0 = (a >> 24) & 0xFF;
+  final b1 = (a >> 16) & 0xFF;
+  if (b0 == 10) return true; // RFC 1918 10.0.0.0/8
+  if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // RFC 1918 172.16.0.0/12
+  if (b0 == 192 && b1 == 168) return true; // RFC 1918 192.168.0.0/16
+  if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // RFC 6598 100.64.0.0/10
+  return false;
+}
+
+bool _isLocalNetworkIpv6(List<int> g) {
+  if ((g[0] & 0xFE00) == 0xFC00) return true; // fc00::/7 unique-local (ULA)
+  int? embedded;
+  if (g.sublist(0, 5).every((x) => x == 0) && g[5] == 0xFFFF) {
+    embedded = (g[6] << 16) | g[7]; // ::ffff:a.b.c.d IPv4-mapped
+  } else if (g.sublist(0, 6).every((x) => x == 0)) {
+    embedded = (g[6] << 16) | g[7]; // ::a.b.c.d IPv4-compatible
+  } else if (g[0] == 0x0064 &&
+      g[1] == 0xFF9B &&
+      g.sublist(2, 6).every((x) => x == 0)) {
+    embedded = (g[6] << 16) | g[7]; // 64:ff9b::/96 NAT64
+  }
+  return embedded != null && _isLocalNetworkIpv4(embedded);
 }
 
 bool _isBlockedIpv4(int a) {

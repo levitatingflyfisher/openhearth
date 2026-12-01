@@ -798,9 +798,24 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   /// The player's Page door: the playing work's text in the reader, on
   /// Page, following the audio (1.5.5: one Page, not a separate view).
+  /// For a spoken translation version, opens the original episode with that
+  /// language active so Bilingual and Translation-only toggles stay available
+  /// while following the translated audio.
   Future<void> _openSyncedText() async {
-    final work = _player.current;
+    var work = _player.current;
     if (work == null) return;
+    if (work.kind == 'version') {
+      final v = await widget.db.versionsDao.versionOf(work.id);
+      if (v != null) {
+        final orig = await widget.db.spineDao.workById(v.originalId);
+        if (orig != null &&
+            (await widget.db.spineDao.translationLangsOf(orig.id))
+                .contains(v.lang)) {
+          await widget.db.spineDao.setActiveTranslationLang(orig.id, v.lang);
+          work = orig;
+        }
+      }
+    }
     final episode = await widget.db.feedsDao.episodeOf(work.id);
     if (!mounted) return;
     await _workDoors.read(context, (work: work, episode: episode),
@@ -1054,6 +1069,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             localMlAvailable: widget.services.localMlAvailable,
             downloadedVoiceLangs: widget.services.localMlAvailable
                 ? widget.services.downloadedVoiceLangs
+                : null,
+            downloadedVoiceModels: widget.services.localMlAvailable
+                ? widget.services.downloadedVoiceModels
                 : null,
             listVoices: widget.services.localMlAvailable
                 ? widget.services.tts.voices

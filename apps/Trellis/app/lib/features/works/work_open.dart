@@ -151,6 +151,9 @@ Future<WorkEntry> pageEntryFor(AppDatabase db, WorkEntry e) async {
   final original = await db.spineDao.workById(v.originalId);
   if (original == null) return e;
   await db.spineDao.setReadLang(original.id, v.lang);
+  if ((await db.spineDao.translationLangsOf(original.id)).contains(v.lang)) {
+    await db.spineDao.setActiveTranslationLang(original.id, v.lang);
+  }
   return (
     work: (await db.spineDao.workById(original.id))!,
     episode: await db.feedsDao.episodeOf(original.id),

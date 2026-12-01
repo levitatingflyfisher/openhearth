@@ -403,3 +403,261 @@ Map<int, String> linkedWordsOf({
   }
   return out;
 }
+
+/// Maps a spoken translation version's segments and sentences back to the
+/// original episode's segments and sentence indices, so the reader can follow
+/// a translated audio version in both Bilingual and Translation-only views.
+class VersionSegmentMap {
+  /// Original DB segment idx for each version segment idx (0..N-1).
+  final List<int> versionToOrigSegIdx;
+
+  /// Original sentence indices spoken inside each version segment.
+  final List<List<int>> versionSentenceIndices;
+
+  /// Tokenized spoken words per sentence inside each version segment.
+  final List<List<int>> versionSentenceWordCounts;
+
+  /// Flat spoken display tokens for each version segment, matching the
+  /// concatenation of its spoken translated sentences.
+  final List<List<String>> versionTokens;
+
+  const VersionSegmentMap({
+    required this.versionToOrigSegIdx,
+    required this.versionSentenceIndices,
+    required this.versionSentenceWordCounts,
+    required this.versionTokens,
+  });
+
+  bool get isEmpty => versionToOrigSegIdx.isEmpty;
+
+  int? origSegIdxOf(int versionSegIdx) =>
+      versionSegIdx >= 0 && versionSegIdx < versionToOrigSegIdx.length
+          ? versionToOrigSegIdx[versionSegIdx]
+          : null;
+
+  /// Version segment idx holding [origSegIdx], or the nearest preceding one
+  /// when [origSegIdx] had no spoken translation.
+  int? versionSegIdxOf(int origSegIdx) {
+    int? fallback;
+    for (var i = 0; i < versionToOrigSegIdx.length; i++) {
+      final seg = versionToOrigSegIdx[i];
+      if (seg == origSegIdx) return i;
+      if (seg < origSegIdx) fallback = i;
+    }
+    return fallback ?? (versionToOrigSegIdx.isEmpty ? null : 0);
+  }
+}
+
+/// Builds a [VersionSegmentMap] using the same sentence iteration and
+/// [spokenFilter] order as `ListenChain` and `storeSpokenEpisode`.
+VersionSegmentMap buildVersionSegmentMap({
+  required List<Segment> original,
+  required Map<(int, int), String> translations,
+  required int versionSegmentCount,
+  String Function(String)? spokenFilter,
+}) {
+  final filter = spokenFilter ?? (String s) => s.trim();
+  final origSegs = <int>[];
+  final sentIndices = <List<int>>[];
+  final sentWordCounts = <List<int>>[];
+  final segTokens = <List<String>>[];
+
+  for (final seg in original) {
+    final speakable =
+        seg.kind == SegmentKind.prose || seg.kind == SegmentKind.heading;
+    if (!speakable || seg.text.trim().isEmpty) continue;
+    final sentences = splitSentences(seg.text);
+    final indices = <int>[];
+    final counts = <int>[];
+    final spokenBodies = <String>[];
+    for (var i = 0; i < sentences.length; i++) {
+      if (sentences[i].text.trim().isEmpty) continue;
+      final body = translations[(seg.idx, i)];
+      if (body == null) continue;
+      final spoken = filter(body);
+      if (spoken.isEmpty) continue;
+      final words = tokenizeDocument(
+          [Segment(idx: 0, kind: SegmentKind.prose, text: spoken)]).words;
+      indices.add(i);
+      counts.add(words.length);
+      spokenBodies.add(spoken);
+    }
+    if (indices.isEmpty) continue;
+    origSegs.add(seg.idx);
+    sentIndices.add(indices);
+    sentWordCounts.add(counts);
+    final joined = joinSentences(spokenBodies);
+    segTokens.add(tokenizeDocument(
+        [Segment(idx: 0, kind: SegmentKind.prose, text: joined)]).words);
+  }
+
+  // Fallback when translation rows differ from the version's segment count:
+  // still map by distinct translated segment indices in ascending order.
+  if (versionSegmentCount > 0 && origSegs.length != versionSegmentCount) {
+    final distinct = <int>{for (final k in translations.keys) k.$1}.toList()
+      ..sort();
+    if (distinct.length == versionSegmentCount) {
+      return VersionSegmentMap(
+        versionToOrigSegIdx: distinct,
+        versionSentenceIndices: [for (var i = 0; i < distinct.length; i++) [0]],
+        versionSentenceWordCounts: [
+          for (var i = 0; i < distinct.length; i++) [1]
+        ],
+        versionTokens: [for (var i = 0; i < distinct.length; i++) const []],
+      );
+    }
+  }
+
+  return VersionSegmentMap(
+    versionToOrigSegIdx: origSegs,
+    versionSentenceIndices: sentIndices,
+    versionSentenceWordCounts: sentWordCounts,
+    versionTokens: segTokens,
+  );
+}
+
+/// Projects [audioTimeMs] of a spoken translation version onto the reader's
+/// displayed [doc] (either Translation-only or Bilingual "Both").
+int? versionWordIndexAtAudioTime({
+  required Spine versionSpine,
+  required VersionSegmentMap map,
+  required TokenizedDocument doc,
+  required List<Segment> blocks,
+  required int audioTimeMs,
+  required List<int> Function(int blockPos) shownSentenceStarts,
+  Map<int, List<List<Object>>> versionWordTimings = const {},
+  bool wordLevelOnShown = false,
+}) {
+  if (versionSpine.alignments.isEmpty || doc.words.isEmpty || map.isEmpty) {
+    return null;
+  }
+  final pos = versionSpine.positionAtAudioTime(audioTimeMs);
+  final verSegIdx = pos.segmentIdx;
+  final origSegIdx = map.origSegIdxOf(verSegIdx);
+  if (origSegIdx == null) return null;
+  final blockPos = blocks.indexWhere((b) => b.idx == origSegIdx);
+  if (blockPos < 0) return null;
+
+  Alignment? aligned;
+  for (final a in versionSpine.alignments) {
+    if (a.segmentIdx == verSegIdx) {
+      aligned = a;
+      break;
+    }
+  }
+  if (aligned == null) return null;
+
+  final starts = doc.blockStartWordIdx;
+  final end =
+      blockPos + 1 < starts.length ? starts[blockPos + 1] : doc.words.length;
+  final stamps = versionWordTimings[verSegIdx] ?? const <List<Object>>[];
+
+  if (wordLevelOnShown) {
+    final local = localWordAtAudioTime(
+      audioTimeMs: audioTimeMs,
+      segStartMs: aligned.tStartMs,
+      segEndMs: aligned.tEndMs,
+      stamps: stamps,
+      tokens: doc.words.sublist(starts[blockPos], end),
+    );
+    return globalWordIndex(doc, blockPos, local);
+  }
+
+  // Bilingual (or non-matching language): map audioTimeMs to the active
+  // spoken sentence within this version segment, then jump to the matching
+  // sentence in the displayed block.
+  final sentIndices = map.versionSentenceIndices[verSegIdx];
+  final sentCounts = map.versionSentenceWordCounts[verSegIdx];
+  final tokens = map.versionTokens[verSegIdx];
+  var pickedOrigSentence = sentIndices.isEmpty ? 0 : sentIndices.first;
+  if (sentIndices.length > 1 && tokens.isNotEmpty) {
+    final spokenWord = localWordAtAudioTime(
+      audioTimeMs: audioTimeMs,
+      segStartMs: aligned.tStartMs,
+      segEndMs: aligned.tEndMs,
+      stamps: stamps,
+      tokens: tokens,
+    );
+    var acc = 0;
+    for (var k = 0; k < sentCounts.length; k++) {
+      acc += sentCounts[k];
+      pickedOrigSentence = sentIndices[k];
+      if (spokenWord < acc) break;
+    }
+  }
+  final sStarts = shownSentenceStarts(blockPos);
+  final localWord = sStarts.isEmpty
+      ? 0
+      : sStarts[pickedOrigSentence.clamp(0, sStarts.length - 1)];
+  return globalWordIndex(doc, blockPos, localWord);
+}
+
+/// Inverse of [versionWordIndexAtAudioTime]: maps a tapped [globalIdx] in
+/// [doc] to the audio timestamp (ms) in the spoken translation version.
+int? versionAudioTimeOfWord({
+  required Spine versionSpine,
+  required VersionSegmentMap map,
+  required TokenizedDocument doc,
+  required List<Segment> blocks,
+  required int globalIdx,
+  required List<int> Function(int blockPos) shownSentenceStarts,
+  Map<int, List<List<Object>>> versionWordTimings = const {},
+  bool wordLevelOnShown = false,
+}) {
+  if (versionSpine.alignments.isEmpty || doc.words.isEmpty || map.isEmpty) {
+    return null;
+  }
+  final c = cursorAt(doc, globalIdx.clamp(0, doc.words.length - 1));
+  final origSegIdx = blocks[c.segment].idx;
+  final verSegIdx = map.versionSegIdxOf(origSegIdx);
+  if (verSegIdx == null) return null;
+
+  Alignment? aligned;
+  for (final a in versionSpine.alignments) {
+    if (a.segmentIdx == verSegIdx) {
+      aligned = a;
+      break;
+    }
+  }
+  if (aligned == null) return null;
+  final stamps = versionWordTimings[verSegIdx] ?? const <List<Object>>[];
+
+  if (wordLevelOnShown && map.origSegIdxOf(verSegIdx) == origSegIdx) {
+    final starts = doc.blockStartWordIdx;
+    final end = c.segment + 1 < starts.length
+        ? starts[c.segment + 1]
+        : doc.words.length;
+    final times = tokenStartTimes(
+      tokens: doc.words.sublist(starts[c.segment], end),
+      segStartMs: aligned.tStartMs,
+      segEndMs: aligned.tEndMs,
+      stamps: stamps,
+    );
+    return times.isEmpty ? aligned.tStartMs : times[c.word.clamp(0, times.length - 1)];
+  }
+
+  // Sentence-level lookup in the spoken version segment.
+  final sStarts = shownSentenceStarts(c.segment);
+  var tappedSentence = 0;
+  for (var i = 0; i < sStarts.length; i++) {
+    if (sStarts[i] <= c.word) tappedSentence = i;
+  }
+  final sentIndices = map.versionSentenceIndices[verSegIdx];
+  final sentCounts = map.versionSentenceWordCounts[verSegIdx];
+  final tokens = map.versionTokens[verSegIdx];
+  if (tokens.isEmpty || sentIndices.isEmpty) return aligned.tStartMs;
+  var wordOffset = 0;
+  for (var k = 0; k < sentIndices.length; k++) {
+    if (sentIndices[k] >= tappedSentence) break;
+    wordOffset += sentCounts[k];
+  }
+  final times = tokenStartTimes(
+    tokens: tokens,
+    segStartMs: aligned.tStartMs,
+    segEndMs: aligned.tEndMs,
+    stamps: stamps,
+  );
+  return times.isEmpty
+      ? aligned.tStartMs
+      : times[wordOffset.clamp(0, times.length - 1)];
+}

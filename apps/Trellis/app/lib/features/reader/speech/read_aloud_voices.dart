@@ -18,7 +18,7 @@ library;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:ml_runtime/ml_runtime.dart' show voiceCatalog;
+import 'package:ml_runtime/ml_runtime.dart' show ModelSpec, voiceCatalog;
 
 import '../../../services/device_services.dart' show SystemVoice;
 import '../reader_prefs.dart';
@@ -46,10 +46,13 @@ class ReadAloudVoicePlan {
 /// ([neuralLangs], empty when there is no downloaded voice or it is set
 /// aside), and nobody picked a phone voice for it instead.
 bool neuralReads(String lang,
-        {required Set<String> neuralLangs,
-        required Map<String, String> choices}) =>
-    neuralLangs.contains(lang) &&
-    (choices[lang] ?? readAloudNeuralVoice) == readAloudNeuralVoice;
+    {required Set<String> neuralLangs,
+    required Map<String, String> choices}) {
+  if (!neuralLangs.contains(lang)) return false;
+  final choice = choices[lang] ?? readAloudNeuralVoice;
+  return choice == readAloudNeuralVoice ||
+      choice.startsWith(readAloudModelVoicePrefix);
+}
 
 /// Decides one run's voices for [langs] (bare tags). [neuralLangs]: what
 /// the downloaded voice reads, empty when there is none or it is set
@@ -117,7 +120,8 @@ final Set<String> _previewLangs = {
 /// order the engine listed them in.
 List<ReadAloudVoiceOption> readAloudVoiceOptions(String lang,
     {required Set<String> neuralLangs,
-    required List<SystemVoice>? installed}) {
+    required List<SystemVoice>? installed,
+    List<ModelSpec>? downloadedModels}) {
   final phone = installed?.where((v) => v.lang == lang).toList()
     ?..sort((a, b) {
       final byLocale = a.locale.compareTo(b.locale);
@@ -125,8 +129,11 @@ List<ReadAloudVoiceOption> readAloudVoiceOptions(String lang,
       if (a.needsInternet != b.needsInternet) return a.needsInternet ? 1 : -1;
       return a.name.compareTo(b.name);
     });
+  final models = downloadedModels ?? const <ModelSpec>[];
   return [
-    if (neuralLangs.contains(lang))
+    if (neuralLangs.contains(lang) && models.length > 1)
+      for (final spec in models) _modelOption(spec)
+    else if (neuralLangs.contains(lang))
       _previewLangs.contains(lang)
           ? const ReadAloudVoiceOption(
               readAloudNeuralVoice,
@@ -144,6 +151,25 @@ List<ReadAloudVoiceOption> readAloudVoiceOptions(String lang,
               ? '${localeDisplayName(phone[i].locale)} · needs internet'
               : localeDisplayName(phone[i].locale)),
   ];
+}
+
+ReadAloudVoiceOption _modelOption(ModelSpec spec) {
+  final piper = spec.piperLayout;
+  if (piper != null && piper.speakerName.isNotEmpty) {
+    final name =
+        piper.speakerName[0].toUpperCase() + piper.speakerName.substring(1);
+    final label = spec.preview ? '$name (preview)' : name;
+    final detail = piper.voiceNote.isNotEmpty
+        ? 'Downloaded Piper voice · ${piper.voiceNote}'
+        : 'Downloaded Piper voice, made on this phone';
+    return ReadAloudVoiceOption(
+        '$readAloudModelVoicePrefix${spec.id}', label, detail);
+  }
+  return ReadAloudVoiceOption(
+    '$readAloudModelVoicePrefix${spec.id}',
+    spec.preview ? '${spec.id} (preview)' : spec.id,
+    'Made on this phone',
+  );
 }
 
 /// The option [choices] names for [lang], or the default one when that
@@ -204,6 +230,7 @@ const unknownLanguageMessage =
 class ReadAloudVoicesSheet extends StatefulWidget {
   final List<String> langs;
   final Set<String> neuralLangs;
+  final Map<String, List<ModelSpec>>? downloadedModels;
   final List<SystemVoice>? installed;
   final Map<String, String> choices;
   final void Function(String lang, String voiceId) onPick;
@@ -222,6 +249,7 @@ class ReadAloudVoicesSheet extends StatefulWidget {
     super.key,
     required this.langs,
     required this.neuralLangs,
+    this.downloadedModels,
     required this.installed,
     required this.choices,
     required this.onPick,
@@ -289,7 +317,9 @@ class _ReadAloudVoicesSheetState extends State<ReadAloudVoicesSheet> {
 
   List<Widget> _section(String lang, ThemeData theme) {
     final options = readAloudVoiceOptions(lang,
-        neuralLangs: widget.neuralLangs, installed: widget.installed);
+        neuralLangs: widget.neuralLangs,
+        installed: widget.installed,
+        downloadedModels: widget.downloadedModels?[lang]);
     return [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),

@@ -177,11 +177,11 @@ void main() {
     final reader =
         await menu(tester, find.byKey(const Key('reader-overflow')));
     expect(reader, [
-      'Word ledger',
-      'Distill into a course',
+      'Translate…',
       'Language: not set',
       'Read aloud voices',
-      'Translate…',
+      'Word ledger',
+      'Distill into a course',
       'Reading settings',
     ]);
     expectNoAppWideItem(reader.take(reader.length - 1).toList(), 'the reader');

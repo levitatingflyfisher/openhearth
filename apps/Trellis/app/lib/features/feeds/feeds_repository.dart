@@ -142,14 +142,19 @@ class FeedsRepository {
       {required this.db,
       required HttpFetcher fetcher,
       this.services,
+      this.allowLocalNetwork = true,
       DateTime Function()? now})
       : nowFn = now ?? DateTime.now,
         _fetcher = fetcher,
         client = CommsClient(
-            fetcher: fetcher, consent: const NativeDirectConsent(), now: now);
+            fetcher: fetcher,
+            consent: const NativeDirectConsent(),
+            allowLocalNetwork: allowLocalNetwork,
+            now: now);
 
   final AppDatabase db;
   final CommsClient client;
+  final bool allowLocalNetwork;
 
   /// Where downloaded audio files live — needed only for the "archive,
   /// never forget" eviction pass after a fresh refresh (P4). Null (the
@@ -236,7 +241,7 @@ class FeedsRepository {
     if (input.isEmpty) return const SubscribeFailure('Enter a web address.');
     if (!input.contains('://')) input = 'https://$input';
     try {
-      assertSafeFetchUrl(input);
+      assertSafeFetchUrl(input, allowLocalNetwork: allowLocalNetwork);
     } on UnsafeUrlException catch (e) {
       return SubscribeFailure(e.message);
     }

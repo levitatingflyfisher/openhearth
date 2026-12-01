@@ -509,6 +509,99 @@ class _ReaderScreenState extends State<ReaderScreen>
   /// ([tokenStartTimes]).
   Map<int, List<List<Object>>> _wordTimings = const {};
 
+  /// Spoken translation version audio currently matching this work (for
+  /// example, Russian audio playing while the original episode is open in
+  /// Bilingual or Russian-only view). Null when original audio or another
+  /// episode is playing.
+  ({
+    Work work,
+    String lang,
+    core.Spine spine,
+    Map<int, List<List<Object>>> wordTimings,
+    VersionSegmentMap map,
+  })? _versionFollow;
+
+  bool _isThisWorkOrVersion(int? workId) =>
+      workId != null &&
+      (workId == widget.work.id || _versionFollow?.work.id == workId);
+
+  bool get _followingVersion =>
+      _versionFollow != null &&
+      widget.player?.current?.id == _versionFollow!.work.id;
+
+  bool get _versionMatchesShownLang =>
+      _followingVersion &&
+      _translationOnlyActive &&
+      baseLanguage(_activeTranslationLang) ==
+          baseLanguage(_versionFollow!.lang);
+
+  Future<void> _syncVersionFollow(Work? playing,
+      {bool attachIfPlaying = false}) async {
+    if (playing == null ||
+        playing.id == widget.work.id ||
+        playing.kind != 'version') {
+      if (_versionFollow != null && mounted) {
+        setState(() => _versionFollow = null);
+      }
+      return;
+    }
+    if (_versionFollow?.work.id == playing.id) {
+      if (attachIfPlaying && (widget.player?.playing ?? false)) {
+        _attachAudioFollow();
+      }
+      return;
+    }
+    final version = await widget.db.versionsDao.versionOf(playing.id);
+    if (version == null || version.originalId != widget.work.id) {
+      if (_versionFollow != null && mounted) {
+        setState(() => _versionFollow = null);
+      }
+      return;
+    }
+    final alignedRows = await widget.db.spineDao.alignmentsOf(playing.id);
+    if (alignedRows.isEmpty) {
+      if (_versionFollow != null && mounted) {
+        setState(() => _versionFollow = null);
+      }
+      return;
+    }
+    final verSegCount = await widget.db.spineDao.segmentCount(playing.id);
+    final rawTrans = await widget.db.spineDao
+        .translationSentencesOf(widget.work.id, lang: version.lang);
+    if (!mounted || widget.player?.current?.id != playing.id) return;
+    final spine = core.Spine(segments: const [], layers: const [], alignments: [
+      for (final a in alignedRows)
+        core.Alignment(
+            segmentIdx: a.segmentIdx, tStartMs: a.tStartMs, tEndMs: a.tEndMs),
+    ]);
+    final timings = {
+      for (final a in alignedRows)
+        if (a.wordTimings != null)
+          a.segmentIdx: decodeWordTimingBlob(a.wordTimings!),
+    };
+    final map = buildVersionSegmentMap(
+      original: _original,
+      translations: {
+        for (final e in rawTrans.entries) e.key: e.value.body,
+      },
+      versionSegmentCount: verSegCount,
+      spokenFilter: spokenText,
+    );
+    if (map.isEmpty) return;
+    setState(() {
+      _versionFollow = (
+        work: playing,
+        lang: version.lang,
+        spine: spine,
+        wordTimings: timings,
+        map: map,
+      );
+    });
+    if (attachIfPlaying && (widget.player?.playing ?? false)) {
+      _attachAudioFollow();
+    }
+  }
+
   /// Polls the playhead every frame while following a playing work. The
   /// player's own position ticks come at most five times a second, which
   /// at 3-4x skips several words between ticks; its position getter is
@@ -905,10 +998,22 @@ class _ReaderScreenState extends State<ReaderScreen>
         workLang: workLang,
         feedLang: feedLang,
         transcriptLang: transcriptLangs.isEmpty ? null : transcriptLangs.first);
-    final activeLang =
+    var activeLang =
         await widget.db.spineDao.activeTranslationLang(widget.work.id);
-    final showTranslation =
+    var showTranslation =
         await widget.db.spineDao.showTranslationLayer(widget.work.id);
+    // If the episode was selected in a translated language on the work page
+    // or created by Listen in <language> before activeTranslationLang was
+    // hydrated, activate its stored translation on first open.
+    if (activeLang == null && freshWork?.readLang != null) {
+      final candidate = freshWork!.readLang!;
+      final stored = await widget.db.spineDao
+          .translationSentencesOf(widget.work.id, lang: candidate);
+      if (stored.isNotEmpty) {
+        activeLang = candidate;
+        showTranslation = true;
+      }
+    }
     final translatedSentences = activeLang == null
         ? const <(int, int), TranslationSentence>{}
         : await widget.db.spineDao
@@ -974,15 +1079,16 @@ class _ReaderScreenState extends State<ReaderScreen>
         sentence: _sentenceAt(_origStarts(c.segment), c.word)
       ));
     }
-    // Campaign 9 Phase 7: audio for THIS work already playing when the
-    // reader opens is one of the two attach triggers (the other is
-    // [_listenFromHere] itself, below) — a listener already mid-episode
-    // should not have to re-trigger playback just to be followed.
+    // Campaign 9 Phase 7: audio for THIS work (or its spoken translation
+    // version) already playing when the reader opens attaches follow-along
+    // immediately.
     final player = widget.player;
-    if (player != null &&
-        player.current?.id == widget.work.id &&
-        player.playing) {
-      _attachAudioFollow();
+    if (player != null) {
+      await _syncVersionFollow(player.current);
+      if (!mounted) return;
+      if (_isThisWorkOrVersion(player.current?.id) && player.playing) {
+        _attachAudioFollow();
+      }
     }
     if (_entryPending) {
       _entryPending = false;
@@ -1150,7 +1256,9 @@ class _ReaderScreenState extends State<ReaderScreen>
           shown.isEmpty ? 0 : shown[at.sentence.clamp(0, shown.length - 1)]);
       _scrollAnchor = seg;
       _recenterGen++;
+      _lastFollowedSegment = -1;
     });
+    if (_followingAudio) _onPlayerTick();
   }
 
   /// The menu's Translation only / Both: remembered for this work.
@@ -1764,7 +1872,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   bool _pauseAudioThen(VoidCallback start, {required bool anyWork}) {
     final p = widget.player;
     if (p == null || !p.playing) return false;
-    if (!anyWork && p.current?.id != widget.work.id) return false;
+    if (!anyWork && !_isThisWorkOrVersion(p.current?.id)) return false;
     unawaited(p.toggle().catchError((Object _) {}).then((_) {
       if (!mounted) return;
       if (!p.playing) return start();
@@ -1785,13 +1893,17 @@ class _ReaderScreenState extends State<ReaderScreen>
     final p = widget.player;
     if (p == null || !mounted) return;
     final turn = (id: p.current?.id, playing: p.playing);
+    final changedWork = turn.id != _lastTurn?.id;
     final started = turn.playing && turn != _lastTurn;
     _lastTurn = turn;
+    if (changedWork && p.current != null && p.current!.id != widget.work.id) {
+      unawaited(_syncVersionFollow(p.current, attachIfPlaying: started));
+    }
     if (!started) return;
     // The episode took over: the end of a call must not take it back.
     _resumeAfterInterruption = false;
     if (_speaking) unawaited(_stopSpeak());
-    if (turn.id != widget.work.id) return;
+    if (!_isThisWorkOrVersion(turn.id)) return;
     if (_playing) _pause();
     // Resumed from anywhere (the bar, the lock screen): the page follows
     // the voice again, so the two never drift apart. A hand that takes
@@ -1800,14 +1912,12 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   /// The bar (MiniPlayerHost's, on every pushed screen) is playing this
-  /// work and the page is following it: the bar's Play is this page's
-  /// Play then, and the page doesn't repeat it. Paused, or with the
-  /// reader away from the voice, Listen from here stays: the bar would
-  /// resume where the voice stopped, not where the reader is.
+  /// work (or its spoken version) and the page is following it: the bar's
+  /// Play is this page's Play then, and the page doesn't repeat it.
   bool get _barHoldsListen {
     final p = widget.player;
     return p != null &&
-        p.current?.id == widget.work.id &&
+        _isThisWorkOrVersion(p.current?.id) &&
         p.playing &&
         _followingAudio &&
         (MiniPlayerHost.maybeOf(context)?.hasBar ?? false);
@@ -2563,28 +2673,47 @@ class _ReaderScreenState extends State<ReaderScreen>
     // the page follows it again, as the transcript view did.
     final player = widget.player;
     final spine = _spine;
-    if (_audioFollowable &&
-        _mode != ReaderMode.rsvp &&
-        player != null &&
-        spine != null) {
+    final vf = _versionFollow;
+    if (_audioFollowable && _mode != ReaderMode.rsvp && player != null) {
       _pause();
       final idx = globalIdx.clamp(0, doc.words.length - 1);
       setState(() => _wordIdx = idx);
-      final only = _translationOnlyActive;
-      final tMs = audioTimeOfWord(
-          spine: spine,
-          doc: only ? _origDoc! : doc,
-          blocks: only ? _original : _blocks!,
-          globalIdx: _originalWordOf(idx),
-          wordTimings: _wordTimings,
-          wordLevel: _wordLevel);
-      unawaited(() async {
-        if (tMs != null) {
-          await player.playWorkAt(widget.work, Duration(milliseconds: tMs));
-        }
-        if (mounted) _attachAudioFollow();
-      }());
-      return;
+      if (vf != null && player.current?.id == vf.work.id) {
+        final tMs = versionAudioTimeOfWord(
+          versionSpine: vf.spine,
+          map: vf.map,
+          doc: doc,
+          blocks: _blocks!,
+          globalIdx: idx,
+          shownSentenceStarts: _shownStarts,
+          versionWordTimings: vf.wordTimings,
+          wordLevelOnShown: _versionMatchesShownLang,
+        );
+        unawaited(() async {
+          if (tMs != null) {
+            await player.playWorkAt(vf.work, Duration(milliseconds: tMs));
+          }
+          if (mounted) _attachAudioFollow();
+        }());
+        return;
+      }
+      if (spine != null) {
+        final only = _translationOnlyActive;
+        final tMs = audioTimeOfWord(
+            spine: spine,
+            doc: only ? _origDoc! : doc,
+            blocks: only ? _original : _blocks!,
+            globalIdx: _originalWordOf(idx),
+            wordTimings: _wordTimings,
+            wordLevel: _wordLevel);
+        unawaited(() async {
+          if (tMs != null) {
+            await player.playWorkAt(widget.work, Duration(milliseconds: tMs));
+          }
+          if (mounted) _attachAudioFollow();
+        }());
+        return;
+      }
     }
     _detachAudioFollow(); // Campaign 9 Phase 7: the user's hand always wins
     setState(() => _wordIdx = globalIdx.clamp(0, doc.words.length - 1));
@@ -2837,13 +2966,28 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (doc == null || blocks == null || player == null || doc.words.isEmpty) {
       return;
     }
-    final c = cursorAt(doc, _wordIdx);
-    await player.listenFrom(
-        widget.work,
-        core.Position(
-            segmentIdx: blocks[c.segment].idx,
-            wordIdx: c.word,
-            lastModality: core.Modality.read));
+    final vf = _versionFollow;
+    if (vf != null && player.current?.id == vf.work.id) {
+      final tMs = versionAudioTimeOfWord(
+        versionSpine: vf.spine,
+        map: vf.map,
+        doc: doc,
+        blocks: blocks,
+        globalIdx: _wordIdx,
+        shownSentenceStarts: _shownStarts,
+        versionWordTimings: vf.wordTimings,
+        wordLevelOnShown: _versionMatchesShownLang,
+      );
+      await player.playWorkAt(vf.work, Duration(milliseconds: tMs ?? 0));
+    } else {
+      final c = cursorAt(doc, _wordIdx);
+      await player.listenFrom(
+          widget.work,
+          core.Position(
+              segmentIdx: blocks[c.segment].idx,
+              wordIdx: c.word,
+              lastModality: core.Modality.read));
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -2891,7 +3035,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         if (_barHoldsListen) return const SizedBox.shrink();
         // Pause only where no bar holds it, and only while the page
         // follows; otherwise this starts the voice at the cursor.
-        final listening = player.current?.id == widget.work.id &&
+        final listening = _isThisWorkOrVersion(player.current?.id) &&
             player.playing &&
             _followingAudio;
         final VoidCallback onPressed = listening
@@ -2953,8 +3097,8 @@ class _ReaderScreenState extends State<ReaderScreen>
   /// on to something else entirely.
   bool get _audioFollowable =>
       widget.player != null &&
-      _spine != null &&
-      widget.player!.current?.id == widget.work.id;
+      ((_spine != null && widget.player!.current?.id == widget.work.id) ||
+          _followingVersion);
 
   /// Subscribes [_onPlayerTick] to [ReaderScreen.player] — a no-op if
   /// there is nothing to follow ([_audioFollowable] false) or a listener
@@ -3017,24 +3161,39 @@ class _ReaderScreenState extends State<ReaderScreen>
     final spine = _spine;
     final doc = _doc;
     final blocks = _blocks;
-    if (player == null || player.current?.id != widget.work.id) {
+    if (player == null || !_isThisWorkOrVersion(player.current?.id)) {
       _detachAudioFollow();
       return;
     }
     if (!mounted) return;
     _syncFollowPoll();
-    if (spine == null || doc == null || blocks == null) return;
-    final only = _translationOnlyActive;
-    final origIdx = wordIndexAtAudioTime(
-        spine: spine,
-        doc: only ? _origDoc! : doc,
-        blocks: only ? _original : blocks,
+    if (doc == null || blocks == null) return;
+    final vf = _versionFollow;
+    int? newIdx;
+    if (vf != null && player.current?.id == vf.work.id) {
+      newIdx = versionWordIndexAtAudioTime(
+        versionSpine: vf.spine,
+        map: vf.map,
+        doc: doc,
+        blocks: blocks,
         audioTimeMs: player.position.inMilliseconds,
-        wordTimings: _wordTimings,
-        wordLevel: _wordLevel);
-    final newIdx = origIdx == null ? null : _shownWordOf(origIdx);
+        shownSentenceStarts: _shownStarts,
+        versionWordTimings: vf.wordTimings,
+        wordLevelOnShown: _versionMatchesShownLang,
+      );
+    } else if (spine != null) {
+      final only = _translationOnlyActive;
+      final origIdx = wordIndexAtAudioTime(
+          spine: spine,
+          doc: only ? _origDoc! : doc,
+          blocks: only ? _original : blocks,
+          audioTimeMs: player.position.inMilliseconds,
+          wordTimings: _wordTimings,
+          wordLevel: _wordLevel);
+      newIdx = origIdx == null ? null : _shownWordOf(origIdx);
+    }
     if (newIdx == null || newIdx == _wordIdx || !mounted) return;
-    setState(() => _wordIdx = newIdx);
+    setState(() => _wordIdx = newIdx!);
   }
 
   // ───── the overflow menu (distill, proposal-2 §7) ─────
@@ -3345,53 +3504,52 @@ class _ReaderScreenState extends State<ReaderScreen>
               if (value == 'linked-pages') unawaited(_openLinkedPages());
             },
             itemBuilder: (_) => [
-              if (_mtLangs.isNotEmpty && doc != null)
-                PopupMenuItem(
-                  key: const Key('lang-toggle'),
-                  value: 'lang',
-                  child: Text(_activeLang == null
-                      ? 'Show translation'
-                      : 'Switch translation (showing $_activeLang)'),
+              // Active translation view controls sit at the top so switching
+              // between Bilingual, Translation only, and Original takes one
+              // clean gesture without scrolling past secondary tools.
+              if (_hasStoredTranslation && _activeLang == null) ...[
+                CheckedPopupMenuItem<String>(
+                  key: const Key('show-translation-toggle'),
+                  value: 'show-translation',
+                  checked: _showTranslation,
+                  child: Text(
+                      'Show ${languageDisplayName(_activeTranslationLang!)}'),
                 ),
-              const PopupMenuItem(
-                  key: Key('open-ledger'),
-                  value: 'ledger',
-                  child: Text('Word ledger')),
-              if (_links.isNotEmpty)
-                const PopupMenuItem(
-                    key: Key('linked-pages-action'),
-                    value: 'linked-pages',
-                    child: Text('Linked pages')),
-              const PopupMenuItem(
-                  value: 'distill',
-                  child: Text('Distill into a course')),
-              // Campaign 8 "Babel widens" Phase 1: the calm per-work
-              // source-language selector — always offered (unlike the
-              // translate/show/speak items below, which gate on there
-              // being something to offer), since correcting a work's
-              // declared language is meaningful even with nothing
-              // downloaded to translate it with yet.
-              PopupMenuItem(
-                  key: const Key('work-language-action'),
-                  value: 'work-language',
-                  child: Text(_sourceLang == null
-                      ? 'Language: not set'
-                      : 'Language: ${languageDisplayName(_sourceLang!)}')),
-              // A voice for each language this text reads in (1.5.9):
-              // rare, so here, not on the bar.
-              const PopupMenuItem(
-                  key: Key('read-aloud-voices'),
-                  value: 'voices',
-                  child: Text('Read aloud voices')),
-              // The model gate (ADR-0008; generalized to any pair,
-              // Campaign 8 "Babel widens"): offered only once at least
-              // one target pair for this work's source language is
-              // actually downloaded, and only over the canonical
-              // English text — hidden under the existing mt language
-              // swap. "Translate…" opens a picker (there is no longer a
-              // SINGLE fixed target — see [_openTranslatePicker]).
-              // A transcript still being made waits: translated now,
-              // each window landing after it would stay untranslated.
+                if (_showTranslation) ...[
+                  CheckedPopupMenuItem<String>(
+                    key: const Key('translation-view-only'),
+                    value: 'translation-only',
+                    checked: _translationOnly,
+                    child: const Text('Translation only'),
+                  ),
+                  CheckedPopupMenuItem<String>(
+                    key: const Key('translation-view-both'),
+                    value: 'translation-both',
+                    checked: !_translationOnly,
+                    child: const Text('Both'),
+                  ),
+                ],
+                if (_offersSpeakTranslation)
+                  CheckedPopupMenuItem<String>(
+                    key: const Key('speak-translation-toggle'),
+                    value: 'speak-translation',
+                    checked: _speakTranslation,
+                    child: Text('Read the '
+                        '${languageDisplayName(_activeTranslationLang!)} '
+                        'aloud too'),
+                  ),
+                const PopupMenuDivider(),
+              ] else if (_offersSpeakTranslation) ...[
+                CheckedPopupMenuItem<String>(
+                  key: const Key('speak-translation-toggle'),
+                  value: 'speak-translation',
+                  checked: _speakTranslation,
+                  child: Text('Read the '
+                      '${languageDisplayName(_activeTranslationLang!)} '
+                      'aloud too'),
+                ),
+                const PopupMenuDivider(),
+              ],
               if (widget.translation != null &&
                   _activeLang == null &&
                   _translationJob == null &&
@@ -3406,59 +3564,37 @@ class _ReaderScreenState extends State<ReaderScreen>
                         value: 'translate',
                         enabled: false,
                         child: Text('Translate waits for the whole transcript')),
-              // Gated on stored rows actually existing, not just on a
-              // target having been chosen: setActiveTranslationLang runs
-              // BEFORE the batch completes (so the progress card can show
-              // immediately), so an active lang with zero translated rows
-              // — a fresh pick mid-run, or a batch cancelled at zero — must
-              // not offer a control with nothing behind it (no dead
-              // settings).
-              if (_hasStoredTranslation && _activeLang == null)
-                CheckedPopupMenuItem<String>(
-                  key: const Key('show-translation-toggle'),
-                  value: 'show-translation',
-                  checked: _showTranslation,
-                  child: Text(
-                      'Show ${languageDisplayName(_activeTranslationLang!)}'),
+              if (_mtLangs.isNotEmpty && doc != null)
+                PopupMenuItem(
+                  key: const Key('lang-toggle'),
+                  value: 'lang',
+                  child: Text(_activeLang == null
+                      ? 'Show translation'
+                      : 'Switch translation (showing $_activeLang)'),
                 ),
-              // Speak-in-⟨language⟩ (ADR-0008 Phase 4, generalized): only
-              // meaningful once Show ⟨language⟩ is already on — the same
-              // stored sentences it displays are what this speaks.
-              // Translation only / Both (1.5.8): where the translation
-              // shows, once there is one showing.
-              if (_showTranslation &&
-                  _hasStoredTranslation &&
-                  _activeLang == null) ...[
-                CheckedPopupMenuItem<String>(
-                  key: const Key('translation-view-only'),
-                  value: 'translation-only',
-                  checked: _translationOnly,
-                  child: const Text('Translation only'),
-                ),
-                CheckedPopupMenuItem<String>(
-                  key: const Key('translation-view-both'),
-                  value: 'translation-both',
-                  checked: !_translationOnly,
-                  child: const Text('Both'),
-                ),
-              ],
-              // Under Translation only the voice already reads the
-              // translation, so there is nothing to switch; under Both it
-              // reads each sentence, then its translation, unless this
-              // is off.
-              if (_offersSpeakTranslation)
-                CheckedPopupMenuItem<String>(
-                  key: const Key('speak-translation-toggle'),
-                  value: 'speak-translation',
-                  checked: _speakTranslation,
-                  child: Text('Read the '
-                      '${languageDisplayName(_activeTranslationLang!)} '
-                      'aloud too'),
-                ),
-              // Last, as on no other ⋮: the reader hides the bottom bar,
-              // so its door to the reading settings is here (board-0131).
-              // The same rows as Settings' Reading group.
+              PopupMenuItem(
+                  key: const Key('work-language-action'),
+                  value: 'work-language',
+                  child: Text(_sourceLang == null
+                      ? 'Language: not set'
+                      : 'Language: ${languageDisplayName(_sourceLang!)}')),
+              const PopupMenuItem(
+                  key: Key('read-aloud-voices'),
+                  value: 'voices',
+                  child: Text('Read aloud voices')),
               const PopupMenuDivider(),
+              const PopupMenuItem(
+                  key: Key('open-ledger'),
+                  value: 'ledger',
+                  child: Text('Word ledger')),
+              if (_links.isNotEmpty)
+                const PopupMenuItem(
+                    key: Key('linked-pages-action'),
+                    value: 'linked-pages',
+                    child: Text('Linked pages')),
+              const PopupMenuItem(
+                  value: 'distill',
+                  child: Text('Distill into a course')),
               const PopupMenuItem(
                   key: Key('reading-settings'),
                   value: 'reading-settings',
@@ -3470,7 +3606,12 @@ class _ReaderScreenState extends State<ReaderScreen>
       ),
       body: Column(
         children: [
-          if (widget.note case final note? when !_noteDismissed)
+          if (widget.note case final note?
+              when !_noteDismissed &&
+                  !(_followingVersion &&
+                      (widget.player?.playing ?? false) &&
+                      baseLanguage(_activeTranslationLang) ==
+                          baseLanguage(_versionFollow?.lang)))
             _noteBar(context, note),
           if (_download != null) _downloadCard(),
           if (_translationJob != null) _translationProgressCard(),

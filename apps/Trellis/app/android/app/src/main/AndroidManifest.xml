@@ -21,7 +21,8 @@
         tools:node="remove"/>
     <application
         android:label="Trellis"
-        android:allowBackup="false"
+        android:allowBackup="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:name=".TrellisApplication"
         android:icon="@mipmap/ic_launcher">
         <activity

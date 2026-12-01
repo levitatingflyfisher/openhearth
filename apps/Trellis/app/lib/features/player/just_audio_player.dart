@@ -17,6 +17,7 @@ import 'dart:async';
 
 import 'package:just_audio/just_audio.dart';
 
+import '../../net/local_media_proxy.dart';
 import 'episode_player.dart';
 import 'media_item_mapping.dart';
 import 'playback_session.dart';
@@ -51,8 +52,10 @@ class JustAudioEpisodePlayer implements EpisodePlayer, SessionClient {
   JustAudioEpisodePlayer({
     AudioPlayer? player,
     PlaybackSession session = const NoPlaybackSession(),
+    LocalMediaProxy? localProxy,
   })  : _player = player ?? AudioPlayer(),
-        _session = session {
+        _session = session,
+        _localProxy = localProxy ?? LocalMediaProxy() {
     // Every change of state, a seek included, and the play flag and speed,
     // which the engine reports apart from its events.
     _subs
@@ -64,6 +67,7 @@ class JustAudioEpisodePlayer implements EpisodePlayer, SessionClient {
 
   final AudioPlayer _player;
   final PlaybackSession _session;
+  final LocalMediaProxy _localProxy;
   final _subs = <StreamSubscription<Object?>>[];
 
   /// In the session: set by the first tagged load.
@@ -97,7 +101,8 @@ class JustAudioEpisodePlayer implements EpisodePlayer, SessionClient {
   @override
   Future<void> setUrl(String url, {LockScreenTag? mediaItem}) async {
     _show(mediaItem);
-    await _player.setUrl(url);
+    final effective = await _localProxy.rewriteUrl(url);
+    await _player.setUrl(effective);
   }
 
   @override
@@ -194,6 +199,7 @@ class JustAudioEpisodePlayer implements EpisodePlayer, SessionClient {
       _shown = false;
       _session.detach(this);
     }
+    unawaited(_localProxy.close());
     await _player.dispose();
   }
 }

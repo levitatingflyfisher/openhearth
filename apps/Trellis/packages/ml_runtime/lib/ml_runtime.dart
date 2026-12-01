@@ -15,4 +15,5 @@ export 'src/unigram_tokenizer.dart';
 export 'src/voice_catalog.dart';
 export 'src/residency.dart';
 export 'src/seams.dart';
+export 'src/study_model_catalog.dart';
 export 'src/transcript.dart';

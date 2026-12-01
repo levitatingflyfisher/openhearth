@@ -235,6 +235,10 @@ class ListenChain extends ChangeNotifier {
       // One made at another step is made again in place: the line only
       // holds it when the listener asked for that (the one tap's offer).
       if (made != null && await spokenClearnessOf(db, made) == clearness) {
+        if ((await db.spineDao.activeTranslationLang(work.id)) == null &&
+            (await db.spineDao.translationLangsOf(work.id)).contains(lang)) {
+          await db.spineDao.setActiveTranslationLang(work.id, lang);
+        }
         _set(work.id,
             ListenState(ListenStage.ready, lang: lang, spokenWorkId: made));
         return made;
@@ -307,6 +311,9 @@ class ListenChain extends ChangeNotifier {
             'is nothing to say.'));
         return null;
       }
+      // Make the newly translated language active on the episode so Read
+      // shows it on the very first open.
+      await db.spineDao.setActiveTranslationLang(work.id, lang);
 
       // 3. The voice, and the file.
       final voice = await voiceFor(fresh, lang);

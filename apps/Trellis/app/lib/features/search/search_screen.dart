@@ -137,6 +137,12 @@ class SearchItemTile extends StatelessWidget {
       onTap: selecting
           ? (sel == null ? null : () => sel.toggle(work.id))
           : open,
+      onTapArtwork: !selecting && episode != null && actions.openShow != null
+          ? () async {
+              await actions.openShowForEpisode(context, episode);
+              onChanged();
+            }
+          : null,
       selected: selecting && sel != null ? sel.contains(work.id) : null,
       onLongPress: sel == null
           ? null

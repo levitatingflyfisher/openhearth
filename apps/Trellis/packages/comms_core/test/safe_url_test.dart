@@ -176,4 +176,63 @@ void main() {
       expect(isBlockedIpAddress([1, 2, 3]), isTrue);
     });
   });
+
+  group('local-network opt-in (allowLocalNetwork: true)', () {
+    for (final host in const [
+      '10.0.0.5',
+      '172.16.4.2',
+      '172.31.255.10',
+      '192.168.1.50',
+      '100.64.10.20',
+      '100.127.255.254',
+      '[fd12:3456::1]',
+      'media.local',
+      'nas.lan',
+      'podcasts.home.arpa',
+    ]) {
+      test('allows local-network host $host', () {
+        final uri = assertSafeFetchUrl('http://$host:8090/feed.xml',
+            allowLocalNetwork: true);
+        expect(uri.scheme, 'http');
+        expect(isLocalNetworkUri(uri), isTrue);
+      });
+    }
+
+    for (final host in const [
+      'localhost',
+      'sub.localhost',
+      '127.0.0.1',
+      '127.1.2.3',
+      '169.254.169.254',
+      '169.254.1.1',
+      '0.0.0.0',
+      '255.255.255.255',
+      'metadata.google.internal',
+      '[::1]',
+      '[::]',
+      '[fe80::1]',
+    ]) {
+      test('still blocks $host even with allowLocalNetwork: true', () {
+        expect(
+          () => assertSafeFetchUrl('http://$host/x', allowLocalNetwork: true),
+          throwsA(isA<UnsafeUrlException>()),
+        );
+        expect(isLocalNetworkHost(host), isFalse);
+      });
+    }
+
+    test('resolved local-network IP bytes pass when opted in, metadata/loopback stay blocked', () {
+      expect(isBlockedIpAddress([192, 168, 1, 50], allowLocalNetwork: true), isFalse);
+      expect(isBlockedIpAddress([10, 0, 0, 5], allowLocalNetwork: true), isFalse);
+      expect(isBlockedIpAddress([172, 20, 0, 1], allowLocalNetwork: true), isFalse);
+      expect(isBlockedIpAddress([100, 64, 1, 2], allowLocalNetwork: true), isFalse);
+      expect(isLocalNetworkIpAddress([192, 168, 1, 50]), isTrue);
+      expect(isLocalNetworkIpAddress([100, 64, 1, 2]), isTrue);
+
+      expect(isBlockedIpAddress([127, 0, 0, 1], allowLocalNetwork: true), isTrue);
+      expect(isBlockedIpAddress([169, 254, 169, 254], allowLocalNetwork: true), isTrue);
+      expect(isLocalNetworkIpAddress([127, 0, 0, 1]), isFalse);
+      expect(isLocalNetworkIpAddress([169, 254, 169, 254]), isFalse);
+    });
+  });
 }

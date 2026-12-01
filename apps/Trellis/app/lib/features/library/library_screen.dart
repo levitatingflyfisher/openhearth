@@ -666,6 +666,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
       showTitle: e.feedTitle,
       artwork: episode == null ? null : _actions.artworkFor(episode),
       onTap: () => _open(e),
+      onTapArtwork: episode != null && _actions.openShow != null
+          ? () async {
+              await _actions.openShowForEpisode(context, episode);
+              if (mounted) await _load();
+            }
+          : null,
       player: widget.player,
       second: _actions.listenButton(entry,
           feedLang: _rowState.feedLangs[episode?.feedId]),

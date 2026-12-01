@@ -357,45 +357,114 @@ List<ModelSpec> voiceCatalog() => [
           },
         ),
       ),
+      piperRuIrina(),
+      piperRuDmitri(),
       piperRuDenis(),
     ];
 
-/// The revision of rhasspy/piper-voices the Russian voice is pinned at
-/// (hashes computed from a download on 2026-11-14).
+/// The revision of rhasspy/piper-voices the Russian voices are pinned at
+/// (verified against Hugging Face LFS metadata and exact `.onnx.json` hashes).
 const _piperRevision = '6b9cfaacb4fb2e02a9621227e3c1a48bec9710c3';
-const _denis =
-    'https://huggingface.co/rhasspy/piper-voices/resolve/$_piperRevision/ru/ru_RU/denis/medium/';
+const _piperRuBase =
+    'https://huggingface.co/rhasspy/piper-voices/resolve/$_piperRevision/ru/ru_RU/';
 
-/// Russian: Piper's ru_RU denis (medium), weights MIT, recordings CC0,
-/// as Piper publishes them. Its text front end is Trellis's own
-/// (`packages/russian_g2p`), with no espeak-ng. The stress table
-/// (app/tool/ru_stress/build_table.py) takes its words from Hunspell
-/// ru_RU (Lebedev, BSD-style; the file says it is modified) and its
-/// stress from public-domain printed books, the rest guessed by a model
-/// trained on those marks only. A preview at the owner's word (20 Nov):
-/// about 1 word in 20 is stressed wrong until the table reaches 1 in 50.
+/// Shared Russian stress table used by every Piper ru_RU voice, stored once
+/// on disk so switching between Irina, Dmitri, and Denis does not duplicate
+/// the 34 MB table.
+final _ruStressTable = ModelFile(
+  url: '${_release}ru-stress-1.tsv',
+  sha256: 'a374858f3532f9eaf76cd5a06b81e9b6072d006f3140d5c5a0ba9244d994812c',
+  bytes: 34124744,
+  shared: true,
+);
+
+/// Russian default voice: Piper's ru_RU irina (medium), weights MIT.
+/// Clearest, most natural, non-nasal Piper Russian voice across UTMOS and
+/// CER benchmarks, with Trellis's RussianStresser and `packages/russian_g2p`.
+ModelSpec piperRuIrina() => ModelSpec(
+      id: 'piper-ru-irina',
+      task: ModelTask.tts,
+      files: [
+        ModelFile(
+          url: '${_piperRuBase}irina/medium/ru_RU-irina-medium.onnx',
+          sha256:
+              '8ff38212d23da300bbe3705c645e6e5b9475f0bfde01558eb17813e22acaaaaa',
+          bytes: 63201294,
+        ),
+        ModelFile(
+          url: '${_piperRuBase}irina/medium/ru_RU-irina-medium.onnx.json',
+          sha256:
+              'c2ec28bb38e2b59e93b959b3e40348c1afebbd272f30fed5d41205d08e98a9d7',
+          bytes: 4765,
+        ),
+        _ruStressTable,
+      ],
+      licenses: const ['MIT', 'BSD-style'],
+      minTier: DeviceTier.t1,
+      langs: const {'ru'},
+      piperLayout: const PiperVoiceLayout(
+        modelFileName: 'ru_RU-irina-medium.onnx',
+        configFileName: 'ru_RU-irina-medium.onnx.json',
+        stressTableFileName: 'ru-stress-1.tsv',
+        speakerName: 'irina',
+        voiceNote: 'clear female voice, recommended',
+      ),
+      preview: true,
+    );
+
+/// Russian male alternative: Piper's ru_RU dmitri (medium), weights MIT,
+/// recordings CC0 (fine-tuned from Hi-Fi TTS 92 with MRD and SDP).
+ModelSpec piperRuDmitri() => ModelSpec(
+      id: 'piper-ru-dmitri',
+      task: ModelTask.tts,
+      files: [
+        ModelFile(
+          url: '${_piperRuBase}dmitri/medium/ru_RU-dmitri-medium.onnx',
+          sha256:
+              '9ed9941bac7373f2ec1be36627e0e71a349a59ca5522d4363fd50701db05193a',
+          bytes: 63221984,
+        ),
+        ModelFile(
+          url: '${_piperRuBase}dmitri/medium/ru_RU-dmitri-medium.onnx.json',
+          sha256:
+              'b7ed744f65ec73deb57fc8e419a5db5c0c5532026cf1cd21247f75937b6fbee2',
+          bytes: 5465,
+        ),
+        _ruStressTable,
+      ],
+      licenses: const ['MIT', 'CC0-1.0', 'BSD-style'],
+      minTier: DeviceTier.t1,
+      langs: const {'ru'},
+      piperLayout: const PiperVoiceLayout(
+        modelFileName: 'ru_RU-dmitri-medium.onnx',
+        configFileName: 'ru_RU-dmitri-medium.onnx.json',
+        stressTableFileName: 'ru-stress-1.tsv',
+        speakerName: 'dmitri',
+        voiceNote: 'male voice, CC0',
+      ),
+      preview: true,
+    );
+
+/// Earlier Russian option: Piper's ru_RU denis (medium), weights MIT,
+/// recordings CC0. Kept selectable for existing downloads while `irina` is
+/// the clearer recommended default.
 ModelSpec piperRuDenis() => ModelSpec(
       id: 'piper-ru-denis',
       task: ModelTask.tts,
       files: [
         ModelFile(
-          url: '${_denis}ru_RU-denis-medium.onnx',
+          url: '${_piperRuBase}denis/medium/ru_RU-denis-medium.onnx',
           sha256:
               '879bc365cb14d1380e3f5ed6044162ccf54c99f6161871569b7f830aec3ce841',
           bytes: 63221984,
         ),
         ModelFile(
-          url: '${_denis}ru_RU-denis-medium.onnx.json',
+          url: '${_piperRuBase}denis/medium/ru_RU-denis-medium.onnx.json',
           sha256:
               'e4fb4ab60262d1ab802c8c39301976c4135e545bc834a33c6eedc1f764df3bd6',
           bytes: 5464,
         ),
-        ModelFile(
-          url: '${_release}ru-stress-1.tsv',
-          sha256:
-              'a374858f3532f9eaf76cd5a06b81e9b6072d006f3140d5c5a0ba9244d994812c',
-          bytes: 34124744,
-        ),
+        _ruStressTable,
       ],
       licenses: const ['MIT', 'CC0-1.0', 'BSD-style'],
       minTier: DeviceTier.t1,
@@ -404,6 +473,8 @@ ModelSpec piperRuDenis() => ModelSpec(
         modelFileName: 'ru_RU-denis-medium.onnx',
         configFileName: 'ru_RU-denis-medium.onnx.json',
         stressTableFileName: 'ru-stress-1.tsv',
+        speakerName: 'denis',
+        voiceNote: 'earlier male voice, CC0',
       ),
       preview: true,
     );

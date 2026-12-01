@@ -327,6 +327,7 @@ class ReaderPrefs {
 const readAloudNeuralVoice = 'neural';
 const readAloudDefaultVoice = 'default';
 const readAloudSystemVoicePrefix = 'system:';
+const readAloudModelVoicePrefix = 'model:';
 
 Map<String, String> _voices(Object? raw) => raw is Map
     ? {

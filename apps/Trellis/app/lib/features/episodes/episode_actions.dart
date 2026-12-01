@@ -61,6 +61,15 @@ class EpisodeActions {
   /// Opens the show a feed item came from (the work page's "From …");
   /// null where the screen can't build the show page.
   final ShowOpener? openShow;
+
+  /// Opens the show [episode] belongs to, when [openShow] is wired.
+  Future<void> openShowForEpisode(BuildContext context, Episode episode) async {
+    final opener = openShow;
+    if (opener == null) return;
+    final feed = await db.feedsDao.feedById(episode.feedId);
+    if (feed == null || !context.mounted) return;
+    await opener(context, feed);
+  }
   final int Function() _nowMs;
 
   /// The share of an episode's length transcribing takes here, for the

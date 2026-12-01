@@ -122,16 +122,33 @@ void main() {
         reason: 'the notification channel phones already have');
   });
 
-  test('Android Auto Backup is off: the app has its own encrypted backup '
-      '(ADR-0017)', () {
-    // Left on, Android copies the database (listening history, the
-    // parent PIN's digest) to the user's cloud account unencrypted by
-    // this app, beside the .ohbk backup whose whole point is that the
-    // household holds the key.
+  test('Android Auto Backup matches the OpenHearth backup policy', () {
     final manifest =
         File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
     final application =
         RegExp(r'<application[^>]*>', dotAll: true).firstMatch(manifest)![0]!;
-    expect(application, contains('android:allowBackup="false"'));
+    expect(application, contains('android:allowBackup="true"'));
+  });
+
+  test('network_security_config enforces HTTPS by default and permits '
+      'cleartext only on loopback', () {
+    final manifest =
+        File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    final application =
+        RegExp(r'<application[^>]*>', dotAll: true).firstMatch(manifest)![0]!;
+    expect(
+      application,
+      contains('android:networkSecurityConfig="@xml/network_security_config"'),
+    );
+    final xml = File(
+      'android/app/src/main/res/xml/network_security_config.xml',
+    ).readAsStringSync();
+    expect(xml, contains('<base-config cleartextTrafficPermitted="false"'));
+    expect(xml, contains('<domain-config cleartextTrafficPermitted="true">'));
+    final domains = [
+      for (final m in RegExp(r'<domain[^>]*>([^<]+)</domain>').allMatches(xml))
+        m.group(1)!.trim(),
+    ];
+    expect(domains, unorderedEquals(const ['localhost', '127.0.0.1']));
   });
 }

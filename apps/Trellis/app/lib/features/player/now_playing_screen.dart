@@ -247,12 +247,34 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         ? art.maxWidth
                         : art.maxHeight;
                     if (side < 64) return const SizedBox.shrink();
+                    final canOpenShow = widget.onOpenShow != null &&
+                        controller.currentFeed != null;
+                    final bigArt = _BigArt(
+                      file: controller.currentArtwork,
+                      kind: work.kind,
+                      size: side > 320 ? 320 : side,
+                    );
                     return Center(
-                      child: _BigArt(
-                        file: controller.currentArtwork,
-                        kind: work.kind,
-                        size: side > 320 ? 320 : side,
-                      ),
+                      child: canOpenShow
+                          ? Tooltip(
+                              message: 'Go to show',
+                              child: Semantics(
+                                button: true,
+                                label: 'Go to show',
+                                child: Material(
+                                  color: Colors.transparent,
+                                  borderRadius: BorderRadius.circular(16),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    key: const Key('now-playing-art-tap'),
+                                    borderRadius: BorderRadius.circular(16),
+                                    onTap: () => _thenOpen(widget.onOpenShow),
+                                    child: bigArt,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : bigArt,
                     );
                   }),
                 ),
@@ -375,54 +397,74 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
   /// Speed, the sleep timer and the doors elsewhere, each one labelled.
   Widget _doors() {
+    final style = TextButton.styleFrom(minimumSize: const Size(48, 48));
     Widget door(String key, IconData icon, String label, VoidCallback onTap) =>
         TextButton.icon(
           key: Key(key),
+          style: style,
           onPressed: onTap,
           icon: Icon(icon),
           label: Text(label),
         );
-    return Wrap(
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 8,
-      runSpacing: 4,
+    final primary = <Widget>[
+      SpeedControl(
+        key: const Key('now-playing-speed'),
+        speed: controller.effectiveSpeed,
+        onChanged: controller.setSpeed,
+        controller: controller,
+      ),
+      door(
+        'now-playing-sleep',
+        controller.sleepTimerMode == null
+            ? Icons.bedtime_outlined
+            : Icons.bedtime,
+        controller.sleepTimerMode == null ? 'Sleep timer' : 'Sleep timer (on)',
+        () => showModalBottomSheet<void>(
+          context: context,
+          builder: (_) => SleepTimerSheet(controller: controller),
+        ),
+      ),
+      if (controller.hasAlignments && widget.onOpenSyncedText != null)
+        door('now-playing-page', Icons.article_outlined, 'Page',
+            () => _thenOpen(widget.onOpenSyncedText)),
+      if (widget.onOpenQueue != null)
+        door('now-playing-queue', Icons.queue_music_outlined, 'Queue',
+            () => _thenOpen(widget.onOpenQueue)),
+    ];
+    final secondary = <Widget>[
+      if (controller.isAudiobook && widget.onOpenChapters != null)
+        door('now-playing-chapters', Icons.list_alt_outlined, 'Chapters',
+            () => _thenOpen(widget.onOpenChapters)),
+      if (widget.onCapture != null)
+        door('now-playing-capture', Icons.bookmark_add_outlined,
+            'Capture this moment', () => widget.onCapture!()),
+      if (widget.onOpenCaptures != null)
+        door('now-playing-captures', Icons.collections_bookmark_outlined,
+            'Captures', () => _thenOpen(widget.onOpenCaptures)),
+      if (widget.onOpenShow != null && controller.currentFeed != null)
+        door('now-playing-show', Icons.podcasts, 'Go to show',
+            () => _thenOpen(widget.onOpenShow)),
+    ];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        SpeedControl(
-          key: const Key('now-playing-speed'),
-          speed: controller.effectiveSpeed,
-          onChanged: controller.setSpeed,
-          controller: controller,
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: primary,
         ),
-        door(
-          'now-playing-sleep',
-          controller.sleepTimerMode == null
-              ? Icons.bedtime_outlined
-              : Icons.bedtime,
-          controller.sleepTimerMode == null ? 'Sleep timer' : 'Sleep timer (on)',
-          () => showModalBottomSheet<void>(
-            context: context,
-            builder: (_) => SleepTimerSheet(controller: controller),
+        if (secondary.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: secondary,
           ),
-        ),
-        if (controller.hasAlignments && widget.onOpenSyncedText != null)
-          door('now-playing-page', Icons.article_outlined, 'Page',
-              () => _thenOpen(widget.onOpenSyncedText)),
-        if (controller.isAudiobook && widget.onOpenChapters != null)
-          door('now-playing-chapters', Icons.list_alt_outlined, 'Chapters',
-              () => _thenOpen(widget.onOpenChapters)),
-        if (widget.onCapture != null)
-          door('now-playing-capture', Icons.bookmark_add_outlined,
-              'Capture this moment', () => widget.onCapture!()),
-        if (widget.onOpenCaptures != null)
-          door('now-playing-captures', Icons.collections_bookmark_outlined,
-              'Captures', () => _thenOpen(widget.onOpenCaptures)),
-        if (widget.onOpenQueue != null)
-          door('now-playing-queue', Icons.queue_music_outlined, 'Queue',
-              () => _thenOpen(widget.onOpenQueue)),
-        if (widget.onOpenShow != null && controller.currentFeed != null)
-          door('now-playing-show', Icons.podcasts, 'Go to show',
-              () => _thenOpen(widget.onOpenShow)),
+        ],
       ],
     );
   }

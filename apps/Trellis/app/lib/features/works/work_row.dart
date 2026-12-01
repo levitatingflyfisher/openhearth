@@ -366,6 +366,10 @@ class WorkRow extends StatelessWidget {
   /// through the one shared open (see work_open.dart).
   final VoidCallback? onTap;
 
+  /// What a tap on the cover artwork/glyph does (opens the podcast's home
+  /// page). Null leaves tapping the artwork to [onTap].
+  final VoidCallback? onTapArtwork;
+
   /// Null for a row with nothing to play.
   final VoidCallback? onPlay;
 
@@ -415,6 +419,7 @@ class WorkRow extends StatelessWidget {
     this.artwork,
     this.below = const [],
     this.onTap,
+    this.onTapArtwork,
     this.onPlay,
     this.player,
     this.downloads,
@@ -673,21 +678,46 @@ class WorkRow extends StatelessWidget {
       ),
       child: Icon(kindIcon(work.kind, episode), color: scheme.onSurfaceVariant),
     );
-    if (art == null) return glyph;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: Opacity(
-        // Unplayed art at full strength is what makes the list scannable.
-        opacity: fade ? 0.4 : 1.0,
-        child: Image.file(
-          art,
-          key: Key('artwork-$_id'),
-          width: 48,
-          height: 48,
-          cacheWidth: thumbCacheWidth(context, 48),
-          fit: BoxFit.cover,
-          // A partial or corrupt file reads as "no thumbnail yet".
-          errorBuilder: (_, _, _) => glyph,
+    final Widget box = art == null
+        ? glyph
+        : ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Opacity(
+              // Unplayed art at full strength is what makes the list scannable.
+              opacity: fade ? 0.4 : 1.0,
+              child: Image.file(
+                art,
+                key: Key('artwork-$_id'),
+                width: 48,
+                height: 48,
+                cacheWidth: thumbCacheWidth(context, 48),
+                fit: BoxFit.cover,
+                // A partial or corrupt file reads as "no thumbnail yet".
+                errorBuilder: (_, _, _) => glyph,
+              ),
+            ),
+          );
+    final tapArt = selected == null ? onTapArtwork : null;
+    if (tapArt == null) return box;
+    final label = showTitle != null && showTitle!.isNotEmpty
+        ? 'Open $showTitle'
+        : 'Open show';
+    return Tooltip(
+      message: label,
+      triggerMode: TooltipTriggerMode.manual,
+      child: Semantics(
+        button: true,
+        label: label,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: Key('artwork-tap-$_id'),
+            borderRadius: BorderRadius.circular(8),
+            onTap: tapArt,
+            child: box,
+          ),
         ),
       ),
     );
