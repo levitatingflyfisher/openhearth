@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
+import '../models/photo_asset.dart';
 import '../state/lucida_providers.dart';
 import 'archived_screen.dart';
 import 'locked_folder_screen.dart';
@@ -63,12 +64,37 @@ class SettingsScreen extends ConsumerWidget {
                     const SizedBox(height: OhSpacing.sm),
                     Text(
                       'Private & offline: no internet permission\n'
-                      'Storage: Original files stay in your local or home folders\n'
+                      'Mode: ${state.storageMode.shortBadge}\n'
                       'Library: $photoCount ${photoCount == 1 ? 'photo' : 'photos'} across '
                       '$folderCount ${folderCount == 1 ? 'folder' : 'folders'}\n'
                       'Burst stacks: $stackCount ${stackCount == 1 ? 'multi-shot group' : 'multi-shot groups'}',
                       style: theme.textTheme.bodySmall,
                     ),
+                    if (state.hasSamplePhotos) ...[
+                      const SizedBox(height: OhSpacing.sm),
+                      FilledButton.tonalIcon(
+                        key: const Key('settings_remove_examples_button'),
+                        onPressed: () async {
+                          final removed = await notifier.removeSamplePhotos();
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Removed $removed example '
+                                '${removed == 1 ? 'photo' : 'photos'}.',
+                              ),
+                            ),
+                          );
+                        },
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                        icon: const Icon(Icons.delete_sweep_outlined),
+                        label: Text(
+                          'Remove example photos (${state.samplePhotoCount})',
+                        ),
+                      ),
+                    ],
                     if (state.indexedFolders.isNotEmpty) ...[
                       const SizedBox(height: OhSpacing.xs),
                       Wrap(
@@ -86,6 +112,62 @@ class SettingsScreen extends ConsumerWidget {
                         ],
                       ),
                     ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: OhSpacing.sm),
+
+            // Original Photo File Handling Mode Switcher
+            Card(
+              key: const Key('settings_storage_mode_card'),
+              child: Padding(
+                padding: OhSpacing.insetMd,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'How Lucida Handles Original Files',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: OhSpacing.xs),
+                    Text(
+                      state.storageMode.shortBadge,
+                      key: const Key('settings_active_mode_badge'),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: OhSpacing.sm),
+                    Wrap(
+                      spacing: OhSpacing.xs,
+                      runSpacing: OhSpacing.xs,
+                      children: [
+                        ChoiceChip(
+                          key: const Key('settings_mode_index_in_place'),
+                          selected: state.storageMode ==
+                              LibraryStorageMode.indexInPlace,
+                          label: const Text('Index in Place'),
+                          onSelected: (_) => notifier
+                              .setStorageMode(LibraryStorageMode.indexInPlace),
+                        ),
+                        ChoiceChip(
+                          key: const Key('settings_mode_managed_versioned'),
+                          selected: state.storageMode ==
+                              LibraryStorageMode.managedVersioned,
+                          label: const Text('Manage & Organize'),
+                          onSelected: (_) => notifier.setStorageMode(
+                            LibraryStorageMode.managedVersioned,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: OhSpacing.sm),
+                    Text(
+                      state.storageMode.description,
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ],
                 ),
               ),

@@ -1,5 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Ghost-tier offline architecture: ZERO INTERNET permission declared. -->
+    <!-- Ghost-tier offline architecture: ZERO INTERNET or network permission declared. -->
+    <!-- Local read-only photo permissions for optional Camera/Pictures folder scanning. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <application
         android:label="Lucida"
         android:name="${applicationName}"

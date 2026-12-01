@@ -469,6 +469,210 @@ class LocalMlIndexStatus {
   }
 }
 
+/// How Lucida handles original photo files during import.
+enum LibraryStorageMode {
+  indexInPlace(
+    'Index in Place (Filter & Overlay)',
+    'Originals: kept in place',
+    'Leaves your original photo files right where they live (DCIM/Camera, '
+        'Pictures, or picked folders) completely untouched. Lucida builds a '
+        'fast local search, album, burst-stacking, and tagging index on top '
+        'with zero duplicate copies.',
+  ),
+  managedVersioned(
+    'Manage & Organize Originals (Versioned Library)',
+    'Originals: organized + versioned',
+    'Copies imported originals into a clean local YYYY/MM/ vault with '
+        'SHA-256 content-hash deduplication and a lightweight non-destructive '
+        'revision manifest preserving the untouched original across edits.',
+  );
+
+  const LibraryStorageMode(this.label, this.shortBadge, this.description);
+
+  final String label;
+  final String shortBadge;
+  final String description;
+
+  static LibraryStorageMode fromName(String? raw) {
+    return LibraryStorageMode.values.firstWhere(
+      (m) => m.name == raw,
+      orElse: () => LibraryStorageMode.indexInPlace,
+    );
+  }
+}
+
+/// Snapshot of non-destructive metadata and edits at a single point in a
+/// photo's revision history. Revision 1 always records the untouched original.
+@immutable
+class PhotoRevisionEntry {
+  const PhotoRevisionEntry({
+    required this.revisionNumber,
+    required this.recordedAt,
+    required this.summary,
+    required this.originalSha256Hex,
+    this.title = '',
+    this.caption = '',
+    this.people = const [],
+    this.tags = const [],
+    this.rating = 0,
+    this.cullFlag = CullFlag.unflagged,
+    this.colorLabel = ColorLabel.none,
+    this.clearance = PhotoClearance.household,
+    this.isFavorite = false,
+    this.editRecipe = const PhotoEditRecipe(),
+  });
+
+  final int revisionNumber;
+  final DateTime recordedAt;
+  final String summary;
+  final String originalSha256Hex;
+  final String title;
+  final String caption;
+  final List<String> people;
+  final List<String> tags;
+  final int rating;
+  final CullFlag cullFlag;
+  final ColorLabel colorLabel;
+  final PhotoClearance clearance;
+  final bool isFavorite;
+  final PhotoEditRecipe editRecipe;
+
+  factory PhotoRevisionEntry.fromAsset(
+    PhotoAsset asset, {
+    required int revisionNumber,
+    required DateTime recordedAt,
+    required String summary,
+    String? pinnedOriginalSha256,
+  }) {
+    return PhotoRevisionEntry(
+      revisionNumber: revisionNumber,
+      recordedAt: recordedAt.toUtc(),
+      summary: summary,
+      originalSha256Hex: pinnedOriginalSha256 ?? asset.sha256Hex,
+      title: asset.title,
+      caption: asset.caption,
+      people: List<String>.unmodifiable(asset.people),
+      tags: List<String>.unmodifiable(asset.tags),
+      rating: asset.rating,
+      cullFlag: asset.cullFlag,
+      colorLabel: asset.colorLabel,
+      clearance: asset.clearance,
+      isFavorite: asset.isFavorite,
+      editRecipe: asset.editRecipe,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'revisionNumber': revisionNumber,
+        'recordedAt': recordedAt.toUtc().toIso8601String(),
+        'summary': summary,
+        'originalSha256Hex': originalSha256Hex,
+        'title': title,
+        'caption': caption,
+        'people': people,
+        'tags': tags,
+        'rating': rating,
+        'cullFlag': cullFlag.name,
+        'colorLabel': colorLabel.name,
+        'clearance': clearance.name,
+        'isFavorite': isFavorite,
+        'editRecipe': editRecipe.toJson(),
+      };
+
+  factory PhotoRevisionEntry.fromJson(Map<String, dynamic> json) {
+    return PhotoRevisionEntry(
+      revisionNumber: (json['revisionNumber'] as num?)?.toInt() ?? 1,
+      recordedAt: json['recordedAt'] != null
+          ? DateTime.parse(json['recordedAt'] as String).toUtc()
+          : DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      summary: (json['summary'] as String?) ?? 'Revision recorded',
+      originalSha256Hex: (json['originalSha256Hex'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      caption: (json['caption'] as String?) ?? '',
+      people: (json['people'] as List?)?.cast<String>() ?? const [],
+      tags: (json['tags'] as List?)?.cast<String>() ?? const [],
+      rating: ((json['rating'] as num?)?.toInt() ?? 0).clamp(0, 5),
+      cullFlag: CullFlag.fromName(json['cullFlag'] as String?),
+      colorLabel: ColorLabel.fromName(json['colorLabel'] as String?),
+      clearance: PhotoClearance.fromName(json['clearance'] as String?),
+      isFavorite: (json['isFavorite'] as bool?) ?? false,
+      editRecipe: json['editRecipe'] is Map
+          ? PhotoEditRecipe.fromJson(
+              Map<String, dynamic>.from(json['editRecipe'] as Map),
+            )
+          : const PhotoEditRecipe(),
+    );
+  }
+}
+
+/// Lightweight non-destructive revision manifest pinned to the untouched
+/// original file hash. Revisions are append-only so the original import state
+/// is always recoverable.
+@immutable
+class PhotoRevisionManifest {
+  const PhotoRevisionManifest({
+    required this.originalSha256Hex,
+    required this.originalSourcePath,
+    required this.createdAt,
+    required this.revisions,
+    this.managedVaultPath,
+  });
+
+  final String originalSha256Hex;
+  final String originalSourcePath;
+  final String? managedVaultPath;
+  final DateTime createdAt;
+  final List<PhotoRevisionEntry> revisions;
+
+  int get currentRevisionNumber =>
+      revisions.isEmpty ? 0 : revisions.last.revisionNumber;
+
+  PhotoRevisionEntry? get originalRevision =>
+      revisions.isEmpty ? null : revisions.first;
+
+  PhotoRevisionEntry? revisionByNumber(int number) {
+    for (final rev in revisions) {
+      if (rev.revisionNumber == number) return rev;
+    }
+    return null;
+  }
+
+  PhotoRevisionManifest appendRevision(PhotoRevisionEntry entry) {
+    return PhotoRevisionManifest(
+      originalSha256Hex: originalSha256Hex,
+      originalSourcePath: originalSourcePath,
+      managedVaultPath: managedVaultPath,
+      createdAt: createdAt,
+      revisions: List<PhotoRevisionEntry>.unmodifiable([...revisions, entry]),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'originalSha256Hex': originalSha256Hex,
+        'originalSourcePath': originalSourcePath,
+        'managedVaultPath': managedVaultPath,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+        'revisions': revisions.map((r) => r.toJson()).toList(),
+      };
+
+  factory PhotoRevisionManifest.fromJson(Map<String, dynamic> json) {
+    final rawRevs = (json['revisions'] as List?) ?? const [];
+    return PhotoRevisionManifest(
+      originalSha256Hex: (json['originalSha256Hex'] as String?) ?? '',
+      originalSourcePath: (json['originalSourcePath'] as String?) ?? '',
+      managedVaultPath: json['managedVaultPath'] as String?,
+      createdAt: json['createdAt'] != null
+          ? DateTime.parse(json['createdAt'] as String).toUtc()
+          : DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      revisions: List<PhotoRevisionEntry>.unmodifiable([
+        for (final r in rawRevs)
+          if (r is Map)
+            PhotoRevisionEntry.fromJson(Map<String, dynamic>.from(r)),
+      ]),
+    );
+  }
+}
+
 /// Formats a [DateTime] into PunctumTemporis-compatible `YYYY-MM-DD` dayKey.
 String formatDayKey(DateTime dt) {
   final y = dt.year.toString().padLeft(4, '0');
@@ -477,9 +681,23 @@ String formatDayKey(DateTime dt) {
   return '$y-$m-$d';
 }
 
-/// Core household photo asset indexed in-place on local or NAS storage.
+/// Core household photo asset indexed in-place on local or NAS storage, or
+/// organized into Lucida's versioned YYYY/MM/ library.
 @immutable
 class PhotoAsset {
+  /// Exact source paths used by built-in example photos prior to the explicit
+  /// [isSample] field, so existing installs immediately recognize and clear
+  /// previously loaded examples in 1 tap.
+  static const Set<String> legacySampleSourcePaths = {
+    '/nas/photos/2026/lake_tahoe/DSC_4011.jpg',
+    '/nas/photos/2026/lake_tahoe/DSC_4012.jpg',
+    '/nas/photos/2026/lake_tahoe/DSC_4013.jpg',
+    '/nas/photos/2025/home/IMG_2104.jpg',
+    '/nas/photos/2024/mountains/R0008812.jpg',
+    '/nas/photos/2026/private/MED_CARD_01.jpg',
+    '/nas/photos/2026/garden/IMG_4501.jpg',
+  };
+
   const PhotoAsset({
     required this.id,
     required this.sourcePath,
@@ -513,6 +731,9 @@ class PhotoAsset {
     this.isLocked = false,
     this.deletedAt,
     this.previewPaletteSeed = 0,
+    this.isSample = false,
+    this.storageMode = LibraryStorageMode.indexInPlace,
+    this.revisionManifest,
   });
 
   final String id;
@@ -555,9 +776,13 @@ class PhotoAsset {
   final bool isLocked;
   final DateTime? deletedAt;
   final int previewPaletteSeed;
+  final bool isSample;
+  final LibraryStorageMode storageMode;
+  final PhotoRevisionManifest? revisionManifest;
 
   bool get isDeleted => deletedAt != null;
   bool get isEdited => !editRecipe.isDefault;
+  int get revisionCount => revisionManifest?.revisions.length ?? 0;
   String get displayTitle => title.trim().isNotEmpty ? title.trim() : fileName;
 
   /// Returns the effective OCR text indexed on this asset.
@@ -600,6 +825,9 @@ class PhotoAsset {
     DateTime? deletedAt,
     bool clearDeletedAt = false,
     int? previewPaletteSeed,
+    bool? isSample,
+    LibraryStorageMode? storageMode,
+    PhotoRevisionManifest? revisionManifest,
   }) {
     return PhotoAsset(
       id: id ?? this.id,
@@ -636,6 +864,9 @@ class PhotoAsset {
       isLocked: isLocked ?? this.isLocked,
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       previewPaletteSeed: previewPaletteSeed ?? this.previewPaletteSeed,
+      isSample: isSample ?? this.isSample,
+      storageMode: storageMode ?? this.storageMode,
+      revisionManifest: revisionManifest ?? this.revisionManifest,
     );
   }
 
@@ -672,13 +903,18 @@ class PhotoAsset {
         'isLocked': isLocked,
         'deletedAt': deletedAt?.toUtc().toIso8601String(),
         'previewPaletteSeed': previewPaletteSeed,
+        'isSample': isSample,
+        'storageMode': storageMode.name,
+        'revisionManifest': revisionManifest?.toJson(),
       };
 
   factory PhotoAsset.fromJson(Map<String, dynamic> json) {
     final captured = DateTime.parse(json['capturedAt'] as String).toUtc();
+    final sourcePath = json['sourcePath'] as String;
+    final rawIsSample = json['isSample'] as bool?;
     return PhotoAsset(
       id: json['id'] as String,
-      sourcePath: json['sourcePath'] as String,
+      sourcePath: sourcePath,
       folderName: (json['folderName'] as String?) ?? 'Library',
       fileName: (json['fileName'] as String?) ?? 'photo.jpg',
       byteSize: (json['byteSize'] as num?)?.toInt() ?? 0,
@@ -730,6 +966,13 @@ class PhotoAsset {
           ? DateTime.parse(json['deletedAt'] as String).toUtc()
           : null,
       previewPaletteSeed: (json['previewPaletteSeed'] as num?)?.toInt() ?? 0,
+      isSample: rawIsSample ?? legacySampleSourcePaths.contains(sourcePath),
+      storageMode: LibraryStorageMode.fromName(json['storageMode'] as String?),
+      revisionManifest: json['revisionManifest'] is Map
+          ? PhotoRevisionManifest.fromJson(
+              Map<String, dynamic>.from(json['revisionManifest'] as Map),
+            )
+          : null,
     );
   }
 

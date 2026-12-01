@@ -237,6 +237,12 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
     }
   }
 
+  Future<void> _removePhoto(PhotoAsset asset) async {
+    await ref.read(lucidaProvider.notifier).softDeleteAsset(asset.id);
+    if (!mounted) return;
+    Navigator.of(context).pop(asset);
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(lucidaProvider);
@@ -272,6 +278,12 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                 icon: Icons.ios_share_outlined,
                 label: 'Share',
                 onPressed: () => _handlePrivacyShare(asset),
+              ),
+              OhBarAction(
+                key: const Key('detail_bar_delete_button'),
+                icon: Icons.delete_outline,
+                label: 'Delete',
+                onPressed: () => _removePhoto(asset),
               ),
             ],
           ),
@@ -767,11 +779,13 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                   ),
                   const SizedBox(height: OhSpacing.md),
 
-                  // Technical EXIF, In-Place Path & SHA-256 Checksum
+                  // Technical EXIF, Storage Mode, Revisions & SHA-256 Checksum
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      'In-Place Path: ${asset.sourcePath}\n'
+                      'Storage Mode: ${asset.storageMode.shortBadge}\n'
+                      'Revisions Recorded: ${asset.revisionCount}\n'
+                      'Path: ${asset.sourcePath}\n'
                       'Camera: ${asset.exif.cameraSummary}\n'
                       'Lens: ${asset.exif.lensModel.isEmpty ? 'N/A' : asset.exif.lensModel}\n'
                       'Exposure: ${asset.exif.exposureSummary}\n'
@@ -783,17 +797,44 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                     ),
                   ),
                   const SizedBox(height: OhSpacing.sm),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton.icon(
-                      key: const Key('view_xmp_sidecar_button'),
-                      onPressed: () => _showXmpSidecarDialog(asset),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(48, 48),
+                  Wrap(
+                    spacing: OhSpacing.xs,
+                    runSpacing: OhSpacing.xs,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('view_xmp_sidecar_button'),
+                        onPressed: () => _showXmpSidecarDialog(asset),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                        icon: const Icon(Icons.code_outlined),
+                        label: const Text('Preview XMP Sidecar'),
                       ),
-                      icon: const Icon(Icons.code_outlined),
-                      label: const Text('Preview XMP Sidecar'),
-                    ),
+                      if (asset.revisionCount > 1)
+                        OutlinedButton.icon(
+                          key: const Key('revert_to_original_button'),
+                          onPressed: () async {
+                            final reverted = await ref
+                                .read(lucidaProvider.notifier)
+                                .revertAssetToRevision(asset.id, 1);
+                            _quickCaptionCtrl.text =
+                                reverted.editRecipe.quickCaption;
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Reverted metadata and edits to original revision 1.',
+                                ),
+                              ),
+                            );
+                          },
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          icon: const Icon(Icons.history_outlined),
+                          label: const Text('Revert to Original'),
+                        ),
+                    ],
                   ),
                 ],
               ),
@@ -921,13 +962,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                         ),
                         TextButton.icon(
                           key: const Key('detail_delete_button'),
-                          onPressed: () async {
-                            await ref
-                                .read(lucidaProvider.notifier)
-                                .softDeleteAsset(asset.id);
-                            if (!context.mounted) return;
-                            Navigator.of(context).pop();
-                          },
+                          onPressed: () => _removePhoto(asset),
                           style: TextButton.styleFrom(
                             foregroundColor: roles.urgency,
                             minimumSize: const Size(48, 48),

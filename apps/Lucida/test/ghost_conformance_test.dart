@@ -5,14 +5,17 @@ import 'package:oh_fleet_conformance/oh_fleet_conformance.dart';
 
 void main() {
   group('Ghost-tier AndroidManifest & decoupled architecture guards', () {
-    test('declares ZERO INTERNET permission and excludes secure storage from cloud backup', () {
+    test('declares ZERO INTERNET permission, only read-only local photo access, and excludes secure storage from cloud backup', () {
       final manifest = File('android/app/src/main/AndroidManifest.xml');
       expect(manifest.existsSync(), isTrue);
       final xml = manifest.readAsStringSync();
 
       expect(xml, isNot(contains('android.permission.INTERNET')));
       expect(xml, isNot(contains('android.permission.ACCESS_NETWORK_STATE')));
-      expect(xml, isNot(contains('<uses-permission')));
+      expect(xml, isNot(contains('android.permission.ACCESS_WIFI_STATE')));
+      expect(xml, isNot(contains('android.permission.CHANGE_NETWORK_STATE')));
+      expect(xml, contains('android.permission.READ_MEDIA_IMAGES'));
+      expect(xml, contains('android.permission.READ_EXTERNAL_STORAGE'));
       expect(xml, contains('android:label="Lucida"'));
       expect(
         xml,
@@ -53,7 +56,10 @@ void main() {
     const FleetAppConfig(
       appId: 'lucida',
       styleTier: StyleTier.full,
-      androidPermissions: {},
+      androidPermissions: {
+        'android.permission.READ_MEDIA_IMAGES',
+        'android.permission.READ_EXTERNAL_STORAGE',
+      },
       checks: {
         FleetCheck.c1Style,
         FleetCheck.c2Backup,

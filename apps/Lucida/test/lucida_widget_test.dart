@@ -160,6 +160,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Private Local Photo Vault'), findsOneWidget);
+    await tester.dragUntilVisible(
+      find.byKey(const Key('offline_ml_toggle')),
+      find.byKey(const Key('settings_list_view')),
+      const Offset(0, -150),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('On-device face & text search'), findsOneWidget);
     expect(find.byKey(const Key('offline_ml_toggle')), findsOneWidget);
     await tester.dragUntilVisible(

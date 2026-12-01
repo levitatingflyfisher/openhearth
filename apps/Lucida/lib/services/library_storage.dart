@@ -42,6 +42,11 @@ abstract class LucidaStorageBackend {
 
   /// Lists all relative Locked Folder blob keys stored under `locked/`.
   Future<List<String>> listLockedBlobKeys();
+
+  /// Copies an untouched original photo into Lucida's organized local vault
+  /// under [relativePath] (for example `2026/06/a1b2c3d4_IMG_1024.jpg`) when
+  /// running in Manage & Organize Originals mode. Returns the stored path.
+  Future<String> writeManagedOriginal(String relativePath, Uint8List bytes);
 }
 
 /// Local filesystem storage backend. Keeps originals in-place and stores only
@@ -174,6 +179,29 @@ class FileLucidaStorage implements LucidaStorageBackend {
     keys.sort();
     return keys;
   }
+
+  @override
+  Future<String> writeManagedOriginal(
+    String relativePath,
+    Uint8List bytes,
+  ) async {
+    final root = await _rootDir();
+    final safeParts = relativePath
+        .split('/')
+        .where((seg) => seg.isNotEmpty && seg != '.' && seg != '..')
+        .map((seg) => seg.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_'))
+        .toList();
+    final dest = File(p.joinAll([root.path, 'originals', ...safeParts]));
+    if (!dest.parent.existsSync()) {
+      dest.parent.createSync(recursive: true);
+    }
+    if (!dest.existsSync() || dest.lengthSync() != bytes.length) {
+      final tmp = File('${dest.path}.tmp');
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(dest.path);
+    }
+    return dest.path;
+  }
 }
 
 /// Deterministic in-memory storage backend for unit and widget tests, including
@@ -247,5 +275,18 @@ class InMemoryLucidaStorage implements LucidaStorageBackend {
   Future<List<String>> listLockedBlobKeys() async {
     final keys = lockedBlobs.keys.toList()..sort();
     return keys;
+  }
+
+  @override
+  Future<String> writeManagedOriginal(
+    String relativePath,
+    Uint8List bytes,
+  ) async {
+    final clean = relativePath.startsWith('/')
+        ? relativePath.substring(1)
+        : relativePath;
+    final storedPath = '/vault/originals/$clean';
+    virtualFiles[storedPath] = Uint8List.fromList(bytes);
+    return storedPath;
   }
 }

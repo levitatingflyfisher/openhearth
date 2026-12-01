@@ -99,6 +99,17 @@ void main() {
   }
 
   for (final curve in curves.entries) {
+    testWidgets('Empty LibraryScreen survives 320dp at 2x (${curve.key})', (tester) async {
+      final storage = InMemoryLucidaStorage();
+      await pumpAtScale(
+        tester,
+        screen: const LibraryScreen(),
+        storage: storage,
+        scaler: curve.value,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('LibraryScreen survives 320dp at 2x (${curve.key})', (tester) async {
       final seeded = await seed();
       await pumpAtScale(

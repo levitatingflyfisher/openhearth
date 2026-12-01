@@ -1,13 +1,10 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
 import '../models/photo_asset.dart';
 import '../services/dam_service.dart';
+import '../services/device_photo_importer.dart';
 import '../services/memory_search_service.dart';
 import '../state/lucida_providers.dart';
 import '../widgets/photo_thumbnail_card.dart';
@@ -30,6 +27,7 @@ class LibraryScreen extends ConsumerStatefulWidget {
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   final OhUndoController _undoController = OhUndoController();
+  bool _sampleBannerDismissed = false;
 
   @override
   void dispose() {
@@ -37,27 +35,54 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     super.dispose();
   }
 
-  Future<void> _importLocalPhoto() async {
+  Future<void> _loadExamples() async {
+    setState(() => _sampleBannerDismissed = false);
+    await ref.read(lucidaProvider.notifier).loadSampleHouseholdLibrary();
+  }
+
+  Future<void> _removeExamples() async {
+    final removed =
+        await ref.read(lucidaProvider.notifier).removeSamplePhotos();
+    if (!mounted) return;
+    setState(() => _sampleBannerDismissed = false);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          removed == 0
+              ? 'No example photos to remove.'
+              : 'Removed $removed example ${removed == 1 ? 'photo' : 'photos'}.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickPhotosFromPhone() async {
     try {
-      final picked = await FilePicker.platform.pickFiles(
-        type: FileType.image,
-        withData: true,
-      );
-      if (picked == null || picked.files.isEmpty) return;
-      final file = picked.files.first;
-      final path = file.path ?? '/local/imports/${file.name}';
-      final bytes = file.bytes ?? Uint8List.fromList(utf8.encode(path));
-      final res = await ref.read(lucidaProvider.notifier).ingestPhoto(
-            sourcePath: path,
-            fileBytes: bytes,
-            title: file.name,
-          );
+      final summary =
+          await ref.read(lucidaProvider.notifier).pickAndImportPhotos();
       if (!mounted) return;
-      final msg = res.isExactDuplicate
-          ? 'Indexed "${res.asset.displayTitle}" (SHA-256 duplicate flagged)'
-          : 'Indexed "${res.asset.displayTitle}" in-place';
+      if (summary.importedCount > 0 || summary.duplicateCount > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(summary.message)),
+        );
+      }
+    } on Object catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg)),
+        SnackBar(content: Text(ohFriendlyErrorMessage(e))),
+      );
+    }
+  }
+
+  Future<void> _scanCameraAndPictures() async {
+    try {
+      final summary =
+          await ref.read(lucidaProvider.notifier).scanPhoneCameraAndPictures();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(summary.message)),
       );
     } on Object catch (e) {
       if (!mounted) return;
@@ -67,90 +92,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
-  Future<void> _showQuickIndexDialog() async {
-    final pathCtrl = TextEditingController(
-      text: '/nas/photos/2026/family/IMG_9001.jpg',
-    );
-    final titleCtrl = TextEditingController();
-    final placeCtrl = TextEditingController();
-    final tagsCtrl = TextEditingController(text: 'family/moments');
-
-    final confirmed = await showDialog<bool>(
+  Future<void> _showAddPhotosSheet() async {
+    final summary = await showModalBottomSheet<PhotoImportSummary>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Index In-Place Photo'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                key: const Key('index_path_field'),
-                controller: pathCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Local or NAS file path',
-                ),
-              ),
-              const SizedBox(height: OhSpacing.sm),
-              TextField(
-                key: const Key('index_title_field'),
-                controller: titleCtrl,
-                decoration: const InputDecoration(labelText: 'Photo title'),
-              ),
-              const SizedBox(height: OhSpacing.sm),
-              TextField(
-                controller: placeCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Offline place label',
-                ),
-              ),
-              const SizedBox(height: OhSpacing.sm),
-              TextField(
-                controller: tagsCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Hierarchical tags (comma-separated)',
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            key: const Key('confirm_index_photo_button'),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-            child: const Text('Index Photo'),
-          ),
-        ],
-      ),
+      isScrollControlled: true,
+      builder: (_) => const _AddPhotosSheet(),
     );
-
-    if (confirmed == true && pathCtrl.text.trim().isNotEmpty) {
-      final path = pathCtrl.text.trim();
-      final tags = tagsCtrl.text
-          .split(',')
-          .map((t) => t.trim())
-          .where((t) => t.isNotEmpty)
-          .toList();
-      final bytes = Uint8List.fromList(
-        utf8.encode('LUCIDA_INPLACE|$path|${titleCtrl.text.trim()}'),
+    if (summary != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(summary.message)),
       );
-      await ref.read(lucidaProvider.notifier).ingestPhoto(
-            sourcePath: path,
-            fileBytes: bytes,
-            title: titleCtrl.text.trim(),
-            tags: tags,
-            exif: PhotoExifMetadata(placeLabel: placeCtrl.text.trim()),
-          );
     }
-    pathCtrl.dispose();
-    titleCtrl.dispose();
-    placeCtrl.dispose();
-    tagsCtrl.dispose();
   }
 
   void _openArchived() {
@@ -277,12 +229,19 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  void _openDetail(String assetId) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
+  Future<void> _openDetail(String assetId) async {
+    final removed = await Navigator.of(context).push<PhotoAsset?>(
+      MaterialPageRoute<PhotoAsset?>(
         builder: (_) => PhotoDetailScreen(assetId: assetId),
       ),
     );
+    if (removed != null && mounted) {
+      _undoController.show(
+        message: 'Removed "${removed.displayTitle}" from library',
+        onUndo: () =>
+            ref.read(lucidaProvider.notifier).restoreAssets([removed.id]),
+      );
+    }
   }
 
   Future<void> _showBatchTagDialog() async {
@@ -420,13 +379,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   key: const Key('import_photo_button'),
                   icon: Icons.add_photo_alternate_outlined,
                   label: 'Add',
-                  onPressed: _showQuickIndexDialog,
+                  onPressed: _showAddPhotosSheet,
                 ),
                 OhBarOverflow<String>(
                   label: 'More',
                   onSelected: (choice) {
-                    if (choice == 'pick_file') {
-                      _importLocalPhoto();
+                    if (choice == 'add_photos') {
+                      _showAddPhotosSheet();
                     } else if (choice == 'toggle_stacks') {
                       notifier.toggleCollapseStacks();
                     } else if (choice == 'open_archived') {
@@ -435,14 +394,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       _openMemoryMutes();
                     } else if (choice == 'open_locked') {
                       _openLockedFolder();
+                    } else if (choice == 'remove_sample') {
+                      _removeExamples();
                     } else if (choice == 'load_sample') {
-                      notifier.loadSampleHouseholdLibrary();
+                      _loadExamples();
                     }
                   },
                   itemBuilder: (_) => [
                     const PopupMenuItem(
-                      value: 'pick_file',
-                      child: Text('Pick image file from device'),
+                      value: 'add_photos',
+                      child: Text('Add or scan photos'),
                     ),
                     PopupMenuItem(
                       value: 'toggle_stacks',
@@ -466,10 +427,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       value: 'open_locked',
                       child: Text('Locked Folder'),
                     ),
-                    const PopupMenuItem(
-                      value: 'load_sample',
-                      child: Text('Load sample household memories'),
-                    ),
+                    if (state.hasSamplePhotos)
+                      const PopupMenuItem(
+                        value: 'remove_sample',
+                        child: Text('Remove example photos'),
+                      )
+                    else
+                      const PopupMenuItem(
+                        value: 'load_sample',
+                        child: Text('Try with example photos'),
+                      ),
                   ],
                 ),
               ],
@@ -499,13 +466,35 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       )
                     : state.assets.isEmpty
                         ? _EmptyLibraryView(
-                            onIndexPath: _showQuickIndexDialog,
-                            onLoadSamples: notifier.loadSampleHouseholdLibrary,
+                            storageMode: state.storageMode,
+                            onPickPhotos: _pickPhotosFromPhone,
+                            onScanCamera: _scanCameraAndPictures,
+                            onOpenAddOptions: _showAddPhotosSheet,
+                            onLoadSamples: _loadExamples,
                           )
                         : OhPage(
                             child: CustomScrollView(
                               key: const Key('library_scroll_view'),
                               slivers: [
+                                // Prominent 1-tap dismissible banner whenever example photos exist
+                                if (state.hasSamplePhotos &&
+                                    !_sampleBannerDismissed)
+                                  SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(
+                                        top: OhSpacing.sm,
+                                        bottom: OhSpacing.xs,
+                                      ),
+                                      child: _ExamplePhotosBanner(
+                                        sampleCount: state.samplePhotoCount,
+                                        onRemove: _removeExamples,
+                                        onDismiss: () => setState(
+                                          () => _sampleBannerDismissed = true,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+
                                 // Snapchat / Apple Photos local "On This Day" strip
                                 if (state.throwbacks.isNotEmpty)
                                   SliverToBoxAdapter(
@@ -968,13 +957,441 @@ class _ThrowbackCard extends StatelessWidget {
   }
 }
 
+class _ExamplePhotosBanner extends StatelessWidget {
+  const _ExamplePhotosBanner({
+    required this.sampleCount,
+    required this.onRemove,
+    required this.onDismiss,
+  });
+
+  final int sampleCount;
+  final VoidCallback onRemove;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Card(
+      key: const Key('example_photos_banner'),
+      color: scheme.secondaryContainer,
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: OhSpacing.insetSm,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Icon(
+                    Icons.auto_awesome_outlined,
+                    size: 20,
+                    color: scheme.onSecondaryContainer,
+                  ),
+                ),
+                const SizedBox(width: OhSpacing.xs),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Showing example photos',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: scheme.onSecondaryContainer,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$sampleCount example '
+                          '${sampleCount == 1 ? 'photo' : 'photos'} loaded. '
+                          'Your own photos are never touched.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('dismiss_examples_banner_button'),
+                  tooltip: 'Hide example banner',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: onDismiss,
+                  icon: Icon(
+                    Icons.close,
+                    color: scheme.onSecondaryContainer,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: OhSpacing.xs),
+            Wrap(
+              spacing: OhSpacing.xs,
+              runSpacing: OhSpacing.xs,
+              children: [
+                FilledButton.icon(
+                  key: const Key('remove_examples_banner_button'),
+                  onPressed: onRemove,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                  label: const Text('Remove examples'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AddPhotosSheet extends ConsumerStatefulWidget {
+  const _AddPhotosSheet();
+
+  @override
+  ConsumerState<_AddPhotosSheet> createState() => _AddPhotosSheetState();
+}
+
+class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
+  final TextEditingController _customPathCtrl = TextEditingController();
+  bool _busy = false;
+  String? _statusMessage;
+  bool _statusIsError = false;
+  String? _customPathError;
+
+  @override
+  void dispose() {
+    _customPathCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickPhotos() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+      _customPathError = null;
+    });
+    try {
+      final summary =
+          await ref.read(lucidaProvider.notifier).pickAndImportPhotos();
+      if (!mounted) return;
+      if (summary.importedCount > 0 || summary.duplicateCount > 0) {
+        Navigator.of(context).pop(summary);
+      } else {
+        setState(() {
+          _busy = false;
+          _statusMessage = summary.message;
+          _statusIsError = false;
+        });
+      }
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusMessage = ohFriendlyErrorMessage(e);
+        _statusIsError = true;
+      });
+    }
+  }
+
+  Future<void> _scanCamera() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+      _customPathError = null;
+    });
+    try {
+      final summary =
+          await ref.read(lucidaProvider.notifier).scanPhoneCameraAndPictures();
+      if (!mounted) return;
+      if (summary.status == FolderScanStatus.ok &&
+          (summary.importedCount > 0 || summary.duplicateCount > 0)) {
+        Navigator.of(context).pop(summary);
+      } else {
+        setState(() {
+          _busy = false;
+          _statusMessage = summary.message;
+          _statusIsError = summary.status == FolderScanStatus.permissionDenied;
+        });
+      }
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusMessage = ohFriendlyErrorMessage(e);
+        _statusIsError = true;
+      });
+    }
+  }
+
+  Future<void> _scanCustomPath() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _customPathError = null;
+      _statusMessage = null;
+    });
+    try {
+      final summary = await ref
+          .read(lucidaProvider.notifier)
+          .importFromCustomPath(_customPathCtrl.text);
+      if (!mounted) return;
+      if (summary.status == FolderScanStatus.ok &&
+          (summary.importedCount > 0 || summary.duplicateCount > 0)) {
+        Navigator.of(context).pop(summary);
+      } else {
+        setState(() {
+          _busy = false;
+          _customPathError = summary.message;
+        });
+      }
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _customPathError = ohFriendlyErrorMessage(e);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(lucidaProvider);
+    final notifier = ref.read(lucidaProvider.notifier);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final roles = OhColorRoles.of(context);
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          OhSpacing.md,
+          OhSpacing.md,
+          OhSpacing.md,
+          OhSpacing.md + bottomInset,
+        ),
+        child: SingleChildScrollView(
+          key: const Key('add_photos_sheet_scroll'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Add Photos',
+                      style: theme.textTheme.headlineSmall,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close add photos sheet',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: OhSpacing.xs),
+
+              // Transparent Dual-Mode Originals Switcher
+              Card(
+                key: const Key('import_mode_card'),
+                margin: EdgeInsets.zero,
+                color: scheme.surfaceContainerHighest,
+                child: Padding(
+                  padding: OhSpacing.insetSm,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        state.storageMode.shortBadge,
+                        key: const Key('import_active_mode_badge'),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: OhSpacing.xs),
+                      Wrap(
+                        spacing: OhSpacing.xs,
+                        runSpacing: OhSpacing.xs,
+                        children: [
+                          ChoiceChip(
+                            key: const Key('import_mode_index_in_place'),
+                            selected: state.storageMode ==
+                                LibraryStorageMode.indexInPlace,
+                            label: const Text('Index in Place'),
+                            onSelected: (_) => notifier
+                                .setStorageMode(LibraryStorageMode.indexInPlace),
+                          ),
+                          ChoiceChip(
+                            key: const Key('import_mode_managed_versioned'),
+                            selected: state.storageMode ==
+                                LibraryStorageMode.managedVersioned,
+                            label: const Text('Manage & Organize'),
+                            onSelected: (_) => notifier.setStorageMode(
+                              LibraryStorageMode.managedVersioned,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: OhSpacing.xs),
+                      Text(
+                        state.storageMode.description,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: OhSpacing.md),
+
+              // Primary Phone-First Action 1: Native System Photo Picker
+              FilledButton.icon(
+                key: const Key('import_pick_photos_button'),
+                onPressed: _busy ? null : _pickPhotos,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(48, 52),
+                ),
+                icon: const Icon(Icons.photo_library_outlined),
+                label: const Text('Pick Photos from Phone'),
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              Text(
+                'Uses your phone photo picker. Works immediately with zero storage permission.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: OhSpacing.md),
+
+              // Primary Phone-First Action 2: Scan Camera (DCIM) & Pictures
+              OutlinedButton.icon(
+                key: const Key('import_scan_camera_button'),
+                onPressed: _busy ? null : _scanCamera,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 52),
+                ),
+                icon: const Icon(Icons.folder_copy_outlined),
+                label: const Text('Scan Phone Camera & Pictures'),
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              Text(
+                'Scans DCIM and Pictures on this phone after read-only photo permission.',
+                style: theme.textTheme.bodySmall,
+              ),
+
+              if (_statusMessage != null) ...[
+                const SizedBox(height: OhSpacing.md),
+                Container(
+                  key: const Key('import_status_banner'),
+                  padding: OhSpacing.insetSm,
+                  decoration: BoxDecoration(
+                    color: _statusIsError
+                        ? scheme.errorContainer
+                        : scheme.surfaceContainerHigh,
+                    borderRadius: OhRadii.sm,
+                  ),
+                  child: Text(
+                    _statusMessage!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: _statusIsError
+                          ? scheme.onErrorContainer
+                          : scheme.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: OhSpacing.md),
+
+              // Collapsed Secondary Section: Custom local/mounted path (zero prefilled /nas/)
+              Card(
+                margin: EdgeInsets.zero,
+                child: ExpansionTile(
+                  key: const Key('advanced_custom_path_tile'),
+                  initiallyExpanded: false,
+                  title: const Text(
+                    'Advanced: Custom folder or mounted NAS path',
+                  ),
+                  subtitle: const Text(
+                    'For Linux, desktop, or mounted network drives',
+                  ),
+                  childrenPadding: OhSpacing.insetMd,
+                  children: [
+                    TextField(
+                      key: const Key('custom_path_field'),
+                      controller: _customPathCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Folder or image path',
+                        hintText: 'e.g. /storage/emulated/0/Pictures',
+                      ),
+                    ),
+                    if (_customPathError != null) ...[
+                      const SizedBox(height: OhSpacing.xs),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _customPathError!,
+                          key: const Key('custom_path_error'),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: roles.urgency,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: OhSpacing.sm),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilledButton.tonalIcon(
+                        key: const Key('custom_path_scan_button'),
+                        onPressed: _busy ? null : _scanCustomPath,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                        icon: const Icon(Icons.search),
+                        label: const Text('Scan Custom Path'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _EmptyLibraryView extends StatelessWidget {
   const _EmptyLibraryView({
-    required this.onIndexPath,
+    required this.storageMode,
+    required this.onPickPhotos,
+    required this.onScanCamera,
+    required this.onOpenAddOptions,
     required this.onLoadSamples,
   });
 
-  final VoidCallback onIndexPath;
+  final LibraryStorageMode storageMode;
+  final VoidCallback onPickPhotos;
+  final VoidCallback onScanCamera;
+  final VoidCallback onOpenAddOptions;
   final VoidCallback onLoadSamples;
 
   @override
@@ -1000,10 +1417,18 @@ class _EmptyLibraryView extends StatelessWidget {
               ),
               const SizedBox(height: OhSpacing.xs),
               Text(
-                'Keep your photos right in your own folders on this device or '
-                'home drive. Originals stay untouched, with zero cloud upload.',
+                'Browse, search, and organize photos completely offline with '
+                'zero cloud upload. Originals stay untouched in your folders '
+                'unless you turn on versioned organization.',
                 style: theme.textTheme.bodyMedium,
                 textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: OhSpacing.sm),
+              ActionChip(
+                key: const Key('empty_storage_mode_chip'),
+                avatar: const Icon(Icons.tune, size: 16),
+                label: Text(storageMode.shortBadge),
+                onPressed: onOpenAddOptions,
               ),
               const SizedBox(height: OhSpacing.lg),
               Wrap(
@@ -1012,24 +1437,39 @@ class _EmptyLibraryView extends StatelessWidget {
                 alignment: WrapAlignment.center,
                 children: [
                   FilledButton.icon(
-                    key: const Key('empty_load_sample_button'),
-                    onPressed: onLoadSamples,
+                    key: const Key('empty_pick_photos_button'),
+                    onPressed: onPickPhotos,
                     style: FilledButton.styleFrom(
                       minimumSize: const Size(48, 48),
                     ),
-                    icon: const Icon(Icons.auto_awesome_outlined),
-                    label: const Text('Load Sample Memories'),
+                    icon: const Icon(Icons.photo_library_outlined),
+                    label: const Text('Pick Photos from Phone'),
                   ),
                   OutlinedButton.icon(
-                    key: const Key('empty_index_photo_button'),
-                    onPressed: onIndexPath,
+                    key: const Key('empty_scan_camera_button'),
+                    onPressed: onScanCamera,
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(48, 48),
                     ),
-                    icon: const Icon(Icons.create_new_folder_outlined),
-                    label: const Text('Index Local Photo'),
+                    icon: const Icon(Icons.folder_copy_outlined),
+                    label: const Text('Scan Camera & Pictures'),
                   ),
                 ],
+              ),
+              const SizedBox(height: OhSpacing.md),
+              TextButton.icon(
+                key: const Key('empty_load_sample_button'),
+                onPressed: onLoadSamples,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                label: const Text('Try with example photos'),
+              ),
+              Text(
+                'Removable in 1 tap. Never touches your own photos.',
+                style: theme.textTheme.bodySmall,
+                textAlign: TextAlign.center,
               ),
             ],
           ),

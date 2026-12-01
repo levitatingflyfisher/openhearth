@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/memory_mute.dart';
 import '../models/photo_asset.dart';
 import '../services/dam_service.dart';
+import '../services/device_photo_importer.dart';
 import '../services/lucida_backup_serializer.dart';
 import '../services/library_service.dart';
 import '../services/library_storage.dart';
@@ -34,6 +35,11 @@ enum LibraryFilter {
 /// Backing storage provider (override in tests with [InMemoryLucidaStorage]).
 final lucidaStorageProvider = Provider<LucidaStorageBackend>(
   (_) => FileLucidaStorage(),
+);
+
+/// Phone-first photo picker & local folder scanner (override in tests).
+final devicePhotoImporterProvider = Provider<DevicePhotoImporter>(
+  (_) => LocalDevicePhotoImporter(),
 );
 
 /// Deterministic clock provider for throwbacks, dayKeys, and backup timestamps.
@@ -154,6 +160,9 @@ class LucidaState {
     this.searchHits = const [],
     this.localMlEnabled = true,
     this.punctumBridgeEnabled = true,
+    this.storageMode = LibraryStorageMode.indexInPlace,
+    this.samplePhotoCount = 0,
+    this.hasSamplePhotos = false,
     this.mlQueueStatus = const MlIndexQueueStatus(
       enabled: true,
       embeddingModel: 'SigLIP-2-base-offline',
@@ -194,6 +203,9 @@ class LucidaState {
   final List<MemorySearchHit> searchHits;
   final bool localMlEnabled;
   final bool punctumBridgeEnabled;
+  final LibraryStorageMode storageMode;
+  final int samplePhotoCount;
+  final bool hasSamplePhotos;
   final MlIndexQueueStatus mlQueueStatus;
   final IntegrityAuditReport? lastIntegrityAudit;
   final Object? error;
@@ -297,6 +309,9 @@ class LucidaState {
     List<MemorySearchHit>? searchHits,
     bool? localMlEnabled,
     bool? punctumBridgeEnabled,
+    LibraryStorageMode? storageMode,
+    int? samplePhotoCount,
+    bool? hasSamplePhotos,
     MlIndexQueueStatus? mlQueueStatus,
     IntegrityAuditReport? lastIntegrityAudit,
     Object? error,
@@ -333,6 +348,9 @@ class LucidaState {
       searchHits: searchHits ?? this.searchHits,
       localMlEnabled: localMlEnabled ?? this.localMlEnabled,
       punctumBridgeEnabled: punctumBridgeEnabled ?? this.punctumBridgeEnabled,
+      storageMode: storageMode ?? this.storageMode,
+      samplePhotoCount: samplePhotoCount ?? this.samplePhotoCount,
+      hasSamplePhotos: hasSamplePhotos ?? this.hasSamplePhotos,
       mlQueueStatus: mlQueueStatus ?? this.mlQueueStatus,
       lastIntegrityAudit: lastIntegrityAudit ?? this.lastIntegrityAudit,
       error: clearError ? null : (error ?? this.error),
@@ -366,6 +384,129 @@ class LucidaNotifier extends Notifier<LucidaState> {
   Future<void> loadSampleHouseholdLibrary() async {
     await ref.read(lucidaLibraryServiceProvider).seedSampleHouseholdLibrary();
     _sync(clearError: true);
+  }
+
+  Future<int> removeSamplePhotos() async {
+    final removedCount =
+        await ref.read(lucidaLibraryServiceProvider).removeSamplePhotos();
+    _sync(clearError: true);
+    return removedCount;
+  }
+
+  Future<void> setStorageMode(LibraryStorageMode mode) async {
+    await ref.read(lucidaLibraryServiceProvider).setStorageMode(mode);
+    _sync(clearError: true);
+  }
+
+  Future<PhotoAsset> revertAssetToRevision(
+    String assetId,
+    int revisionNumber,
+  ) async {
+    final reverted = await ref
+        .read(lucidaLibraryServiceProvider)
+        .revertAssetToRevision(assetId, revisionNumber);
+    _sync(clearError: true);
+    return reverted;
+  }
+
+  Future<PhotoImportSummary> _ingestPickedList(
+    List<PickedDevicePhoto> photos, {
+    required FolderScanStatus status,
+    required String emptyMessage,
+  }) async {
+    if (photos.isEmpty) {
+      return PhotoImportSummary(
+        importedCount: 0,
+        duplicateCount: 0,
+        status: status,
+        message: emptyMessage,
+      );
+    }
+
+    final svc = ref.read(lucidaLibraryServiceProvider);
+    var imported = 0;
+    var duplicates = 0;
+    for (final photo in photos) {
+      final res = await svc.ingestInPlace(
+        sourcePath: photo.sourcePath,
+        fileBytes: photo.fileBytes,
+        capturedAt: photo.capturedAt,
+        title: photo.fileName,
+        skipIfDuplicate: true,
+      );
+      if (res.isExactDuplicate) {
+        duplicates++;
+      } else {
+        imported++;
+      }
+    }
+    _sync(clearError: true);
+
+    final modeWord = svc.storageMode == LibraryStorageMode.managedVersioned
+        ? 'organized into YYYY/MM/ vault'
+        : 'indexed in place';
+    String msg;
+    if (imported > 0 && duplicates > 0) {
+      msg = 'Added $imported ${imported == 1 ? 'photo' : 'photos'} '
+          '($modeWord); skipped $duplicates already in library.';
+    } else if (imported > 0) {
+      msg = 'Added $imported ${imported == 1 ? 'photo' : 'photos'} ($modeWord).';
+    } else {
+      msg = 'All $duplicates ${duplicates == 1 ? 'photo is' : 'photos are'} '
+          'already in your library.';
+    }
+    return PhotoImportSummary(
+      importedCount: imported,
+      duplicateCount: duplicates,
+      status: FolderScanStatus.ok,
+      message: msg,
+    );
+  }
+
+  Future<PhotoImportSummary> pickAndImportPhotos() async {
+    final importer = ref.read(devicePhotoImporterProvider);
+    final picked = await importer.pickPhotosFromPhone();
+    return _ingestPickedList(
+      picked,
+      status: FolderScanStatus.empty,
+      emptyMessage: 'No photos selected.',
+    );
+  }
+
+  Future<PhotoImportSummary> scanPhoneCameraAndPictures() async {
+    final importer = ref.read(devicePhotoImporterProvider);
+    final scan = await importer.scanPhoneCameraAndPictures();
+    if (scan.status != FolderScanStatus.ok) {
+      return PhotoImportSummary(
+        importedCount: 0,
+        duplicateCount: 0,
+        status: scan.status,
+        message: scan.message,
+      );
+    }
+    return _ingestPickedList(
+      scan.photos,
+      status: scan.status,
+      emptyMessage: scan.message,
+    );
+  }
+
+  Future<PhotoImportSummary> importFromCustomPath(String rawPath) async {
+    final importer = ref.read(devicePhotoImporterProvider);
+    final scan = await importer.scanCustomPath(rawPath);
+    if (scan.status != FolderScanStatus.ok) {
+      return PhotoImportSummary(
+        importedCount: 0,
+        duplicateCount: 0,
+        status: scan.status,
+        message: scan.message,
+      );
+    }
+    return _ingestPickedList(
+      scan.photos,
+      status: scan.status,
+      emptyMessage: scan.message,
+    );
   }
 
   Future<IngestResult> ingestPhoto({
@@ -792,6 +933,9 @@ class LucidaNotifier extends Notifier<LucidaState> {
       searchHits: hits,
       localMlEnabled: svc.localMlEnabled,
       punctumBridgeEnabled: svc.punctumBridgeEnabled,
+      storageMode: svc.storageMode,
+      samplePhotoCount: svc.samplePhotoCount,
+      hasSamplePhotos: svc.hasSamplePhotos,
       mlQueueStatus: svc.mlQueueStatus,
       lastIntegrityAudit: svc.lastAudit,
       clearError: clearError,

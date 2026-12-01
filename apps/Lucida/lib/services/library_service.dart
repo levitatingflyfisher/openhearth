@@ -237,15 +237,26 @@ class LucidaLibraryService {
   final Set<String> _indexedFolders = {};
   final Set<String> _importedPunctumDays = {};
   MemoryMuteConfig _memoryMutes = const MemoryMuteConfig();
+  LibraryStorageMode _storageMode = LibraryStorageMode.indexInPlace;
   bool _localMlEnabled = true;
   bool _punctumBridgeEnabled = true;
   IntegrityAuditReport? _lastAudit;
 
+  LibraryStorageMode get storageMode => _storageMode;
   bool get localMlEnabled => _localMlEnabled;
   bool get punctumBridgeEnabled => _punctumBridgeEnabled;
   IntegrityAuditReport? get lastAudit => _lastAudit;
   SemanticEmbedder get embedder => _embedder;
   MemoryMuteConfig get memoryMutes => _memoryMutes;
+
+  /// Count of built-in example photos currently in the catalog (active or
+  /// archived).
+  int get samplePhotoCount => _assets.values
+      .where((a) => a.isSample && !a.isDeleted && !a.isLocked)
+      .length;
+
+  /// Whether any built-in example photo exists anywhere in the catalog.
+  bool get hasSamplePhotos => _assets.values.any((a) => a.isSample);
 
   List<String> get indexedFolders =>
       List.unmodifiable(_indexedFolders.toList()..sort());
@@ -334,6 +345,7 @@ class LucidaLibraryService {
   Map<String, dynamic> _toCatalogMap() => {
         'schemaVersion': 1,
         'appId': appDomain,
+        'storageMode': _storageMode.name,
         'localMlEnabled': _localMlEnabled,
         'punctumBridgeEnabled': _punctumBridgeEnabled,
         'indexedFolders': _indexedFolders.toList()..sort(),
@@ -354,6 +366,7 @@ class LucidaLibraryService {
     _importedPunctumDays.clear();
     _memoryMutes = const MemoryMuteConfig();
 
+    _storageMode = LibraryStorageMode.fromName(map['storageMode'] as String?);
     _localMlEnabled = (map['localMlEnabled'] as bool?) ?? true;
     _punctumBridgeEnabled = (map['punctumBridgeEnabled'] as bool?) ?? true;
 
@@ -390,10 +403,11 @@ class LucidaLibraryService {
     }
   }
 
-  /// Indexes a photo in-place at [sourcePath] without copying or locking the
-  /// original file into a proprietary blob. Computes SHA-256 over [fileBytes]
-  /// (or reads bytes from storage if omitted) for deduplication and bit-rot
-  /// verification.
+  /// Indexes a photo in-place at [sourcePath] (default) or copies it into
+  /// Lucida's organized `YYYY/MM/` versioned vault when [storageMode] is
+  /// [LibraryStorageMode.managedVersioned]. Always computes SHA-256 over
+  /// [fileBytes] (or reads bytes from storage if omitted) for deduplication,
+  /// bit-rot verification, and non-destructive revision manifests.
   Future<IngestResult> ingestInPlace({
     required String sourcePath,
     Uint8List? fileBytes,
@@ -415,6 +429,8 @@ class LucidaLibraryService {
     bool punctumHighlight = false,
     bool skipIfDuplicate = false,
     int? previewPaletteSeed,
+    bool isSample = false,
+    LibraryStorageMode? storageModeOverride,
   }) async {
     final now = _clock.now().toUtc();
     final captured = (capturedAt ?? now).toUtc();
@@ -441,15 +457,42 @@ class LucidaLibraryService {
       );
     }
 
-    final folderPath = p.dirname(sourcePath);
+    final effectiveMode = isSample
+        ? LibraryStorageMode.indexInPlace
+        : (storageModeOverride ?? _storageMode);
+
+    var effectiveSourcePath = sourcePath;
+    String? managedVaultPath;
+    if (effectiveMode == LibraryStorageMode.managedVersioned) {
+      final existingManaged = existingDup?.revisionManifest?.managedVaultPath;
+      if (existingManaged != null && existingManaged.isNotEmpty) {
+        managedVaultPath = existingManaged;
+        effectiveSourcePath = existingManaged;
+      } else {
+        final yyyy = captured.year.toString().padLeft(4, '0');
+        final mm = captured.month.toString().padLeft(2, '0');
+        final shortHash = hash.length >= 8 ? hash.substring(0, 8) : hash;
+        final baseName = p.basename(sourcePath).isEmpty
+            ? 'photo.jpg'
+            : p.basename(sourcePath);
+        final relativePath = '$yyyy/$mm/${shortHash}_$baseName';
+        managedVaultPath = await _storage.writeManagedOriginal(
+          relativePath,
+          bytes,
+        );
+        effectiveSourcePath = managedVaultPath;
+      }
+    }
+
+    final folderPath = p.dirname(effectiveSourcePath);
     final folderName =
         folderPath == '.' || folderPath == '/' ? 'Library' : p.basename(folderPath);
-    final fileName = p.basename(sourcePath);
+    final fileName = p.basename(effectiveSourcePath);
     _indexedFolders.add(folderPath);
 
     var asset = PhotoAsset(
       id: _uuid.v4(),
-      sourcePath: sourcePath,
+      sourcePath: effectiveSourcePath,
       folderName: folderName,
       fileName: fileName,
       byteSize: bytes.length,
@@ -478,6 +521,27 @@ class LucidaLibraryService {
       lastVerifiedAt: now,
       punctumHighlight: punctumHighlight,
       previewPaletteSeed: previewPaletteSeed ?? hash.hashCode.abs(),
+      isSample: isSample,
+      storageMode: effectiveMode,
+    );
+
+    final initialRevision = PhotoRevisionEntry.fromAsset(
+      asset,
+      revisionNumber: 1,
+      recordedAt: now,
+      summary: effectiveMode == LibraryStorageMode.managedVersioned
+          ? 'Original copied to YYYY/MM/ vault'
+          : 'Original indexed in place',
+      pinnedOriginalSha256: hash,
+    );
+    asset = asset.copyWith(
+      revisionManifest: PhotoRevisionManifest(
+        originalSha256Hex: hash,
+        originalSourcePath: sourcePath,
+        managedVaultPath: managedVaultPath,
+        createdAt: now,
+        revisions: List<PhotoRevisionEntry>.unmodifiable([initialRevision]),
+      ),
     );
 
     if (_localMlEnabled) {
@@ -527,6 +591,53 @@ class LucidaLibraryService {
     return count;
   }
 
+  Future<void> setStorageMode(LibraryStorageMode mode) async {
+    _storageMode = mode;
+    await _persist();
+  }
+
+  /// Removes every built-in example photo from the catalog (active, archived,
+  /// and soft-deleted) while leaving every user-imported photo completely
+  /// untouched. Also cleans stale sample-only indexed folders and memory mutes.
+  Future<int> removeSamplePhotos() async {
+    final sampleIds = _assets.values
+        .where((a) => a.isSample)
+        .map((a) => a.id)
+        .toList();
+    if (sampleIds.isEmpty) return 0;
+
+    final removedFolders = <String>{};
+    for (final id in sampleIds) {
+      final removed = _assets.remove(id);
+      if (removed != null) {
+        removedFolders.add(p.dirname(removed.sourcePath));
+      }
+    }
+
+    // Remove sample asset IDs from Memory Mutes if any were muted.
+    final remainingMuted = _memoryMutes.mutedAssetIds
+        .where((id) => !sampleIds.contains(id))
+        .toSet();
+    if (remainingMuted.length != _memoryMutes.mutedAssetIds.length) {
+      _memoryMutes = _memoryMutes.copyWith(
+        mutedAssetIds: Set<String>.unmodifiable(remainingMuted),
+      );
+    }
+
+    // Drop folders that only existed for sample photos.
+    final realFolders = _assets.values
+        .map((a) => p.dirname(a.sourcePath))
+        .toSet();
+    for (final folder in removedFolders) {
+      if (!realFolders.contains(folder)) {
+        _indexedFolders.remove(folder);
+      }
+    }
+
+    await _persist();
+    return sampleIds.length;
+  }
+
   Future<void> setLocalMlEnabled(bool enabled) async {
     _localMlEnabled = enabled;
     await _persist();
@@ -542,15 +653,130 @@ class LucidaLibraryService {
     await _persist();
   }
 
-  /// Updates an existing asset and refreshes its local ML vector when enabled.
+  PhotoAsset _recordRevisionIfChanged(
+    PhotoAsset? previous,
+    PhotoAsset next, {
+    String? customSummary,
+  }) {
+    final now = _clock.now().toUtc();
+    final existingManifest = next.revisionManifest ?? previous?.revisionManifest;
+    final pinnedHash = existingManifest?.originalSha256Hex.isNotEmpty == true
+        ? existingManifest!.originalSha256Hex
+        : (previous?.sha256Hex ?? next.sha256Hex);
+    final manifest = existingManifest ??
+        PhotoRevisionManifest(
+          originalSha256Hex: pinnedHash,
+          originalSourcePath: previous?.sourcePath ?? next.sourcePath,
+          managedVaultPath: next.storageMode == LibraryStorageMode.managedVersioned
+              ? next.sourcePath
+              : null,
+          createdAt: previous?.importedAt ?? next.importedAt,
+          revisions: List<PhotoRevisionEntry>.unmodifiable([
+            PhotoRevisionEntry.fromAsset(
+              previous ?? next,
+              revisionNumber: 1,
+              recordedAt: previous?.importedAt ?? next.importedAt,
+              summary: 'Original recorded',
+              pinnedOriginalSha256: pinnedHash,
+            ),
+          ]),
+        );
+
+    final changes = <String>[];
+    if (previous != null) {
+      if (previous.title != next.title || previous.caption != next.caption) {
+        changes.add('title/caption');
+      }
+      if (!listEquals(previous.tags, next.tags)) {
+        changes.add('tags');
+      }
+      if (!listEquals(previous.people, next.people)) {
+        changes.add('people');
+      }
+      if (previous.rating != next.rating ||
+          previous.cullFlag != next.cullFlag ||
+          previous.colorLabel != next.colorLabel ||
+          previous.isFavorite != next.isFavorite) {
+        changes.add('cull/rating');
+      }
+      if (previous.clearance != next.clearance) {
+        changes.add('clearance');
+      }
+      if (jsonEncode(previous.editRecipe.toJson()) !=
+          jsonEncode(next.editRecipe.toJson())) {
+        changes.add('edits');
+      }
+    }
+
+    if (customSummary == null && changes.isEmpty) {
+      return next.copyWith(revisionManifest: manifest);
+    }
+
+    final nextNum = manifest.currentRevisionNumber + 1;
+    final entry = PhotoRevisionEntry.fromAsset(
+      next,
+      revisionNumber: nextNum,
+      recordedAt: now,
+      summary: customSummary ?? 'Updated ${changes.join(', ')}',
+      pinnedOriginalSha256: pinnedHash,
+    );
+    return next.copyWith(revisionManifest: manifest.appendRevision(entry));
+  }
+
+  /// Updates an existing asset, records a non-destructive revision entry when
+  /// metadata or edits change, and refreshes its local ML vector when enabled.
   Future<PhotoAsset> updateAsset(PhotoAsset updated) async {
-    var toSave = updated;
+    final previous = _assets[updated.id];
+    var toSave = _recordRevisionIfChanged(previous, updated);
     if (_localMlEnabled) {
-      toSave = _runLocalMlOnAsset(updated, null);
+      toSave = _runLocalMlOnAsset(toSave, null);
     }
     _assets[toSave.id] = toSave;
     await _persist();
     return toSave;
+  }
+
+  /// Reverts an asset's metadata and non-destructive edit recipe to a prior
+  /// revision recorded in its [PhotoRevisionManifest] (for example revision 1,
+  /// the untouched original import). Appends a new revert revision so history
+  /// remains append-only and original hashes stay pinned.
+  Future<PhotoAsset> revertAssetToRevision(
+    String assetId,
+    int revisionNumber,
+  ) async {
+    final current = _assets[assetId];
+    if (current == null) {
+      throw StateError('Photo asset not found: $assetId');
+    }
+    final manifest = current.revisionManifest;
+    final target = manifest?.revisionByNumber(revisionNumber);
+    if (target == null) {
+      throw RangeError('Revision $revisionNumber not found for asset $assetId');
+    }
+
+    var reverted = current.copyWith(
+      title: target.title,
+      caption: target.caption,
+      people: target.people,
+      tags: target.tags,
+      rating: target.rating,
+      cullFlag: target.cullFlag,
+      colorLabel: target.colorLabel,
+      clearance: target.clearance,
+      isFavorite: target.isFavorite,
+      editRecipe: target.editRecipe,
+    );
+    reverted = _recordRevisionIfChanged(
+      current,
+      reverted,
+      customSummary: 'Reverted to revision $revisionNumber',
+    );
+    if (_localMlEnabled) {
+      reverted = _runLocalMlOnAsset(reverted, null);
+    }
+    _assets[assetId] = reverted;
+    await _persist();
+    return reverted;
   }
 
   /// Applies a [DamBatchEdit] atomically across [assetIds].
@@ -562,7 +788,7 @@ class LucidaLibraryService {
     for (final id in assetIds) {
       final current = _assets[id];
       if (current == null || current.isDeleted) continue;
-      var next = edit.apply(current);
+      var next = _recordRevisionIfChanged(current, edit.apply(current));
       if (_localMlEnabled) {
         next = _runLocalMlOnAsset(next, null);
       }
@@ -1193,7 +1419,9 @@ class LucidaLibraryService {
         sharpnessScore: s.sharpness,
         ocrText: s.ocr,
         punctumHighlight: s.punctum,
+        skipIfDuplicate: true,
         previewPaletteSeed: s.seed,
+        isSample: true,
       );
     }
   }
