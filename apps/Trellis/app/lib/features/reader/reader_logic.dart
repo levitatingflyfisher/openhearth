@@ -62,6 +62,80 @@ int globalWordIndex(TokenizedDocument doc, int segment, int word) {
 /// tokenizer's per-word pacing weight (sentence end 1.7, clause 1.2, …).
 int msPerWord(double wpm, double pacing) => (60000 / wpm * pacing).round();
 
+/// Microsecond dwell for one word at [wpm] with punctuation [pacing].
+/// Uses microsecond precision so high WPM (600-1500) accumulates zero
+/// millisecond rounding drift across long passages.
+int usPerWord(double wpm, double pacing) => (60000000 / wpm * pacing).round();
+
+/// Monotonic deadline-driven RSVP word pacer.
+///
+/// Advances words against a monotonic elapsed-microsecond clock (supplied by
+/// a Flutter Ticker) using deadline accumulation rather than chained timers,
+/// keeping cadence steady at high WPM and capping large UI stalls to one word.
+class RsvpSchedule {
+  static const int maxCatchUpStallUs = 250000;
+
+  int _nextDeadlineUs = 0;
+  int _lastElapsedUs = 0;
+  bool _running = false;
+
+  bool get running => _running;
+  int get nextDeadlineUs => _nextDeadlineUs;
+
+  void start({required double wpm, required double pacing}) {
+    _running = true;
+    _lastElapsedUs = 0;
+    _nextDeadlineUs = usPerWord(wpm, pacing);
+  }
+
+  void stop() {
+    _running = false;
+  }
+
+  /// Adjusts the active deadline immediately when WPM changes mid-run.
+  void repace({required double wpm, required double pacing}) {
+    if (!_running) return;
+    _nextDeadlineUs = _lastElapsedUs + usPerWord(wpm, pacing);
+  }
+
+  /// Advances [wordIdx] according to monotonic [elapsedUs].
+  /// Returns `(wordIdx, reachedEnd)`.
+  ({int wordIdx, bool reachedEnd}) tick({
+    required int elapsedUs,
+    required int wordIdx,
+    required int wordCount,
+    required double wpm,
+    required double Function(int index) pacingAt,
+  }) {
+    if (!_running || wordCount <= 0) {
+      return (wordIdx: wordIdx, reachedEnd: false);
+    }
+    _lastElapsedUs = elapsedUs;
+    if (elapsedUs < _nextDeadlineUs) {
+      return (wordIdx: wordIdx, reachedEnd: false);
+    }
+    var idx = wordIdx;
+    if (elapsedUs - _nextDeadlineUs > maxCatchUpStallUs) {
+      if (idx >= wordCount - 1) {
+        _running = false;
+        return (wordIdx: idx, reachedEnd: true);
+      }
+      idx++;
+      _nextDeadlineUs = elapsedUs + usPerWord(wpm, pacingAt(idx));
+      return (wordIdx: idx, reachedEnd: false);
+    }
+    while (elapsedUs >= _nextDeadlineUs) {
+      if (idx >= wordCount - 1) {
+        _running = false;
+        return (wordIdx: idx, reachedEnd: true);
+      }
+      idx++;
+      _nextDeadlineUs += usPerWord(wpm, pacingAt(idx));
+    }
+    return (wordIdx: idx, reachedEnd: false);
+  }
+}
+
 /// Campaign 9 Phase 7 ("the reader follows the player"): an audio time →
 /// this reader's own global word cursor, through `Spine
 /// .positionAtAudioTime` for the segment and, within it (1.5.8, the

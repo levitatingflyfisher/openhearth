@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:ui' show lerpDouble;
+
 import 'package:flutter/material.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
@@ -34,6 +37,11 @@ class QueueScreen extends StatefulWidget {
   /// How a row opens a text or a transcript.
   final ReaderDoors? readerDoors;
 
+  /// Optional test hook overriding reorder persistence so tests can hold a
+  /// write in flight and verify zero revert/flicker during async DB writes.
+  @visibleForTesting
+  final Future<void> Function(int workId, int newPosition)? onPersistReorder;
+
   const QueueScreen(
       {super.key,
       required this.db,
@@ -41,7 +49,8 @@ class QueueScreen extends StatefulWidget {
       this.player,
       this.onOpenHistory,
       this.actions,
-      this.readerDoors});
+      this.readerDoors,
+      this.onPersistReorder});
 
   @override
   State<QueueScreen> createState() => _QueueScreenState();
@@ -53,6 +62,14 @@ class _QueueScreenState extends State<QueueScreen> {
 
   int? _playingId;
   int _queueRevision = 0;
+
+  // Monotonic generation and in-flight reorder guards: an optimistic reorder
+  // stays locked in place while its DB write finishes, and any earlier async
+  // reload or player event cannot snap the list back to pre-reorder order.
+  int _loadGen = 0;
+  int _pendingReorders = 0;
+  bool _reloadAfterReorder = false;
+  Future<void> _reorderChain = Future.value();
 
   final _undo = OhUndoController();
 
@@ -96,10 +113,15 @@ class _QueueScreenState extends State<QueueScreen> {
   }
 
   Future<void> _load() async {
+    if (_pendingReorders > 0) {
+      _reloadAfterReorder = true;
+      return;
+    }
+    final gen = ++_loadGen;
     final entries = await widget.db.queueDao.queueEntriesOf(widget.profile.id);
     final rowState = await WorkListState.load(widget.db, widget.profile.id,
         entries: [for (final e in entries) (work: e.work, episode: e.episode)]);
-    if (!mounted) return;
+    if (!mounted || gen != _loadGen || _pendingReorders > 0) return;
     _actions.forgetArtwork();
     setState(() {
       _entries = entries;
@@ -129,16 +151,69 @@ class _QueueScreenState extends State<QueueScreen> {
     );
   }
 
-  Future<void> _reorder(int oldIndex, int newIndex) async {
+  void _reorder(int oldIndex, int newIndex) {
     final entries = _entries;
     if (entries == null) return;
     if (newIndex > oldIndex) newIndex -= 1; // ReorderableListView's own law
-    final moved = entries[oldIndex];
-    await widget.db.queueDao.reorder(
-        profileId: widget.profile.id,
-        workId: moved.work.id,
-        newPosition: newIndex);
-    await _load();
+    if (oldIndex < 0 ||
+        oldIndex >= entries.length ||
+        newIndex < 0 ||
+        newIndex >= entries.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final updated = List<QueueEntry>.of(entries);
+    final moved = updated.removeAt(oldIndex);
+    updated.insert(newIndex, moved);
+    _loadGen++;
+    _pendingReorders++;
+    setState(() {
+      _entries = updated;
+    });
+    final targetIndex = newIndex;
+    _reorderChain = _reorderChain.then((_) async {
+      var failed = false;
+      try {
+        final persist = widget.onPersistReorder;
+        if (persist != null) {
+          await persist(moved.work.id, targetIndex);
+        } else {
+          await widget.db.queueDao.reorder(
+            profileId: widget.profile.id,
+            workId: moved.work.id,
+            newPosition: targetIndex,
+          );
+        }
+      } catch (_) {
+        failed = true;
+      } finally {
+        _pendingReorders--;
+        if (mounted &&
+            (failed || (_pendingReorders == 0 && _reloadAfterReorder))) {
+          _reloadAfterReorder = false;
+          unawaited(_load());
+        }
+      }
+    });
+  }
+
+  Widget _dragProxy(Widget child, int index, Animation<double> animation) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (context, child) {
+        final t = Curves.easeInOut.transform(animation.value);
+        final elevation = lerpDouble(0, 6, t) ?? 0;
+        return Material(
+          elevation: elevation,
+          color: theme.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(8),
+          clipBehavior: Clip.antiAlias,
+          child: child,
+        );
+      },
+      child: child,
+    );
   }
 
   @override
@@ -171,11 +246,12 @@ class _QueueScreenState extends State<QueueScreen> {
         _ => ReorderableListView.builder(
             itemCount: entries.length,
             onReorder: _reorder,
+            proxyDecorator: _dragProxy,
             // The row's own handle drags at once; a long press anywhere
             // on the row drags too. No second, default handle.
             buildDefaultDragHandles: false,
             itemBuilder: (_, i) => ReorderableDelayedDragStartListener(
-              key: Key('queue-item-${entries[i].work.id}'),
+              key: ValueKey('queue-item-${entries[i].work.id}'),
               index: i,
               child: _row(entries[i], i),
             ),

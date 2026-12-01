@@ -76,6 +76,7 @@ class MiniPlayerHost extends StatefulWidget {
 class MiniPlayerHostState extends State<MiniPlayerHost> {
   PlayerController? _controller;
   WidgetBuilder? _bar;
+  final Set<Object> _suppressedBy = {};
   late final OverlayEntry _entry = OverlayEntry(builder: _layout);
 
   /// The shell hands over its controller and its bar (with its own
@@ -93,6 +94,15 @@ class MiniPlayerHostState extends State<MiniPlayerHost> {
     _rebuildSoon();
   }
 
+  /// Suppresses the floating mini player bar while a full-screen route (such
+  /// as ReaderScreen reading a separate text work) owns playback controls.
+  void setBarSuppressed(Object token, bool suppressed) {
+    final changed = suppressed
+        ? _suppressedBy.add(token)
+        : _suppressedBy.remove(token);
+    if (changed) _rebuildSoon();
+  }
+
   // The shell attaches and detaches while the tree is building.
   void _rebuildSoon() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -106,6 +116,15 @@ class MiniPlayerHostState extends State<MiniPlayerHost> {
   /// A bar is attached, so a pushed page with something current has the
   /// bar's Play under it.
   bool get hasBar => _bar != null;
+
+  /// Whether the floating mini player bar is currently eligible to show over
+  /// a pushed page.
+  bool get isBarShowing =>
+      _bar != null &&
+      _controller?.current != null &&
+      widget.routes.pageOverRoot &&
+      !widget.routes.nowPlayingOnTop &&
+      _suppressedBy.isEmpty;
 
   /// A context a modal sheet can open from, for the bar here, which sits
   /// above the Navigator.
@@ -127,6 +146,7 @@ class MiniPlayerHostState extends State<MiniPlayerHost> {
             controller?.current != null &&
             widget.routes.pageOverRoot &&
             !widget.routes.nowPlayingOnTop &&
+            _suppressedBy.isEmpty &&
             // The keyboard covers the bar anyway, and the page above
             // would shrink twice.
             MediaQuery.viewInsetsOf(context).bottom == 0;

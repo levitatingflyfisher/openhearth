@@ -1004,30 +1004,47 @@ class _WorkPageState extends State<WorkPage> {
     Widget? main;
     final beside = <(String, Widget)>[];
     if (_isAudio) {
-      if (_doors.player == null) {
+      final player = _doors.player;
+      if (player == null) {
         lines.add('Playing isn’t available here.');
       } else {
         final made = _madeChosen;
         final downloading = _downloading;
-        main = _button(
-          key: const Key('mode-listen'),
-          main: true,
-          icon: Icons.play_arrow,
-          iconWidget: downloading == null
-              ? null
-              : SizedBox.square(
-                  dimension: 24,
-                  child: CircularProgressIndicator(
-                    value: downloadFraction(downloading),
-                    strokeWidth: 2.5,
-                    color: theme.colorScheme.onPrimary,
-                  ),
-                ),
-          label: made == null ? 'Play' : 'Play in ${languageNameOf(made.lang)}',
-          tooltip: made == null
-              ? 'Play this episode'
-              : 'Play the ${languageNameOf(made.lang)} audio',
-          onPressed: _play,
+        final targetWorkId = made?.workId ?? _work.id;
+        main = ListenableBuilder(
+          listenable: player,
+          builder: (context, _) {
+            final isPlayingOriginal =
+                made == null &&
+                player.current?.id == targetWorkId &&
+                player.playing;
+            return _button(
+              key: const Key('mode-listen'),
+              main: true,
+              icon: isPlayingOriginal ? Icons.pause : Icons.play_arrow,
+              iconWidget: downloading == null
+                  ? null
+                  : SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(
+                        value: downloadFraction(downloading),
+                        strokeWidth: 2.5,
+                        color: theme.colorScheme.onPrimary,
+                      ),
+                    ),
+              label: isPlayingOriginal
+                  ? 'Pause'
+                  : made == null
+                      ? 'Play'
+                      : 'Play in ${languageNameOf(made.lang)}',
+              tooltip: isPlayingOriginal
+                  ? 'Pause this episode'
+                  : made == null
+                      ? 'Play this episode'
+                      : 'Play the ${languageNameOf(made.lang)} audio',
+              onPressed: _play,
+            );
+          },
         );
       }
       if (_readBlocked case final why?) {

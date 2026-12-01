@@ -8,6 +8,7 @@ import 'package:comms_core/comms_core.dart' show HttpFetcher;
 import 'package:drift/drift.dart' show TableUpdate, TableUpdateQuery;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:loom_core/loom_core.dart' as core;
 import 'package:openhearth_design/openhearth_design.dart';
 
@@ -283,7 +284,7 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   List<core.Segment>? _blocks;
   core.TokenizedDocument? _doc;
 
@@ -291,6 +292,11 @@ class _ReaderScreenState extends State<ReaderScreen>
   /// load or a re-projection (the same place in other text) sets this
   /// field alone.
   int _cursorIdx = 0;
+
+  /// Isolated notifier driving the RSVP word display inside its own
+  /// RepaintBoundary so advancing words at high WPM never rebuilds the
+  /// full ReaderScreen scaffold, AppBar, or slider controls.
+  final ValueNotifier<int> _rsvpCursor = ValueNotifier<int>(0);
 
   /// When the cursor last really moved (wall clock, the database's own
   /// stamp), or the saved row's stamp when a load put it there. Every
@@ -303,6 +309,12 @@ class _ReaderScreenState extends State<ReaderScreen>
   set _wordIdx(int idx) {
     if (idx != _cursorIdx) _cursorAtMs = DateTime.now().millisecondsSinceEpoch;
     _cursorIdx = idx;
+    _rsvpCursor.value = idx;
+  }
+
+  void _setCursorUnstamped(int idx) {
+    _cursorIdx = idx;
+    _rsvpCursor.value = idx;
   }
 
   /// Where a search hit opened the reader; null otherwise. Saving waits
@@ -357,7 +369,11 @@ class _ReaderScreenState extends State<ReaderScreen>
   bool _followScrolling = false;
   bool _playing = false;
   double _wpm = 300;
-  Timer? _timer;
+  final RsvpSchedule _rsvpSchedule = RsvpSchedule();
+  Ticker? _rsvpTicker;
+
+  final Object _barSuppressionToken = Object();
+  MiniPlayerHostState? _miniHost;
 
   /// Campaign 4 Phase 2: Parafoveal is an RSVP sub-toggle, not a
   /// [ReaderMode] of its own -- a sub-toggle restores the donor's third
@@ -597,6 +613,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         map: map,
       );
     });
+    _syncMiniPlayerSuppression();
     if (attachIfPlaying && (widget.player?.playing ?? false)) {
       _attachAudioFollow();
     }
@@ -824,7 +841,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (pos < 0) return;
       final idx = globalWordIndex(fresh, pos, at.$2);
       setState(() {
-        _cursorIdx = idx;
+        _setCursorUnstamped(idx);
         _cursorAtMs = atMs;
         _scrollAnchor = cursorAt(fresh, idx).segment;
       });
@@ -834,8 +851,32 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (_transcriptStale && mounted) unawaited(_reloadTranscript());
   }
 
+  bool get _shouldSuppressMiniPlayer {
+    final currentId = widget.player?.current?.id;
+    return currentId != null && !_isThisWorkOrVersion(currentId);
+  }
+
+  void _syncMiniPlayerSuppression() {
+    _miniHost?.setBarSuppressed(
+      _barSuppressionToken,
+      _shouldSuppressMiniPlayer,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final host = MiniPlayerHost.maybeOf(context);
+    if (host != _miniHost) {
+      _miniHost?.setBarSuppressed(_barSuppressionToken, false);
+      _miniHost = host;
+    }
+    _syncMiniPlayerSuppression();
+  }
+
   @override
   void dispose() {
+    _miniHost?.setBarSuppressed(_barSuppressionToken, false);
     WidgetsBinding.instance.removeObserver(this);
     // Campaign 9 Phase 7: safe even if never attached (removeListener
     // no-ops on an unheld listener) — every listener this screen ever
@@ -846,7 +887,9 @@ class _ReaderScreenState extends State<ReaderScreen>
     _sweep?.cancel();
     widget.player?.removeListener(_onSpeechSpeed);
     widget.player?.removeListener(_onPlayerTurn);
-    _timer?.cancel();
+    _rsvpSchedule.stop();
+    _rsvpTicker?.dispose();
+    _rsvpCursor.dispose();
     // Silence the voice without creating one: only an already-used speaker
     // needs stopping (fake-async law 1: fire-and-forget, never await here).
     _speakGen++;
@@ -1032,7 +1075,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       _activeLang = null;
       _blocks = blocks;
       _doc = doc;
-      _cursorIdx = wordIdx;
+      _setCursorUnstamped(wordIdx);
       _cursorAtMs =
           saved?.updatedAtMs ?? DateTime.now().millisecondsSinceEpoch;
       _scrollAnchor = doc.words.isEmpty ? 0 : cursorAt(doc, wordIdx).segment;
@@ -1086,6 +1129,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (player != null) {
       await _syncVersionFollow(player.current);
       if (!mounted) return;
+      _syncMiniPlayerSuppression();
       if (_isThisWorkOrVersion(player.current?.id) && player.playing) {
         _attachAudioFollow();
       }
@@ -1111,8 +1155,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         _activeLang = layer;
         _blocks = blocks;
         _doc = newDoc;
-        _cursorIdx =
-            newDoc.words.isEmpty ? 0 : globalWordIndex(newDoc, segment, 0);
+        _setCursorUnstamped(
+            newDoc.words.isEmpty ? 0 : globalWordIndex(newDoc, segment, 0));
         _scrollAnchor = segment;
       });
     }
@@ -1167,9 +1211,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       _activeLang = next;
       _blocks = blocks;
       _doc = newDoc;
-      _cursorIdx = newDoc.words.isEmpty
+      _setCursorUnstamped(newDoc.words.isEmpty
           ? 0
-          : globalWordIndex(newDoc, currentSegment, 0);
+          : globalWordIndex(newDoc, currentSegment, 0));
       _scrollAnchor = currentSegment;
     });
     if (next == null && _translationOnlyActive) {
@@ -1247,13 +1291,13 @@ class _ReaderScreenState extends State<ReaderScreen>
       _doc = doc;
       _projStarts = starts;
       if (doc.words.isEmpty || blocks.isEmpty) {
-        _cursorIdx = 0;
+        _setCursorUnstamped(0);
         return;
       }
       final seg = at.segment.clamp(0, blocks.length - 1);
       final shown = _shownStarts(seg);
-      _cursorIdx = globalWordIndex(doc, seg,
-          shown.isEmpty ? 0 : shown[at.sentence.clamp(0, shown.length - 1)]);
+      _setCursorUnstamped(globalWordIndex(doc, seg,
+          shown.isEmpty ? 0 : shown[at.sentence.clamp(0, shown.length - 1)]));
       _scrollAnchor = seg;
       _recenterGen++;
       _lastFollowedSegment = -1;
@@ -1873,7 +1917,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final p = widget.player;
     if (p == null || !p.playing) return false;
     if (!anyWork && !_isThisWorkOrVersion(p.current?.id)) return false;
-    unawaited(p.toggle().catchError((Object _) {}).then((_) {
+    unawaited(p.pause().catchError((Object _) {}).then((_) {
       if (!mounted) return;
       if (!p.playing) return start();
       ScaffoldMessenger.of(context)
@@ -1896,6 +1940,9 @@ class _ReaderScreenState extends State<ReaderScreen>
     final changedWork = turn.id != _lastTurn?.id;
     final started = turn.playing && turn != _lastTurn;
     _lastTurn = turn;
+    if (changedWork) {
+      _syncMiniPlayerSuppression();
+    }
     if (changedWork && p.current != null && p.current!.id != widget.work.id) {
       unawaited(_syncVersionFollow(p.current, attachIfPlaying: started));
     }
@@ -2441,24 +2488,56 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _toggleSpeakTranslation() =>
       setState(() => _speakTranslation = !_speakTranslation);
 
-  // ───── playback (donor step: 60000/wpm × pacing, then advance) ─────
+  // ───── playback (monotonic Ticker deadline scheduling) ─────
 
-  void _step() {
-    _timer?.cancel();
+  double _pacingAt(core.TokenizedDocument doc, int idx) =>
+      idx >= 0 && idx < doc.pacing.length ? doc.pacing[idx] : 1.0;
+
+  void _startRsvpTicker() {
+    _rsvpTicker ??= createTicker(_onRsvpTick);
+    _rsvpTicker!.stop();
+    final doc = _doc;
+    if (!_playing || doc == null || doc.words.isEmpty) {
+      _rsvpSchedule.stop();
+      return;
+    }
+    _rsvpSchedule.start(wpm: _wpm, pacing: _pacingAt(doc, _wordIdx));
+    _rsvpTicker!.start();
+  }
+
+  void _repaceRsvpTicker() {
     final doc = _doc;
     if (!_playing || doc == null || doc.words.isEmpty) return;
-    final pacing =
-        _wordIdx < doc.pacing.length ? doc.pacing[_wordIdx] : 1.0;
-    _timer = Timer(Duration(milliseconds: msPerWord(_wpm, pacing)), () {
-      if (!_playing || !mounted) return;
-      if (_wordIdx >= doc.words.length - 1) {
-        setState(() => _playing = false);
-        unawaited(_savePosition().catchError((_) {}));
-        return;
+    _rsvpSchedule.repace(wpm: _wpm, pacing: _pacingAt(doc, _wordIdx));
+  }
+
+  void _onRsvpTick(Duration elapsed) {
+    final doc = _doc;
+    if (!_playing || !mounted || doc == null || doc.words.isEmpty) {
+      _rsvpSchedule.stop();
+      _rsvpTicker?.stop();
+      return;
+    }
+    final result = _rsvpSchedule.tick(
+      elapsedUs: elapsed.inMicroseconds,
+      wordIdx: _wordIdx,
+      wordCount: doc.words.length,
+      wpm: _wpm,
+      pacingAt: (i) => _pacingAt(doc, i),
+    );
+    if (result.wordIdx != _wordIdx) {
+      _wordIdx = result.wordIdx;
+      // In RSVP mode the word stage updates inside its own RepaintBoundary
+      // via _rsvpCursor without rebuilding the entire ReaderScreen scaffold.
+      if (_mode != ReaderMode.rsvp) {
+        setState(() {});
       }
-      setState(() => _wordIdx++);
-      _step();
-    });
+    }
+    if (result.reachedEnd) {
+      _rsvpTicker?.stop();
+      setState(() => _playing = false);
+      unawaited(_savePosition().catchError((_) {}));
+    }
   }
 
   void _play() {
@@ -2475,11 +2554,12 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (_wordIdx >= doc.words.length - 1) _wordIdx = 0; // donor toggle
       _playing = true;
     });
-    _step();
+    _startRsvpTicker();
   }
 
   void _pause() {
-    _timer?.cancel();
+    _rsvpSchedule.stop();
+    _rsvpTicker?.stop();
     if (!_playing) return;
     setState(() => _playing = false);
     unawaited(_savePosition().catchError((_) {}));
@@ -2489,12 +2569,13 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _seekBy(int delta) {
     final doc = _doc;
     if (doc == null || doc.words.isEmpty) return;
-    _timer?.cancel();
+    _rsvpSchedule.stop();
+    _rsvpTicker?.stop();
     unawaited(_stopSpeak()); // a manual seek takes the cursor back by hand
     _detachAudioFollow(); // Campaign 9 Phase 7: the user's hand always wins
     setState(() =>
         _wordIdx = (_wordIdx + delta).clamp(0, doc.words.length - 1));
-    if (_playing) _step();
+    if (_playing) _startRsvpTicker();
   }
 
   /// The words of [_doc] inside this text's links: global word index to
@@ -2609,6 +2690,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           lookupDefinition: widget.lookupDefinition,
           createSpeechAudioQueue: widget.createSpeechAudioQueue,
           createSpeechTempFiles: widget.createSpeechTempFiles,
+          player: widget.player,
           translation: widget.translation,
           openLink: widget.openLink,
           fetcher: widget.fetcher,
@@ -2666,7 +2748,8 @@ class _ReaderScreenState extends State<ReaderScreen>
       unawaited(_openLinkSheet(link));
       return;
     }
-    _timer?.cancel();
+    _rsvpSchedule.stop();
+    _rsvpTicker?.stop();
     unawaited(_stopSpeak());
     // On Page a tapped word is seek + follow (1.5.5, 1.5.8): while this
     // work is in the player, the audio goes to that word's own stamp and
@@ -2717,7 +2800,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     _detachAudioFollow(); // Campaign 9 Phase 7: the user's hand always wins
     setState(() => _wordIdx = globalIdx.clamp(0, doc.words.length - 1));
-    if (_playing) _step();
+    if (_playing) _startRsvpTicker();
   }
 
   /// Campaign 9 Phase 6: the mode picker's own handler, replacing the old
@@ -3006,16 +3089,21 @@ class _ReaderScreenState extends State<ReaderScreen>
   /// pauses it, with the speed control beside it. A text is read aloud,
   /// the same as the bar's Read aloud. RSVP's own controls hold its pacer.
   Widget? _playButton({required bool fab}) {
+    final hostShowingBar = _miniHost?.isBarShowing ?? false;
     if (!_canListen) {
       if (!fab) return null;
+      // Distinct voice signifier (never a bare Play triangle that looks like
+      // a podcast transport button).
       final readAloud = FloatingActionButton(
         key: const Key('reader-play'),
         tooltip: _speaking ? 'Stop reading' : 'Read aloud',
         onPressed: _toggleSpeak,
-        child: Icon(_speaking ? Icons.pause : Icons.play_arrow),
+        child: Icon(_speaking
+            ? Icons.stop_circle_outlined
+            : Icons.record_voice_over_outlined),
       );
       final player = widget.player;
-      if (player == null) return readAloud;
+      if (player == null || hostShowingBar) return readAloud;
       // The same shared speed as listening (1.5.8).
       return Column(
         mainAxisSize: MainAxisSize.min,
@@ -3030,9 +3118,9 @@ class _ReaderScreenState extends State<ReaderScreen>
     return ListenableBuilder(
       listenable: player,
       builder: (context, _) {
-        // The bar's Play is this episode's one Play; the speed is there
-        // too.
-        if (_barHoldsListen) return const SizedBox.shrink();
+        // The bar's Play is this episode's one Play; while Read Aloud is
+        // speaking, hide Listen from here so no competing button appears.
+        if (_barHoldsListen || _speaking) return const SizedBox.shrink();
         // Pause only where no bar holds it, and only while the page
         // follows; otherwise this starts the voice at the cursor.
         final listening = _isThisWorkOrVersion(player.current?.id) &&
@@ -3059,16 +3147,18 @@ class _ReaderScreenState extends State<ReaderScreen>
               onPressed: onPressed,
               icon: icon);
         }
+        final fabButton = FloatingActionButton(
+            key: const Key('reader-play'),
+            tooltip: tooltip,
+            onPressed: onPressed,
+            child: icon);
+        if (_miniHost?.isBarShowing ?? false) return fabButton;
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             _speedControl(player),
             const SizedBox(height: 8),
-            FloatingActionButton(
-                key: const Key('reader-play'),
-                tooltip: tooltip,
-                onPressed: onPressed,
-                child: icon),
+            fabButton,
           ],
         );
       },
@@ -3474,8 +3564,9 @@ class _ReaderScreenState extends State<ReaderScreen>
           if (_mode == ReaderMode.rsvp || _canListen)
             OhBarAction(
               key: const Key('speak-toggle'),
-              icon: _speaking ? Icons.stop_circle_outlined
-                  : Icons.volume_up_outlined,
+              icon: _speaking
+                  ? Icons.stop_circle_outlined
+                  : Icons.record_voice_over_outlined,
               label: _speaking ? 'Stop' : 'Read aloud',
               onPressed: doc == null ? null : _toggleSpeak,
             ),
@@ -3812,9 +3903,15 @@ class _ReaderScreenState extends State<ReaderScreen>
               // is also how it reaches the word ledger now (sentinels
               // stand for whole segments — nothing wordy to look up
               // there).
-              onLongPress: doc.segments.containsKey(_wordIdx)
-                  ? null
-                  : () => _openDefinitionSheet(doc.words[_wordIdx], _wordIdx),
+              onLongPress: () {
+                final idx = _wordIdx;
+                if (idx < 0 ||
+                    idx >= doc.words.length ||
+                    doc.segments.containsKey(idx)) {
+                  return;
+                }
+                _openDefinitionSheet(doc.words[idx], idx);
+              },
               onTapUp: (details) {
                 final width = context.size?.width ?? 1;
                 final dx = details.localPosition.dx;
@@ -3832,11 +3929,31 @@ class _ReaderScreenState extends State<ReaderScreen>
                   // The guide + ticks are classic mode only (donor
                   // index.html: `guide.style.display=isC?"":"none"`).
                   if (!_parafoveal) ..._rsvpGuide(),
-                  Center(
-                      child: _parafoveal
-                          ? _parafovealRow(doc)
-                          : _rsvpWord(doc)),
-                  ?_rsvpTranslation(),
+                  RepaintBoundary(
+                    key: const Key('rsvp-stage'),
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _rsvpCursor,
+                      builder: (context, rawIdx, _) {
+                        final idx = rawIdx.clamp(0, doc.words.length - 1);
+                        return Center(
+                          child: _parafoveal
+                              ? _parafovealRow(doc, idx)
+                              : _rsvpWord(doc, idx),
+                        );
+                      },
+                    ),
+                  ),
+                  if (_interlinear)
+                    Positioned(
+                      left: 24,
+                      right: 24,
+                      bottom: 72,
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _rsvpCursor,
+                        builder: (context, _, _) =>
+                            _rsvpTranslation() ?? const SizedBox.shrink(),
+                      ),
+                    ),
                   Positioned(
                       left: 0,
                       right: 0,
@@ -3860,23 +3977,18 @@ class _ReaderScreenState extends State<ReaderScreen>
     final translated = _translationOfCursorSentence();
     if (translated == null) return null;
     final theme = Theme.of(context);
-    return Positioned(
-      left: 24,
-      right: 24,
-      bottom: 72,
-      child: Text(translated,
-          key: const Key('rsvp-translation'),
-          textAlign: TextAlign.center,
-          maxLines: 4,
-          overflow: TextOverflow.ellipsis,
-          textDirection:
-              isRightToLeft(_activeTranslationLang) ? TextDirection.rtl : null,
-          style: theme.textTheme.bodyLarge?.copyWith(
-              fontFamily: readerTypefaceFontFamily(ReaderTypeface.lora),
-              package: kReaderFontPackage,
-              fontStyle: FontStyle.italic,
-              color: theme.colorScheme.onSurfaceVariant)),
-    );
+    return Text(translated,
+        key: const Key('rsvp-translation'),
+        textAlign: TextAlign.center,
+        maxLines: 4,
+        overflow: TextOverflow.ellipsis,
+        textDirection:
+            isRightToLeft(_activeTranslationLang) ? TextDirection.rtl : null,
+        style: theme.textTheme.bodyLarge?.copyWith(
+            fontFamily: readerTypefaceFontFamily(ReaderTypeface.lora),
+            package: kReaderFontPackage,
+            fontStyle: FontStyle.italic,
+            color: theme.colorScheme.onSurfaceVariant));
   }
 
   /// The classic-mode guide line + tick marks (donor index.html:177-179,
@@ -3943,17 +4055,20 @@ class _ReaderScreenState extends State<ReaderScreen>
         ),
       ];
 
-  Widget _rsvpWord(core.TokenizedDocument doc) {
-    final word = doc.words[_wordIdx];
-    final style = Theme.of(context)
+  Widget _rsvpWord(core.TokenizedDocument doc, int wordIdx) {
+    final word = doc.words[wordIdx];
+    final baseStyle = Theme.of(context)
         .textTheme
         .displaySmall
-        ?.copyWith(fontWeight: FontWeight.w600);
-    if (doc.segments.containsKey(_wordIdx)) {
+        ?.copyWith(
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        );
+    if (doc.segments.containsKey(wordIdx)) {
       // A sentinel ([code]/[table]/[figure]) stands in for its segment.
       return Text(word,
           key: const Key('rsvp-sentinel'),
-          style: style?.copyWith(
+          style: baseStyle?.copyWith(
               fontStyle: FontStyle.italic,
               color: Theme.of(context).colorScheme.secondary));
     }
@@ -3961,41 +4076,109 @@ class _ReaderScreenState extends State<ReaderScreen>
     final pivot = orp < word.length ? word[orp] : '';
     final before = word.substring(0, orp);
     final after = orp < word.length ? word.substring(orp + 1) : '';
-    // The ORP anchor fix (Campaign 4 Phase 2, donor index.html:2662-2666):
-    // the before-pivot span reserves a MINIMUM width (orpBeforeReserve) so
-    // two words sharing an ORP bucket (see orpIndex) render with the same
-    // before-span width regardless of their actual glyphs — the jitter
-    // fix [orpBeforeReserve]'s own doc comment is honest about, no more.
-    final fontSize = style?.fontSize ?? 34;
-    final charWidth = fontSize * 0.6;
-    final reserve = orpBeforeReserve(word, charWidth);
-    // A roomy stage (proposal-2 §12): the word floats in generous
-    // whitespace. The face is the theme's display Lora; the pivot keeps the
-    // original hearth red (kPivotColor), both pinned by reader_print_test.
+    final baseFontSize = baseStyle?.fontSize ?? 34;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+
+    // Pin the ORP pivot strictly to the horizontal center of the viewport so
+    // the eye never chases horizontal jitter between short and long words, and
+    // lock baseline height via StrutStyle so ascenders/descenders never bounce.
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(minWidth: reserve),
-              child: Text(before,
-                  key: const Key('rsvp-bef'),
-                  textAlign: TextAlign.right,
-                  style: style),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxWidth = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : 320.0;
+          var fontSize = baseFontSize;
+          var charWidth = fontSize * 0.6;
+          var reserve = orpBeforeReserve(word, charWidth);
+          var style = baseStyle;
+
+          double measureWidth(String text, TextStyle? s) {
+            if (text.isEmpty) return 0;
+            final painter = TextPainter(
+              text: TextSpan(text: text, style: s),
+              textDirection: textDirection,
+              textScaler: textScaler,
+              maxLines: 1,
+            )..layout();
+            final w = painter.width;
+            painter.dispose();
+            return w;
+          }
+
+          final halfAvailable = math.max(1.0, (maxWidth - charWidth) / 2);
+          final beforeNeed = math.max(reserve, measureWidth(before, style));
+          final afterNeed = measureWidth(after, style);
+          final widestHalf = math.max(beforeNeed, afterNeed);
+          if (widestHalf > halfAvailable) {
+            final scale = (halfAvailable / widestHalf).clamp(0.35, 1.0);
+            fontSize = baseFontSize * scale;
+            charWidth = fontSize * 0.6;
+            reserve = orpBeforeReserve(word, charWidth);
+            style = baseStyle?.copyWith(fontSize: fontSize);
+          }
+
+          final strut = StrutStyle(
+            fontSize: fontSize,
+            height: 1.25,
+            forceStrutHeight: true,
+          );
+          return SizedBox(
+            width: maxWidth,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minWidth: reserve),
+                      child: Text(
+                        before,
+                        key: const Key('rsvp-bef'),
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.visible,
+                        strutStyle: strut,
+                        style: style,
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: charWidth,
+                  child: Text(
+                    pivot,
+                    key: const Key('rsvp-piv'),
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    softWrap: false,
+                    strutStyle: strut,
+                    style: style?.copyWith(color: kPivotColor),
+                  ),
+                ),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      after,
+                      key: const Key('rsvp-aft'),
+                      textAlign: TextAlign.left,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.visible,
+                      strutStyle: strut,
+                      style: style,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            SizedBox(
-              width: charWidth,
-              child: Text(pivot,
-                  key: const Key('rsvp-piv'),
-                  textAlign: TextAlign.center,
-                  style: style?.copyWith(color: kPivotColor)),
-            ),
-            Text(after, key: const Key('rsvp-aft'), style: style),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -4003,10 +4186,9 @@ class _ReaderScreenState extends State<ReaderScreen>
   /// Parafoveal mode (Campaign 4 Phase 2, donor "ticker" — renamed to
   /// avoid colliding with this app's own RSVP test vocabulary): the focus
   /// word's neighbors stay visible, faded by a Gaussian opacity falloff
-  /// (donor index.html:2674-2699). Reuses `_wordIdx`/`_step()` wholesale —
-  /// no separate cursor or dwell logic, so punctuation-pause lengthening
-  /// comes free.
-  Widget _parafovealRow(core.TokenizedDocument doc) {
+  /// (donor index.html:2674-2699). Reuses the shared cursor and pacing
+  /// wholesale so punctuation-pause lengthening comes free.
+  Widget _parafovealRow(core.TokenizedDocument doc, int wordIdx) {
     final theme = Theme.of(context);
     final style =
         theme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.w600);
@@ -4019,7 +4201,7 @@ class _ReaderScreenState extends State<ReaderScreen>
         );
 
     Widget neighbor(int d) {
-      final wi = _wordIdx + d;
+      final wi = wordIdx + d;
       if (wi < 0 || wi >= doc.words.length) {
         return const SizedBox.shrink();
       }
@@ -4054,9 +4236,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       for (var d = 1; d <= _parafovealWinSize; d++) neighbor(d)
     ];
 
-    final word = doc.words[_wordIdx];
+    final word = doc.words[wordIdx];
     Widget center;
-    if (doc.segments.containsKey(_wordIdx)) {
+    if (doc.segments.containsKey(wordIdx)) {
       center = Text(word,
           key: const Key('parafoveal-center'),
           style: style?.copyWith(
@@ -4102,7 +4284,10 @@ class _ReaderScreenState extends State<ReaderScreen>
             divisions: 28,
             value: _wpm,
             label: '${_wpm.round()} wpm',
-            onChanged: (v) => setState(() => _wpm = v),
+            onChanged: (v) {
+              setState(() => _wpm = v);
+              if (_playing) _repaceRsvpTicker();
+            },
             onChangeEnd: (_) => unawaited(_rememberSession()),
           ),
           Text('${_wpm.round()} wpm',
@@ -4146,8 +4331,10 @@ class _ReaderScreenState extends State<ReaderScreen>
                 label: Text(_playing ? 'Pause' : 'Start'),
               ),
               ?_playButton(fab: false),
-              // The shared speed, for listening and reading aloud alike.
-              if (widget.player != null) _speedControl(widget.player!),
+              // The shared speed, for listening and reading aloud alike
+              // (omitted when the floating mini player bar already shows it).
+              if (widget.player != null && !(_miniHost?.isBarShowing ?? false))
+                _speedControl(widget.player!),
               // A state control named by a word (audit rank 3; jargon
               // ruling: "parafoveal" is the field's term, not a household
               // one): on shows the neighbouring words, faded, beside the

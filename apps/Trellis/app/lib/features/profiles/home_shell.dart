@@ -156,21 +156,38 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool get _tabCanPop => _tabNavigator(_tab)?.canPop() ?? false;
 
   /// Shows [tab]. Re-tapping the active tab always returns to its root.
-  /// Switching to Latest (All Episodes) or Queue always pops back to the
-  /// top-level list so a stale single-show detail page never intercepts it.
-  /// Switching to Subs pops any open single-show detail page back to the
-  /// Subscriptions list while preserving an in-progress Subscribe flow.
+  /// Leaving or entering Queue always resets Queue's nested stack to its
+  /// root so an episode or show page can never remain highlighted under the
+  /// Queue tab. Switching to Latest resets Latest to All Episodes; switching
+  /// to Subs pops any open single-show detail page while preserving an
+  /// in-progress Subscribe flow.
   void _selectTab(int tab) {
     if (tab == _tab) {
-      _popTabToRoot(tab);
+      if (tab == _latestTab || tab == _queueTab) {
+        _resetTabToRoot(tab);
+      } else {
+        _popTabToRoot(tab);
+      }
       return;
     }
+    if (_tab == _queueTab) {
+      _resetTabToRoot(_queueTab);
+    }
     if (tab == _latestTab || tab == _queueTab) {
-      _popTabToRoot(tab);
+      _resetTabToRoot(tab);
     } else if (tab == _subscriptionsTab) {
       _popFeedDetail(tab);
     }
     _goToTab(tab);
+  }
+
+  /// Unconditionally resets [tab] back to its root route, clearing pushed
+  /// episode/show pages even if a child screen holds a temporary PopScope
+  /// (such as multi-select mode).
+  void _resetTabToRoot(int tab) {
+    final nav = _tabNavigator(tab);
+    if (nav == null) return;
+    nav.popUntil((r) => r.isFirst);
   }
 
   void _popFeedDetail(int tab) {
@@ -427,12 +444,24 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     return (work: work, row: row);
   }
 
-  /// A work's page, as Latest or the Library opens it.
+  /// A work's page, as Latest or the Library opens it. Opening an episode
+  /// from the mini player, Now Playing, or the home widget while on Queue
+  /// switches to Latest so an episode page never sits under a highlighted
+  /// Queue tab.
   Future<void> _openWork(int workId) async {
     final found = await _ownWork(workId);
     if (found == null || !mounted) return;
+    final overRoot = _host?.routes.pageOverRoot ?? false;
+    BuildContext targetContext = _pageContext;
+    if (!overRoot && _tab == _queueTab) {
+      _resetTabToRoot(_queueTab);
+      _resetTabToRoot(_latestTab);
+      _goToTab(_latestTab);
+      targetContext = _tabNavigators[_latestTab].currentContext ?? context;
+    }
+    if (!targetContext.mounted) return;
     await _workDoors.open(
-        _pageContext, (work: found.work, episode: found.row?.episode),
+        targetContext, (work: found.work, episode: found.row?.episode),
         showTitle: found.row?.feedTitle);
     if (mounted) setState(() => _latestChanges++);
   }
@@ -888,10 +917,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   /// rather than stacking a second copy over the shell.
   void _openQueue() {
     // From the reader, the Queue tab is under it; from a page in the
-    // Queue tab, its root is the queue.
+    // Queue tab, its root is the queue. Reset before switching so the tab
+    // epoch refreshes the root list cleanly.
     Navigator.of(context).popUntil((r) => r.isFirst);
+    _resetTabToRoot(_queueTab);
     if (_tab != _queueTab) _goToTab(_queueTab);
-    _popTabToRoot(_queueTab);
   }
 
   /// The episode actions and reader seams every list of works shares, so
@@ -909,20 +939,39 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   );
 
   /// The work page's "From …" for the Queue, the Library and History.
-  Future<void> _openShow(BuildContext context, Feed feed) =>
-      Navigator.of(context).push<void>(MaterialPageRoute(
-          settings: const RouteSettings(name: FeedDetailScreen.routeName),
-          builder: (_) => FeedDetailScreen(
-                db: widget.db,
-                repository: _repository,
-                feed: feed,
-                playerController: _player,
-                downloadCoordinator: _downloadCoordinator,
-                dspCoordinator: _dspCoordinator,
-                localMlAvailable: widget.services.localMlAvailable,
-                readerDoors: _readerDoors,
-                transcriber: _coordinator,
-              )));
+  /// Opening a show page while on the Queue tab moves to Subs and resets
+  /// Queue to its root so a show's episodes page never appears with the
+  /// Queue tab highlighted.
+  Future<void> _openShow(BuildContext callerContext, Feed feed) async {
+    NavigatorState? targetNav;
+    final overRoot = _host?.routes.pageOverRoot ?? false;
+    if (!overRoot && _tab == _queueTab) {
+      _resetTabToRoot(_queueTab);
+      _popFeedDetail(_subscriptionsTab);
+      _goToTab(_subscriptionsTab);
+      if (_tabNavigator(_subscriptionsTab) == null) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+      }
+      targetNav = _tabNavigator(_subscriptionsTab);
+    }
+    targetNav ??= callerContext.mounted
+        ? Navigator.of(callerContext)
+        : Navigator.of(_pageContext);
+    await targetNav.push<void>(MaterialPageRoute(
+        settings: const RouteSettings(name: FeedDetailScreen.routeName),
+        builder: (_) => FeedDetailScreen(
+              db: widget.db,
+              repository: _repository,
+              feed: feed,
+              playerController: _player,
+              downloadCoordinator: _downloadCoordinator,
+              dspCoordinator: _dspCoordinator,
+              localMlAvailable: widget.services.localMlAvailable,
+              readerDoors: _readerDoors,
+              transcriber: _coordinator,
+            )));
+  }
 
   ReaderDoors get _readerDoors => ReaderDoors(
         tts: widget.services.tts,

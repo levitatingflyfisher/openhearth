@@ -1052,6 +1052,13 @@ class PlayerController extends ChangeNotifier {
     if (!playing) await toggle();
   }
 
+  /// Idempotent Pause: pauses active playback without ever accidentally
+  /// resuming an already-paused player if called twice.
+  Future<void> pause() async {
+    if (!playing) return;
+    await toggle();
+  }
+
   Future<void> toggle() async {
     final p = _player;
     if (p == null) {
