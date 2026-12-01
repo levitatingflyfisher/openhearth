@@ -31,6 +31,8 @@ import '../shared/capped_body.dart';
 /// RFC 5005 "Fetch older episodes" action sits at the foot when the feed
 /// offers an archive.
 class FeedDetailScreen extends StatefulWidget {
+  static const routeName = 'feed-detail';
+
   final AppDatabase db;
   final FeedsRepository repository;
   final Feed feed;

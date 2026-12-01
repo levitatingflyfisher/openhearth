@@ -3,7 +3,7 @@
 /// it is available synchronously without a platform channel round-trip.
 library;
 
-const appVersion = '1.6.20';
+const appVersion = '1.6.21';
 
 /// Standard desktop Firefox User-Agent sent on every native fetch so
 /// requests blend into ordinary browser traffic instead of leaking app

@@ -38,6 +38,9 @@ class TrellisAudioHandler extends BaseAudioHandler implements PlaybackSession {
   Future<void> Function()? onNextEpisode;
   Future<void> Function()? onPreviousEpisode;
 
+  /// Fallback when Play arrives after the engine detached or went idle.
+  Future<void> Function()? onPlayWhenDetached;
+
   SessionClient? _client;
   Timer? _holdSeek;
   int _clicks = 0;
@@ -166,7 +169,18 @@ class TrellisAudioHandler extends BaseAudioHandler implements PlaybackSession {
   }
 
   @override
-  Future<void> play() async => _client?.play();
+  Future<void> play() async {
+    final client = _client;
+    if (client == null ||
+        playbackState.value.processingState == AudioProcessingState.idle) {
+      final fallback = onPlayWhenDetached;
+      if (fallback != null) {
+        await fallback();
+        return;
+      }
+    }
+    await client?.play();
+  }
 
   @override
   Future<void> pause() async => _client?.pause();

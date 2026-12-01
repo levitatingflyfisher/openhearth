@@ -59,31 +59,25 @@ void main() {
     expect(seen.last, 0.8);
   });
 
-  testWidgets('a tap opens a plain list of presets, the current one checked; '
-      'one tap sets it', (tester) async {
+  testWidgets('a tap opens the calm speed stepper and slider sheet',
+      (tester) async {
     final seen = await pump(tester, 1.25);
     await tester.tap(find.byKey(const Key('speed')));
     await tester.pumpAndSettle();
-    expect(speedPresets, [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0]);
-    for (final p in speedPresets) {
-      expect(find.byKey(Key('speed-preset-$p')), findsOneWidget);
-    }
-    expect(find.byKey(const Key('speed-wheel')), findsNothing);
-    expect(
-        find.descendant(
-            of: find.byKey(const Key('speed-preset-1.25')),
-            matching: find.byIcon(Icons.check)),
-        findsOneWidget);
-    expect(find.byIcon(Icons.check), findsOneWidget);
-    await tester.tap(find.byKey(const Key('speed-preset-3.0')));
+    expect(find.byKey(const Key('speed-sheet')), findsOneWidget);
+    expect(find.byKey(const Key('speed-slider')), findsOneWidget);
+    expect(find.byKey(const Key('speed-sheet-value')), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
+    await tester.tap(find.byKey(const Key('speed-step-up')));
     await tester.pumpAndSettle();
-    expect(seen.last, 3.0);
-    expect(find.byKey(const Key('speed-preset-3.0')), findsNothing);
+    expect(seen.last, 1.35);
+    await tester.tap(find.byKey(const Key('speed-step-down')));
+    await tester.pumpAndSettle();
+    expect(seen.last, 1.25);
+    Navigator.of(tester.element(find.byKey(const Key('speed-sheet')))).pop();
+    await tester.pumpAndSettle();
   });
 
-  // 1.5.6: the mini player sits below the Navigator (MaterialApp.builder),
-  // so a sheet's barrier never covers its speed button, and each tap
-  // stacked another sheet.
   testWidgets('tapping the mini player\'s speed twice opens one sheet',
       (tester) async {
     final nav = GlobalKey<NavigatorState>();
@@ -107,15 +101,13 @@ void main() {
     await tester.tap(find.byKey(const Key('bar-speed')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('speed-sheet')), findsOneWidget);
-    // Closed, it opens again.
-    await tester.tap(find.byKey(const Key('speed-preset-2.0')));
+    nav.currentState!.pop();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('speed-sheet')), findsNothing);
     await tester.tap(find.byKey(const Key('bar-speed')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('speed-sheet')), findsOneWidget);
-    // Closed again, so the app-wide guard doesn't leak into later tests.
-    await tester.tap(find.byKey(const Key('speed-preset-1.0')));
+    nav.currentState!.pop();
     await tester.pumpAndSettle();
   });
 }

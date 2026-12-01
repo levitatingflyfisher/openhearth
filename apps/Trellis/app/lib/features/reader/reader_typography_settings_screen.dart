@@ -91,6 +91,28 @@ class _ReaderTypographySettingsScreenState
                   onChanged: (v) => _apply(_t.copyWith(maxTextWidth: v)),
                 ),
                 _paragraphSpacingStepper(),
+                const Divider(height: 24),
+                SwitchListTile(
+                  key: const Key('eink-mode-toggle'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('E-Ink mode'),
+                  subtitle: const Text(
+                    'Pure black and white with zero animations for e-readers.',
+                  ),
+                  value: _t.eInkMode,
+                  onChanged: (on) => _apply(_t.copyWith(eInkMode: on)),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  key: const Key('tap-zone-toggle'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tap zones to turn pages'),
+                  subtitle: const Text(
+                    'Tap the left or right edge in Page mode to jump a screen.',
+                  ),
+                  value: _t.tapZonePagination,
+                  onChanged: (on) => _apply(_t.copyWith(tapZonePagination: on)),
+                ),
                 const SizedBox(height: 24),
                 // The field's real terms, kept here in the detail view with
                 // a line each (operator jargon ruling); the reader itself

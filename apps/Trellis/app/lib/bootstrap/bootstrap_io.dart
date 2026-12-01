@@ -174,14 +174,17 @@ void bindHeadsetKeys(Future<HeadsetKeys> Function() read) {
 
 /// Hands the media session the player that runs the queue (the shell's,
 /// made after the session starts), so the two episode keys do something.
-void bindEpisodeKeys(
-    {required Future<void> Function() next,
-    required Future<void> Function() previous}) {
+void bindEpisodeKeys({
+  required Future<void> Function() next,
+  required Future<void> Function() previous,
+  Future<void> Function()? onPlay,
+}) {
   final session = _playbackSession;
   if (session is! TrellisAudioHandler) return;
   session
     ..onNextEpisode = next
-    ..onPreviousEpisode = previous;
+    ..onPreviousEpisode = previous
+    ..onPlayWhenDetached = onPlay;
 }
 
 /// Lets go of [next] and its pair, unless a newer shell has already bound
@@ -192,7 +195,8 @@ void releaseEpisodeKeys(Future<void> Function() next) {
   if (session is! TrellisAudioHandler || session.onNextEpisode != next) return;
   session
     ..onNextEpisode = null
-    ..onPreviousEpisode = null;
+    ..onPreviousEpisode = null
+    ..onPlayWhenDetached = null;
 }
 
 Future<void> initAudioBackground() async {

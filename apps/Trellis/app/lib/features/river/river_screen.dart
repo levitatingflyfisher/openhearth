@@ -191,6 +191,7 @@ class _RiverScreenState extends State<RiverScreen>
 
   Future<void> _openShow(BuildContext context, Feed feed) =>
       Navigator.of(context).push<void>(MaterialPageRoute(
+          settings: const RouteSettings(name: FeedDetailScreen.routeName),
           builder: (_) => FeedDetailScreen(
                 db: widget.db,
                 repository: widget.repository,

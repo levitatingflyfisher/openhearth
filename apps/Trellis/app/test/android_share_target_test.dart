@@ -52,6 +52,7 @@ void main() {
       'text/markdown',
       'text/x-markdown',
       'text/html',
+      'message/rfc822',
       'application/epub+zip',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/pdf',
@@ -67,6 +68,7 @@ void main() {
       'text/markdown',
       'text/x-markdown',
       'text/html',
+      'message/rfc822',
       'application/epub+zip',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/pdf',
@@ -100,6 +102,7 @@ void main() {
       'text/markdown',
       'text/x-markdown',
       'text/plain',
+      'message/rfc822',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     ]) {
       expect(f, contains('android:mimeType="$mime"'), reason: mime);

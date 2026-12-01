@@ -48,6 +48,7 @@ import '../settings/reading_settings.dart';
 import 'recap_sheet.dart';
 import '../player/speed_control.dart';
 import 'speech/just_audio_speech_queue.dart';
+import 'speech/language_detect.dart';
 import 'speech/speech_audio_queue.dart';
 import 'speech/speech_engine.dart';
 import 'speech/speech_playback_pipeline.dart';
@@ -76,7 +77,7 @@ class ReaderNote {
   const ReaderNote(this.text, {this.action, this.onAction});
 }
 
-/// The hearth red — the heritage ORP pivot color carried from both donors,
+/// The hearth red, the original ORP pivot color carried from both donors,
 /// which is the fleet's own hearth500 (C1: from the tokens, not retyped).
 const Color kPivotColor = OhColors.hearth500;
 
@@ -336,6 +337,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   /// Page's last highlight, so RSVP then Page comes back to it.
   ReaderMode _pageMode = ReaderMode.scroll;
   int _scrollAnchor = 0; // segment the scroll view opens around
+  final ScrollController _scrollController = ScrollController();
 
   /// Campaign 4 Phase 2 follow-along: one [GlobalKey] per built segment
   /// tile, lazily populated by [_segmentTile] (only tiles the sliver has
@@ -773,6 +775,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     // its model, but keeps the run marker: the next open picks it up.
     _translationJob?.stop();
     _download?.cancel();
+    _scrollController.dispose();
     // Backstop save; the deterministic paths are pause/back/background. The
     // app may already be tearing this db down (tests do), hence best-effort.
     unawaited(_savePosition().catchError((_) {}));
@@ -1351,7 +1354,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final speakable = block.kind == core.SegmentKind.prose ||
         block.kind == core.SegmentKind.heading;
     if (!speakable || block.text.trim().isEmpty) return const [];
-    final source = _sourceSpeechLang;
+    final source = _sourceSpeechLang ?? detectTextLanguage(block.text);
     final target = _activeTranslationLang;
     String? translationOf(core.Segment original, List<core.Sentence> ss,
             int i) =>
@@ -1372,12 +1375,17 @@ class _ReaderScreenState extends State<ReaderScreen>
         final translated = translationOf(original, sentences, i);
         final said = say(translated ?? sentences[i].text);
         if (said.isEmpty) continue;
-        units.add(_SpeechUnit(
-            seg: seg,
-            from: i < starts.length ? starts[i] : 0,
-            to: i + 1 < starts.length ? starts[i + 1] : null,
-            text: said,
-            lang: translated != null ? target : source));
+        final unitLang = translated != null
+            ? target
+            : (source ?? detectTextLanguage(said));
+        for (final chunk in chunkForSpeech(said)) {
+          units.add(_SpeechUnit(
+              seg: seg,
+              from: i < starts.length ? starts[i] : 0,
+              to: i + 1 < starts.length ? starts[i + 1] : null,
+              text: chunk,
+              lang: unitLang));
+        }
       }
       return units;
     }
@@ -1390,20 +1398,25 @@ class _ReaderScreenState extends State<ReaderScreen>
       final to = i + 1 < sentences.length ? sentences[i + 1].firstWordIdx : null;
       final said = say(sentences[i].text);
       if (said.isNotEmpty) {
-        units.add(_SpeechUnit(
-            seg: seg, from: from, to: to, text: said, lang: source));
+        final unitLang = source ?? detectTextLanguage(said);
+        for (final chunk in chunkForSpeech(said)) {
+          units.add(_SpeechUnit(
+              seg: seg, from: from, to: to, text: chunk, lang: unitLang));
+        }
       }
       final translated =
           alsoTranslation ? translationOf(block, sentences, i) : null;
       final saidTranslated = translated == null ? '' : say(translated);
       if (saidTranslated.isNotEmpty) {
-        units.add(_SpeechUnit(
-            seg: seg,
-            from: from,
-            to: to,
-            text: saidTranslated,
-            lang: target,
-            sweep: false));
+        for (final chunk in chunkForSpeech(saidTranslated)) {
+          units.add(_SpeechUnit(
+              seg: seg,
+              from: from,
+              to: to,
+              text: chunk,
+              lang: target,
+              sweep: false));
+        }
       }
     }
     return units;
@@ -2693,6 +2706,7 @@ class _ReaderScreenState extends State<ReaderScreen>
       lookupDefinition: widget.lookupDefinition ?? (_) async => null,
       onKeep: () => _keepWord(token),
       onMakeCard: () => _makeCardFrom(wordIdx, cleaned),
+      onListenFromHere: () => _listenFromWord(wordIdx),
       onKeepNote: ctx == null
           ? null
           : () async {
@@ -2790,6 +2804,25 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   // ───── the study crown: read -> listen handoff ─────
+
+  /// Read-to-Listen handoff from any word/paragraph: jumps aligned podcast
+  /// audio when present, otherwise starts Read Aloud TTS from that paragraph.
+  Future<void> _listenFromWord(int wordIdx) async {
+    final doc = _doc;
+    if (doc == null || doc.words.isEmpty) return;
+    final clamped = wordIdx.clamp(0, doc.words.length - 1);
+    setState(() => _wordIdx = clamped);
+    await _savePosition(modality: _canListen ? 'read' : 'speak');
+    if (!mounted) return;
+    if (_canListen) {
+      await _listenFromHere();
+      return;
+    }
+    _pause();
+    await _stopSpeak();
+    if (!mounted) return;
+    _toggleSpeak();
+  }
 
   /// "Listen from here": hands the reading cursor's own segment/word to
   /// [ReaderScreen.player], which projects it to an audio time via the SAME
@@ -2906,8 +2939,9 @@ class _ReaderScreenState extends State<ReaderScreen>
           shape: const StadiumBorder(),
           child: SpeedControl(
               key: const Key('reader-speed'),
-              speed: player.speed,
-              onChanged: player.setSpeed),
+              speed: player.effectiveSpeed,
+              onChanged: player.setSpeed,
+              controller: player),
         ),
       );
 
@@ -3196,10 +3230,39 @@ class _ReaderScreenState extends State<ReaderScreen>
         ),
       );
 
+  ThemeData _eInkTheme(ThemeData base) {
+    final scheme = base.colorScheme.copyWith(
+      brightness: Brightness.light,
+      surface: Colors.white,
+      onSurface: Colors.black,
+      surfaceContainerHigh: Colors.white,
+      surfaceContainerHighest: Colors.white,
+      onSurfaceVariant: Colors.black,
+      outline: Colors.black,
+      outlineVariant: Colors.black,
+    );
+    return base.copyWith(
+      colorScheme: scheme,
+      scaffoldBackgroundColor: Colors.white,
+      canvasColor: Colors.white,
+      cardColor: Colors.white,
+      shadowColor: Colors.transparent,
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: Colors.transparent,
+      appBarTheme: const AppBarTheme(
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.black,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final doc = _doc;
-    return Scaffold(
+    final scaffold = Scaffold(
+      key: _typography.eInkMode ? const Key('reader-eink-scaffold') : null,
       // Scroll and Lines put Play where the thumb rests; RSVP's own
       // controls already hold its Play, and hold Listen beside it.
       floatingActionButton:
@@ -3454,6 +3517,10 @@ class _ReaderScreenState extends State<ReaderScreen>
         ],
       ),
     );
+    if (_typography.eInkMode) {
+      return Theme(data: _eInkTheme(Theme.of(context)), child: scaffold);
+    }
+    return scaffold;
   }
 
   /// "Back to audio" (1.5.8): shown only after the user's hand has taken
@@ -3763,7 +3830,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final reserve = orpBeforeReserve(word, charWidth);
     // A roomy stage (proposal-2 §12): the word floats in generous
     // whitespace. The face is the theme's display Lora; the pivot keeps the
-    // heritage hearth red (kPivotColor) — both pinned by reader_print_test.
+    // original hearth red (kPivotColor), both pinned by reader_print_test.
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
       child: FittedBox(
@@ -3964,6 +4031,23 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   // ───── Scroll ─────
 
+  void _pageTurn(int direction) {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final step = (pos.viewportDimension * 0.85).clamp(120.0, 2000.0);
+    final target = (pos.pixels + direction * step)
+        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if (_typography.eInkMode) {
+      _scrollController.jumpTo(target);
+    } else {
+      unawaited(_scrollController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      ));
+    }
+  }
+
   Widget _scrollBody(core.TokenizedDocument doc) {
     const centerKey = ValueKey('scroll-center');
     final blocks = _blocks!;
@@ -3981,11 +4065,12 @@ class _ReaderScreenState extends State<ReaderScreen>
     // The print measure (proposal-2 §12): on wide screens the page sets as
     // a centered column rather than sprawling wall to wall — 680dp unless
     // the profile's typography prefs (Campaign 4 Phase 1) say otherwise.
-    return Center(
+    final scrollView = Center(
       child: ConstrainedBox(
         key: const Key('print-column'),
         constraints: BoxConstraints(maxWidth: _typography.maxTextWidth),
         child: CustomScrollView(
+          controller: _scrollController,
           key: ValueKey('page-$_recenterGen'),
           center: centerKey,
           anchor: 0.15,
@@ -4008,6 +4093,39 @@ class _ReaderScreenState extends State<ReaderScreen>
           ],
         ),
       ),
+    );
+    if (!_typography.tapZonePagination) return scrollView;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final zoneWidth = (constraints.maxWidth * 0.22).clamp(48.0, 120.0);
+        return Stack(
+          children: [
+            scrollView,
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: zoneWidth,
+              child: GestureDetector(
+                key: const Key('reader-tap-prev'),
+                behavior: HitTestBehavior.translucent,
+                onTap: () => _pageTurn(-1),
+              ),
+            ),
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: zoneWidth,
+              child: GestureDetector(
+                key: const Key('reader-tap-next'),
+                behavior: HitTestBehavior.translucent,
+                onTap: () => _pageTurn(1),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -4121,9 +4239,13 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   void _followScrollTo(BuildContext ctx) {
     _followScrolling = true;
-    Scrollable.ensureVisible(ctx,
-            alignment: 0.3, duration: const Duration(milliseconds: 300))
-        .whenComplete(() => _followScrolling = false);
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.3,
+      duration: _typography.eInkMode
+          ? Duration.zero
+          : const Duration(milliseconds: 300),
+    ).whenComplete(() => _followScrolling = false);
   }
 
   /// The old transcript page's motion inside a segment: a segment can run

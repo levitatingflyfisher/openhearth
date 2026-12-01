@@ -265,8 +265,9 @@ class FeedsRepository {
     var feedUrl = url;
     final existing = await db.feedsDao.feedByAnyUrl(profileId, feedUrl);
     if (existing != null) {
-      return AlreadySubscribed(
-          existing.title.isEmpty ? existing.url : existing.title);
+      return AlreadySubscribed(existing.title.isEmpty
+          ? redactUrlSecrets(existing.url)
+          : existing.title);
     }
 
     final res = await client.fetchFeedConditional(feedUrl);
@@ -294,7 +295,8 @@ class FeedsRepository {
     if (moved != null && moved != feedUrl) {
       final there = await db.feedsDao.feedByAnyUrl(profileId, moved);
       if (there != null) {
-        return AlreadySubscribed(there.title.isEmpty ? there.url : there.title);
+        return AlreadySubscribed(
+            there.title.isEmpty ? redactUrlSecrets(there.url) : there.title);
       }
       feedUrl = moved;
     }

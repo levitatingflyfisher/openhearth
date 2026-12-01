@@ -77,13 +77,84 @@ KnownFeed? knownFeedOf(Uri url) {
       kind: KnownFeedKind.mastodon);
 }
 
-final _feedPathRe = RegExp(r'/(feed|rss|atom)(\.xml)?$', caseSensitive: false);
+final _feedPathRe = RegExp(r'/(feed|rss|atom)(\.xml)?/?$', caseSensitive: false);
 final _feedExtRe = RegExp(r'\.(rss|atom|xml)$', caseSensitive: false);
+final _privateFeedPathRe =
+    RegExp(r'/(feed|rss|podcast)/[^?#]*/private/[^/?#]+', caseSensitive: false);
 
-/// Whether [url] already reads as a feed address (`/feed`, `rss.xml`), so
-/// discovery has nothing to find.
-bool looksLikeFeedUrl(String url) =>
-    _feedPathRe.hasMatch(url) || _feedExtRe.hasMatch(url);
+const _secretQueryKeys = <String>{
+  'token',
+  'key',
+  'api_key',
+  'apikey',
+  'auth',
+  'secret',
+  'sig',
+  'signature',
+  'access_token',
+  'password',
+  'hash',
+};
+
+/// Whether [url] already reads as a feed address (`/feed`, `rss.xml`,
+/// `/feed?token=...`, or a Substack private feed `/feed/podcast/.../private/...`),
+/// so discovery has nothing to find and query auth tokens stay intact.
+bool looksLikeFeedUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  final path = uri?.path ?? url;
+  return _feedPathRe.hasMatch(path) ||
+      _feedExtRe.hasMatch(path) ||
+      _privateFeedPathRe.hasMatch(path);
+}
+
+/// Whether [url] carries private authentication credentials in its path or
+/// query string (such as a Substack paid subscriber RSS feed).
+bool isPrivateAuthenticatedFeedUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return false;
+  if (_privateFeedPathRe.hasMatch(uri.path)) return true;
+  for (final k in uri.queryParameters.keys) {
+    if (_secretQueryKeys.contains(k.toLowerCase())) return true;
+  }
+  return false;
+}
+
+/// Redacts auth tokens in query params or `/private/<token>` path segments
+/// before [rawUrl] is written to any log or user-visible error string.
+String redactUrlSecrets(String rawUrl) {
+  final uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null) return rawUrl;
+  var path = uri.path;
+  final segs = List<String>.of(uri.pathSegments);
+  var changed = false;
+  for (var i = 0; i < segs.length - 1; i++) {
+    if (segs[i].toLowerCase() == 'private' && segs[i + 1].isNotEmpty) {
+      segs[i + 1] = 'REDACTED';
+      changed = true;
+    }
+  }
+  if (changed) {
+    path = '/${segs.join('/')}';
+  }
+  if (uri.query.isEmpty && !changed) return rawUrl;
+  final params = <String, List<String>>{};
+  var queryChanged = false;
+  uri.queryParametersAll.forEach((k, values) {
+    if (_secretQueryKeys.contains(k.toLowerCase())) {
+      params[k] = const ['REDACTED'];
+      queryChanged = true;
+    } else {
+      params[k] = values;
+    }
+  });
+  if (!changed && !queryChanged) return rawUrl;
+  return uri
+      .replace(
+        path: path,
+        queryParameters: uri.query.isEmpty ? null : params,
+      )
+      .toString();
+}
 
 final _feedLinkRe = RegExp(
     '<link[^>]+type=["\']application/(rss|atom)\\+xml["\'][^>]*>',

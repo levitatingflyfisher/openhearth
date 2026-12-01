@@ -770,6 +770,7 @@ class _FeedsScreenState extends State<FeedsScreen> {
   Future<void> _openFeed(Feed feed) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
+        settings: const RouteSettings(name: FeedDetailScreen.routeName),
         builder: (_) => FeedDetailScreen(
           db: widget.db,
           repository: widget.repository,

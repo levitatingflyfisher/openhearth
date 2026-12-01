@@ -48,6 +48,7 @@ import '../reader/reader_doors.dart';
 import '../river/river_screen.dart';
 import '../search/search_screen.dart';
 import '../settings/settings_screen.dart';
+import '../stats/stats_screen.dart';
 import '../study/courses_screen.dart';
 import '../transcribe/transcribe_coordinator.dart';
 import '../works/work_open.dart';
@@ -154,13 +155,33 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   bool get _tabCanPop => _tabNavigator(_tab)?.canPop() ?? false;
 
-  /// Shows [tab]. A tap on the tab already in view goes back to its root.
+  /// Shows [tab]. Re-tapping the active tab always returns to its root.
+  /// Switching to Latest (All Episodes) or Queue always pops back to the
+  /// top-level list so a stale single-show detail page never intercepts it.
+  /// Switching to Subs pops any open single-show detail page back to the
+  /// Subscriptions list while preserving an in-progress Subscribe flow.
   void _selectTab(int tab) {
     if (tab == _tab) {
       _popTabToRoot(tab);
       return;
     }
+    if (tab == _latestTab || tab == _queueTab) {
+      _popTabToRoot(tab);
+    } else if (tab == _subscriptionsTab) {
+      _popFeedDetail(tab);
+    }
     _goToTab(tab);
+  }
+
+  void _popFeedDetail(int tab) {
+    final nav = _tabNavigator(tab);
+    if (nav == null) return;
+    nav.popUntil(
+      (r) =>
+          r.isFirst ||
+          r.settings.name != FeedDetailScreen.routeName ||
+          r.popDisposition == RoutePopDisposition.doNotPop,
+    );
   }
 
   void _goToTab(int tab) {
@@ -468,11 +489,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       // Play and Pause, never a toggle: the card may be a moment behind
       // the player, and a tap does what it showed.
       case WidgetActionKind.play:
-        // The bar closed since: bring the last-played work back first.
-        if (_player.current == null) {
-          await _player.rehydrateLastPlayed(evenIfClosed: true);
-        }
-        if (!_player.playing) await _player.toggle();
+        await _player.ensurePlaying();
       case WidgetActionKind.pause:
         if (_player.playing) await _player.toggle();
       case WidgetActionKind.back:
@@ -579,7 +596,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     unawaited(_resumeListenLine());
     WidgetsBinding.instance.addObserver(this);
     bindEpisodeKeys(
-        next: _player.nextEpisode, previous: _player.previousEpisode);
+      next: _player.nextEpisode,
+      previous: _player.previousEpisode,
+      onPlay: _player.ensurePlaying,
+    );
     // Campaign 9 Phase 2 ("resume after restart"): shows the mini bar
     // paused at wherever playback last was, before anything is tapped —
     // see PlayerController.rehydrateLastPlayed's own doc for why this is
@@ -769,6 +789,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         shareImage: kIsWeb ? null : shareEchoImage)));
   }
 
+  void _openStats() {
+    unawaited(_pushPage<void>(StatsScreen(
+      db: widget.db,
+      profile: widget.profile,
+    )));
+  }
+
   /// The player's Page door: the playing work's text in the reader, on
   /// Page, following the audio (1.5.5: one Page, not a separate view).
   Future<void> _openSyncedText() async {
@@ -869,6 +896,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   /// The work page's "From …" for the Queue, the Library and History.
   Future<void> _openShow(BuildContext context, Feed feed) =>
       Navigator.of(context).push<void>(MaterialPageRoute(
+          settings: const RouteSettings(name: FeedDetailScreen.routeName),
           builder: (_) => FeedDetailScreen(
                 db: widget.db,
                 repository: _repository,
@@ -1037,6 +1065,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
             onOpenBackup: _openBackup,
             onOpenJobs: _openJobs,
             onOpenEcho: _openEcho,
+            onOpenStats: _openStats,
             // A browser tab has no media session for a headset to drive.
             onOpenHeadsetKeys: kIsWeb ? null : _openHeadsetKeys,
           ),

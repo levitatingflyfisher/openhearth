@@ -109,9 +109,11 @@ PlaybackSession get playbackSession => const NoPlaybackSession();
 void bindHeadsetKeys(Future<HeadsetKeys> Function() read) {}
 
 /// No media session here, so no keys to bind.
-void bindEpisodeKeys(
-    {required Future<void> Function() next,
-    required Future<void> Function() previous}) {}
+void bindEpisodeKeys({
+  required Future<void> Function() next,
+  required Future<void> Function() previous,
+  Future<void> Function()? onPlay,
+}) {}
 
 void releaseEpisodeKeys(Future<void> Function() next) {}
 

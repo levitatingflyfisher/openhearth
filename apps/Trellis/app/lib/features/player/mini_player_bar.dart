@@ -216,8 +216,9 @@ class _MiniPlayerBarState extends State<MiniPlayerBar> {
                         ),
                         SpeedControl(
                           key: const Key('player-speed'),
-                          speed: controller.speed,
+                          speed: controller.effectiveSpeed,
                           onChanged: controller.setSpeed,
+                          controller: controller,
                         ),
                         IconButton(
                           key: const Key('player-close'),

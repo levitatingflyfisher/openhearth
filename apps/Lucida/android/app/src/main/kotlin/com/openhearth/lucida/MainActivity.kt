@@ -1,38 +1,30 @@
 package com.openhearth.lucida
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Matrix
-import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
 import android.media.MediaDataSource
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.os.Build
-import android.view.Gravity
 import android.view.Surface
-import android.view.TextureView
-import android.view.View
-import android.widget.FrameLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugin.common.StandardMessageCodec
-import io.flutter.plugin.platform.PlatformView
-import io.flutter.plugin.platform.PlatformViewFactory
+import io.flutter.view.TextureRegistry
 import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.openhearth.lucida/media_permissions"
-        private const val VIDEO_VIEW_TYPE = "com.openhearth.lucida/video_view"
+        private const val VIDEO_TEXTURE_CHANNEL = "com.openhearth.lucida/video_texture"
         private const val MEDIA_PERMISSION_REQUEST_CODE = 4201
     }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private val videoSessions = mutableMapOf<Long, LucidaVideoTextureSession>()
 
     private fun requiredReadMediaPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -48,11 +40,74 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val textureRegistry = flutterEngine.renderer
 
-        flutterEngine.platformViewsController.registry.registerViewFactory(
-            VIDEO_VIEW_TYPE,
-            LucidaVideoPlatformViewFactory(messenger),
-        )
+        MethodChannel(messenger, VIDEO_TEXTURE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "create" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val params = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        val session = LucidaVideoTextureSession(textureRegistry, params)
+                        if (!session.start()) {
+                            session.dispose()
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        videoSessions[session.textureId] = session
+                        result.success(
+                            mapOf(
+                                "textureId" to session.textureId,
+                                "videoWidth" to session.displayWidth,
+                                "videoHeight" to session.displayHeight,
+                            ),
+                        )
+                    }
+                    "setMuted" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        val id = (args["textureId"] as? Number)?.toLong()
+                        val muted = (args["muted"] as? Boolean) ?: true
+                        if (id != null) {
+                            videoSessions[id]?.setMuted(muted)
+                        }
+                        result.success(null)
+                    }
+                    "setPlaying" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        val id = (args["textureId"] as? Number)?.toLong()
+                        val playing = (args["playing"] as? Boolean) ?: false
+                        if (id != null) {
+                            videoSessions[id]?.setPlaying(playing)
+                        }
+                        result.success(null)
+                    }
+                    "seekTo" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        val id = (args["textureId"] as? Number)?.toLong()
+                        val posMs = (args["positionMs"] as? Number)?.toInt() ?: 0
+                        if (id != null) {
+                            videoSessions[id]?.seekTo(posMs)
+                        }
+                        result.success(null)
+                    }
+                    "getPlaybackState" -> {
+                        val id = (call.arguments as? Number)?.toLong()
+                        val state = if (id != null) videoSessions[id]?.playbackState() else null
+                        result.success(state)
+                    }
+                    "dispose" -> {
+                        val id = (call.arguments as? Number)?.toLong()
+                        if (id != null) {
+                            videoSessions.remove(id)?.dispose()
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(messenger, CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -83,6 +138,15 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onDestroy() {
+        val sessions = videoSessions.values.toList()
+        videoSessions.clear()
+        for (session in sessions) {
+            session.dispose()
+        }
+        super.onDestroy()
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
@@ -110,16 +174,6 @@ class MainActivity : FlutterActivity() {
     }
 }
 
-private class LucidaVideoPlatformViewFactory(
-    private val messenger: BinaryMessenger,
-) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
-    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
-        @Suppress("UNCHECKED_CAST")
-        val params = args as? Map<String, Any?> ?: emptyMap()
-        return LucidaLocalVideoPlatformView(context, messenger, viewId, params)
-    }
-}
-
 private class ByteArrayMediaDataSource(
     private val data: ByteArray,
 ) : MediaDataSource() {
@@ -138,27 +192,13 @@ private class ByteArrayMediaDataSource(
     }
 }
 
-private class LucidaLocalVideoPlatformView(
-    context: Context,
-    messenger: BinaryMessenger,
-    viewId: Int,
+private class LucidaVideoTextureSession(
+    textureRegistry: TextureRegistry,
     params: Map<String, Any?>,
-) : PlatformView, TextureView.SurfaceTextureListener {
-
-    private val container = FrameLayout(context).apply {
-        setBackgroundColor(Color.BLACK)
-    }
-    private val textureView = TextureView(context).apply {
-        layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            Gravity.CENTER,
-        )
-    }
-    private val channel = MethodChannel(
-        messenger,
-        "com.openhearth.lucida/video_view_$viewId",
-    )
+) {
+    private val textureEntry: TextureRegistry.SurfaceTextureEntry =
+        textureRegistry.createSurfaceTexture()
+    val textureId: Long = textureEntry.id()
 
     private val sourcePath: String? = params["sourcePath"] as? String
     private val videoBytes: ByteArray? = (params["videoBytes"] as? ByteArray)?.copyOf()
@@ -171,90 +211,64 @@ private class LucidaLocalVideoPlatformView(
     private var dataSource: ByteArrayMediaDataSource? = null
     private var prepared = false
     private var disposed = false
-    private var videoWidth = 0
-    private var videoHeight = 0
+    private var rotationDegrees = 0
+    private var rawWidth = 0
+    private var rawHeight = 0
 
-    init {
-        textureView.surfaceTextureListener = this
-        container.addView(textureView)
-        channel.setMethodCallHandler { call, result ->
-            when (call.method) {
-                "setMuted" -> {
-                    val muted = (call.arguments as? Boolean) ?: true
-                    isMuted = muted
-                    applyVolume()
-                    result.success(null)
-                }
-                "setPlaying" -> {
-                    val play = (call.arguments as? Boolean) ?: false
-                    val mp = mediaPlayer
-                    if (mp != null && prepared) {
-                        if (play && !mp.isPlaying) {
-                            mp.start()
-                        } else if (!play && mp.isPlaying) {
-                            mp.pause()
-                        }
-                    }
-                    result.success(null)
-                }
-                "seekTo" -> {
-                    val posMs = (call.arguments as? Number)?.toInt() ?: 0
-                    val mp = mediaPlayer
-                    if (mp != null && prepared) {
-                        mp.seekTo(posMs.coerceAtLeast(0))
-                    }
-                    result.success(null)
-                }
-                "getPlaybackState" -> {
-                    val mp = mediaPlayer
-                    if (mp != null && prepared) {
-                        result.success(
-                            mapOf(
-                                "isPlaying" to mp.isPlaying,
-                                "positionMs" to mp.currentPosition,
-                                "durationMs" to mp.duration,
-                                "muted" to isMuted,
-                            ),
-                        )
-                    } else {
-                        result.success(
-                            mapOf(
-                                "isPlaying" to false,
-                                "positionMs" to 0,
-                                "durationMs" to 0,
-                                "muted" to isMuted,
-                            ),
-                        )
-                    }
-                }
-                else -> result.notImplemented()
+    val displayWidth: Int
+        get() = if (rotationDegrees == 90 || rotationDegrees == 270) rawHeight else rawWidth
+
+    val displayHeight: Int
+        get() = if (rotationDegrees == 90 || rotationDegrees == 270) rawWidth else rawHeight
+
+    private fun probeRotationAndSize() {
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (videoBytes != null && videoBytes.isNotEmpty()) {
+                retriever.setDataSource(ByteArrayMediaDataSource(videoBytes.copyOf()))
+            } else if (!sourcePath.isNullOrEmpty() && File(sourcePath).exists()) {
+                retriever.setDataSource(sourcePath)
+            } else {
+                return
+            }
+            rotationDegrees = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull() ?: 0
+            rawWidth = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            rawHeight = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+        } catch (_: Exception) {
+            // Fall back to MediaPlayer size callbacks when metadata is unavailable.
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
             }
         }
     }
 
-    override fun getView(): View = container
+    fun start(): Boolean {
+        if (disposed) return false
+        probeRotationAndSize()
 
-    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-        if (disposed) return
-        surface = Surface(st)
-        startPlayer(width, height)
-    }
+        val st = textureEntry.surfaceTexture()
+        if (rawWidth > 0 && rawHeight > 0) {
+            st.setDefaultBufferSize(rawWidth, rawHeight)
+        }
+        val boundSurface = Surface(st)
+        surface = boundSurface
 
-    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-        applyAspectRatioTransform(width, height)
-    }
-
-    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-        releasePlayer()
-        return true
-    }
-
-    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-
-    private fun startPlayer(viewW: Int, viewH: Int) {
-        releasePlayer()
         val mp = MediaPlayer()
-        try {
+        return try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build(),
+            )
             if (videoBytes != null && videoBytes.isNotEmpty()) {
                 val ds = ByteArrayMediaDataSource(videoBytes.copyOf())
                 dataSource = ds
@@ -263,14 +277,16 @@ private class LucidaLocalVideoPlatformView(
                 mp.setDataSource(sourcePath)
             } else {
                 mp.release()
-                return
+                return false
             }
-            mp.setSurface(surface)
+            mp.setSurface(boundSurface)
             mp.isLooping = looping
             mp.setOnVideoSizeChangedListener { _, w, h ->
-                videoWidth = w
-                videoHeight = h
-                applyAspectRatioTransform(textureView.width, textureView.height)
+                if (!disposed && w > 0 && h > 0) {
+                    rawWidth = w
+                    rawHeight = h
+                    textureEntry.surfaceTexture().setDefaultBufferSize(w, h)
+                }
             }
             mp.setOnPreparedListener { player ->
                 if (disposed) {
@@ -278,13 +294,12 @@ private class LucidaLocalVideoPlatformView(
                     return@setOnPreparedListener
                 }
                 prepared = true
-                videoWidth = player.videoWidth
-                videoHeight = player.videoHeight
+                if (player.videoWidth > 0 && player.videoHeight > 0) {
+                    rawWidth = player.videoWidth
+                    rawHeight = player.videoHeight
+                    textureEntry.surfaceTexture().setDefaultBufferSize(rawWidth, rawHeight)
+                }
                 applyVolume()
-                applyAspectRatioTransform(
-                    if (textureView.width > 0) textureView.width else viewW,
-                    if (textureView.height > 0) textureView.height else viewH,
-                )
                 if (autoPlay) {
                     player.start()
                 }
@@ -295,8 +310,77 @@ private class LucidaLocalVideoPlatformView(
             }
             mediaPlayer = mp
             mp.prepareAsync()
+            true
         } catch (_: Exception) {
             mp.release()
+            false
+        }
+    }
+
+    fun setMuted(muted: Boolean) {
+        isMuted = muted
+        applyVolume()
+    }
+
+    fun setPlaying(play: Boolean) {
+        val mp = mediaPlayer ?: return
+        if (!prepared || disposed) return
+        try {
+            if (play && !mp.isPlaying) {
+                mp.start()
+            } else if (!play && mp.isPlaying) {
+                mp.pause()
+            }
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    fun seekTo(positionMs: Int) {
+        val mp = mediaPlayer ?: return
+        if (!prepared || disposed) return
+        try {
+            mp.seekTo(positionMs.coerceAtLeast(0))
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    fun playbackState(): Map<String, Any> {
+        val mp = mediaPlayer
+        return if (mp != null && prepared && !disposed) {
+            val playing = try {
+                mp.isPlaying
+            } catch (_: IllegalStateException) {
+                false
+            }
+            val pos = try {
+                mp.currentPosition
+            } catch (_: IllegalStateException) {
+                0
+            }
+            val dur = try {
+                mp.duration
+            } catch (_: IllegalStateException) {
+                0
+            }
+            mapOf(
+                "isPlaying" to playing,
+                "positionMs" to pos,
+                "durationMs" to dur,
+                "muted" to isMuted,
+                "videoWidth" to displayWidth,
+                "videoHeight" to displayHeight,
+                "prepared" to true,
+            )
+        } else {
+            mapOf(
+                "isPlaying" to false,
+                "positionMs" to 0,
+                "durationMs" to 0,
+                "muted" to isMuted,
+                "videoWidth" to displayWidth,
+                "videoHeight" to displayHeight,
+                "prepared" to false,
+            )
         }
     }
 
@@ -305,28 +389,17 @@ private class LucidaLocalVideoPlatformView(
         try {
             mediaPlayer?.setVolume(vol, vol)
         } catch (_: IllegalStateException) {
-            // Player not in valid state yet.
         }
     }
 
-    private fun applyAspectRatioTransform(viewWidth: Int, viewHeight: Int) {
-        if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return
-        val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
-        val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
-        var scaleX = 1f
-        var scaleY = 1f
-        if (videoAspect > viewAspect) {
-            scaleY = viewAspect / videoAspect
-        } else {
-            scaleX = videoAspect / viewAspect
-        }
-        val matrix = Matrix()
-        matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
-        textureView.setTransform(matrix)
-    }
-
-    private fun releasePlayer() {
+    fun dispose() {
+        if (disposed) return
+        disposed = true
         prepared = false
+        try {
+            mediaPlayer?.setSurface(null)
+        } catch (_: Exception) {
+        }
         try {
             mediaPlayer?.stop()
         } catch (_: Exception) {
@@ -341,14 +414,15 @@ private class LucidaLocalVideoPlatformView(
         } catch (_: Exception) {
         }
         dataSource = null
-        surface?.release()
+        try {
+            surface?.release()
+        } catch (_: Exception) {
+        }
         surface = null
-    }
-
-    override fun dispose() {
-        disposed = true
-        channel.setMethodCallHandler(null)
-        releasePlayer()
+        try {
+            textureEntry.release()
+        } catch (_: Exception) {
+        }
         videoBytes?.fill(0)
     }
 }

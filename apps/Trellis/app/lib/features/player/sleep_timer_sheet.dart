@@ -58,7 +58,7 @@ class SleepTimerSheet extends StatelessWidget {
       builder: (context, _) {
         final mode = controller.sleepTimerMode;
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -112,40 +112,34 @@ class SleepTimerSheet extends StatelessWidget {
 
   List<Widget> _pickerContent(BuildContext context) {
     return [
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          // Campaign 9 Phase 1: a hard `SizedBox(width: 100)` pinned every
-          // button to the same width regardless of text scale, so
-          // "Custom..." clipped to "Custo" at large scale (device
-          // report). `minimumSize` keeps the grid feel at normal scale
-          // (buttons still line up at 100×48) without capping how wide a
-          // button can grow when its label actually needs more room.
-          for (final m in _durationsMin)
-            OutlinedButton(
-              key: Key('sleep-timer-$m'),
-              style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(100, 48)),
-              onPressed: () => _pickDuration(context, m),
-              child: Text('$m min'),
-            ),
-          OutlinedButton(
-            key: const Key('sleep-timer-custom'),
-            style:
-                OutlinedButton.styleFrom(minimumSize: const Size(100, 48)),
-            onPressed: () => _custom(context),
-            child: const Text('Custom...'),
-          ),
-        ],
+      for (final m in _durationsMin) ...[
+        ListTile(
+          key: Key('sleep-timer-$m'),
+          contentPadding: EdgeInsets.zero,
+          minTileHeight: 48,
+          title: Text('$m min'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _pickDuration(context, m),
+        ),
+        const Divider(height: 1),
+      ],
+      ListTile(
+        key: const Key('sleep-timer-end-of-episode'),
+        contentPadding: EdgeInsets.zero,
+        minTileHeight: 48,
+        title: const Text('End of episode'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => _endOfEpisode(context),
       ),
-      const SizedBox(height: 16),
-      SizedBox(
-        height: 48,
-        child: FilledButton.tonal(
-          key: const Key('sleep-timer-end-of-episode'),
-          onPressed: () => _endOfEpisode(context),
-          child: const Text('Stop at the end of this episode'),
+      const Divider(height: 1),
+      const SizedBox(height: 8),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton(
+          key: const Key('sleep-timer-custom'),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(100, 48)),
+          onPressed: () => _custom(context),
+          child: const Text('Custom...'),
         ),
       ),
     ];

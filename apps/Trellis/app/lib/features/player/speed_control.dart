@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'mini_player_host.dart' show sheetContextFor;
+import 'playback_settings_sheet.dart' show showPlaybackSettingsSheet;
+import 'player_controller.dart';
 
 const double minSpeed = 0.5;
 const double maxSpeed = 4.0;
@@ -39,7 +41,17 @@ class SpeedControl extends StatefulWidget {
   final double speed;
   final ValueChanged<double> onChanged;
 
-  const SpeedControl({super.key, required this.speed, required this.onChanged});
+  /// When provided, tapping opens the unified Playback settings sheet
+  /// (speed stepper + slider, sleep timer, silence trim, voice boost,
+  /// per-podcast speed). Otherwise opens the calm speed stepper/slider sheet.
+  final PlayerController? controller;
+
+  const SpeedControl({
+    super.key,
+    required this.speed,
+    required this.onChanged,
+    this.controller,
+  });
 
   @override
   State<SpeedControl> createState() => _SpeedControlState();
@@ -71,8 +83,15 @@ class _SpeedControlState extends State<SpeedControl> {
         },
         onVerticalDragUpdate: _onDrag,
         child: TextButton(
-          onPressed: () => showSpeedSheet(context,
-              speed: widget.speed, onChanged: widget.onChanged),
+          onPressed: () {
+            final ctrl = widget.controller;
+            if (ctrl != null) {
+              showPlaybackSettingsSheet(context, controller: ctrl);
+            } else {
+              showSpeedSheet(context,
+                  speed: widget.speed, onChanged: widget.onChanged);
+            }
+          },
           style: TextButton.styleFrom(minimumSize: const Size(56, 48)),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -88,45 +107,86 @@ class _SpeedControlState extends State<SpeedControl> {
   }
 }
 
-/// The presets, the current one checked; one tap sets it and closes.
-/// The drag on the button is the fine control, so there is no wheel here.
-///
-/// One at a time, app-wide: the mini player sits below the Navigator
-/// (`MaterialApp.builder`), so the sheet's barrier never covers its speed
-/// button, and every tap there used to stack another sheet.
+/// Calm speed stepper (`- [ 1.4× ] +`) and slider sheet (0.5× to 3.0× in
+/// 0.1× steps). One at a time, app-wide.
 Future<void> showSpeedSheet(BuildContext context,
     {required double speed, required ValueChanged<double> onChanged}) {
   if (_speedSheetOpen) return Future.value();
   _speedSheetOpen = true;
+  var current = clampSpeed(speed);
   return showModalBottomSheet<void>(
     context: sheetContextFor(context),
     showDragHandle: true,
     isScrollControlled: true,
-    builder: (sheet) => SafeArea(
-      child: ListView(
-        key: const Key('speed-sheet'),
-        shrinkWrap: true,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text('Playback speed',
-                style: Theme.of(sheet).textTheme.titleMedium),
-          ),
-          for (final p in speedPresets)
-            ListTile(
-              key: Key('speed-preset-$p'),
-              minTileHeight: 48,
-              title: Text(speedLabel(p)),
-              trailing: (p - speed).abs() < 0.001
-                  ? const Icon(Icons.check)
-                  : null,
-              onTap: () {
-                onChanged(p);
-                Navigator.of(sheet).pop();
-              },
+    builder: (sheet) => StatefulBuilder(
+      builder: (sheet, setSheetState) {
+        final theme = Theme.of(sheet);
+        final sliderVal = current.clamp(0.5, 3.0);
+        void update(double next) {
+          final clamped = clampSpeed(next);
+          setSheetState(() => current = clamped);
+          onChanged(clamped);
+        }
+
+        return SafeArea(
+          child: Padding(
+            key: const Key('speed-sheet'),
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Playback speed', style: theme.textTheme.titleLarge),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    IconButton.outlined(
+                      key: const Key('speed-step-down'),
+                      tooltip: 'Slower',
+                      constraints:
+                          const BoxConstraints(minWidth: 48, minHeight: 48),
+                      icon: const Icon(Icons.remove),
+                      onPressed: current > minSpeed + 0.001
+                          ? () => update((current - 0.1).clamp(0.5, 3.0))
+                          : null,
+                    ),
+                    Expanded(
+                      child: Text(
+                        speedLabel(current),
+                        key: const Key('speed-sheet-value'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    IconButton.outlined(
+                      key: const Key('speed-step-up'),
+                      tooltip: 'Faster',
+                      constraints:
+                          const BoxConstraints(minWidth: 48, minHeight: 48),
+                      icon: const Icon(Icons.add),
+                      onPressed: current < 3.0 - 0.001
+                          ? () => update((current + 0.1).clamp(0.5, 3.0))
+                          : null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Slider(
+                  key: const Key('speed-slider'),
+                  value: sliderVal,
+                  min: 0.5,
+                  max: 3.0,
+                  divisions: 25,
+                  label: speedLabel(sliderVal),
+                  onChanged: update,
+                ),
+              ],
             ),
-        ],
-      ),
+          ),
+        );
+      },
     ),
   ).whenComplete(() => _speedSheetOpen = false);
 }

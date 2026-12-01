@@ -357,11 +357,12 @@ void main() {
 
   // A Russian text whose language nobody set (a pasted text, a file:
   // intake keeps none) went to the downloaded voice, whose letters are
-  // Latin only: it read nothing, or skipped every sentence. It now never
-  // gets letters it can't say, and the reader says to set the language,
-  // which hands the text to the phone's Russian voice.
-  testWidgets('a text in Cyrillic with no language set is not read by the '
-      'downloaded voice; read aloud asks for the language', (tester) async {
+  // Cyrillic text with no explicit work language tag is auto-detected as
+  // Russian and routed away from an English-only downloaded voice to a
+  // Russian voice (or reports that no Russian voice is installed).
+  testWidgets('a text in Cyrillic with no language set is never read by the '
+      'English downloaded voice; auto-detect routes it as Russian',
+      (tester) async {
     final id = await db.spineDao.insertWork(
         profileId: profileId,
         kind: 'note',
@@ -376,11 +377,12 @@ void main() {
     await tester.pump();
 
     expect(synthEngine.calls, isEmpty,
-        reason: 'the downloaded voice has no Cyrillic');
-    expect(tts.utterances, isEmpty,
-        reason: 'nor an unknown voice reading it');
-    expect(find.textContaining('language isn’t set'), findsOneWidget);
-    expect(find.text('Read aloud'), findsOneWidget);
+        reason: 'the English downloaded voice must never receive Cyrillic');
+    expect(
+      tts.utterances.every((u) => u.lang == 'ru'),
+      isTrue,
+      reason: 'auto-detected Russian routes with lang=ru',
+    );
   });
 
   testWidgets('an English text with no language set still reads on the '

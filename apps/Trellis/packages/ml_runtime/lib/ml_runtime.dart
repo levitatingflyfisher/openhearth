@@ -8,6 +8,7 @@ library;
 export 'src/fakes.dart';
 export 'src/marian_config.dart';
 export 'src/marian_tokenizer.dart';
+export 'src/piper_domovoi_hooks.dart';
 export 'src/registry.dart';
 export 'src/safetensors.dart';
 export 'src/unigram_tokenizer.dart';

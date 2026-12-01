@@ -110,6 +110,15 @@ final _link = RegExp(r'\s*(?:https?://|www\.)[^\s<>]+|\s*\bdoi:\s*10\.\d{4,9}/\S
     caseSensitive: false);
 final _linkTail = RegExp(r'[.,;:!?)\]”\x22’\x27]+$');
 
+final _mdImage = RegExp(r'!\[([^\]]*)\]\([^)]+\)');
+final _mdLink = RegExp(r'\[([^\]]+)\]\((?:https?://|mailto:|/)[^)]+\)');
+final _mdHeading = RegExp(r'^\s*#{1,6}\s+');
+final _mdBlockquote = RegExp(r'^\s*>\s*');
+final _mdRule = RegExp(r'^\s*[-*_]{3,}\s*$');
+final _mdCode = RegExp(r'`([^`]+)`');
+final _mdEmphasis = RegExp(r'(\*\*|__)(.+?)\1|(\*|_)(.+?)\3');
+final _htmlTag = RegExp(r'<[^>]+>');
+
 final _bullet = RegExp(r'^\s*[•◦▪‣]\s+');
 final _emptyBrackets = RegExp(r'\s*(?:\(\s*\)|\[\s*\])');
 final _spaces = RegExp(r'\s{2,}');
@@ -117,10 +126,20 @@ final _spaceBeforeStop = RegExp(r'\s+(?=[.,;:!?)])');
 final _sayable = RegExp(r'[\p{L}\d]', unicode: true);
 
 /// [sentence] as read aloud says it: without its citations, footnote
-/// marks and bare links. Returns [sentence] itself when it has none, and
-/// the empty string when nothing sayable is left.
+/// marks, bare links, or raw Markdown formatting symbols. Returns [sentence]
+/// itself when it has none, and the empty string when nothing sayable is left.
 String spokenText(String sentence) {
-  var out = sentence.replaceAllMapped(
+  if (_mdRule.hasMatch(sentence)) return '';
+  var out = sentence.replaceAllMapped(_mdImage, (m) => m.group(1)!.trim());
+  out = out.replaceAllMapped(_mdLink, (m) => m.group(1)!);
+  out = out.replaceFirst(_mdHeading, '').replaceFirst(_mdBlockquote, '');
+  out = out.replaceAllMapped(_mdCode, (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+    _mdEmphasis,
+    (m) => m.group(2) ?? m.group(4) ?? m.group(0)!,
+  );
+  out = out.replaceAll(_htmlTag, ' ');
+  out = out.replaceAllMapped(
       _round, (m) => _isAuthorYear(m.group(1)!) ? '' : m.group(0)!);
   out = out.replaceAllMapped(
       _square, (m) => _isSquareCitation(m.group(1)!) ? '' : m.group(0)!);
@@ -140,4 +159,57 @@ String spokenText(String sentence) {
       .replaceAll(_spaceBeforeStop, '')
       .trim();
   return _sayable.hasMatch(out) ? out : '';
+}
+
+final _sentenceBreak = RegExp(r'(?<=[.!?。！？])\s+');
+final _clauseBreak = RegExp(r'(?<=[;:,])\s+');
+
+/// Splits [text] along clean sentence and clause boundaries so TTS utterances
+/// never exceed [maxChars] or stall platform speech engines.
+List<String> chunkForSpeech(String text, {int maxChars = 240}) {
+  final clean = text.trim();
+  if (clean.isEmpty) return const [];
+  if (clean.length <= maxChars) return [clean];
+
+  final out = <String>[];
+  for (final sentence in clean.split(_sentenceBreak)) {
+    final s = sentence.trim();
+    if (s.isEmpty) continue;
+    if (s.length <= maxChars) {
+      out.add(s);
+      continue;
+    }
+    var buf = StringBuffer();
+    for (final clause in s.split(_clauseBreak)) {
+      final c = clause.trim();
+      if (c.isEmpty) continue;
+      if (buf.isNotEmpty && buf.length + 1 + c.length > maxChars) {
+        out.add(buf.toString().trim());
+        buf = StringBuffer();
+      }
+      if (c.length <= maxChars) {
+        if (buf.isNotEmpty) buf.write(' ');
+        buf.write(c);
+      } else {
+        if (buf.isNotEmpty) {
+          out.add(buf.toString().trim());
+          buf = StringBuffer();
+        }
+        // Final fallback: split on spaces.
+        var wordsBuf = StringBuffer();
+        for (final word in c.split(RegExp(r'\s+'))) {
+          if (wordsBuf.isNotEmpty &&
+              wordsBuf.length + 1 + word.length > maxChars) {
+            out.add(wordsBuf.toString().trim());
+            wordsBuf = StringBuffer();
+          }
+          if (wordsBuf.isNotEmpty) wordsBuf.write(' ');
+          wordsBuf.write(word);
+        }
+        if (wordsBuf.isNotEmpty) out.add(wordsBuf.toString().trim());
+      }
+    }
+    if (buf.isNotEmpty) out.add(buf.toString().trim());
+  }
+  return out;
 }

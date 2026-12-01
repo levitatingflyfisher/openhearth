@@ -8,6 +8,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:openhearth_design/openhearth_design.dart';
@@ -28,7 +30,9 @@ import '../reader/reader_prefs.dart' show ReaderPrefs;
 import '../reader/speech/read_aloud_voices.dart';
 import '../reader/translation/language_names.dart';
 import '../reader/translation/translation_route.dart' show baseLanguage;
+import '../backup/backup_gateway.dart';
 import '../shared/capped_body.dart';
+import '../stats/listening_stats_store.dart';
 import '../study/reading_digest_sheet.dart';
 import 'reading_settings.dart';
 import 'theme_preference.dart';
@@ -50,6 +54,7 @@ class SettingsScreen extends StatefulWidget {
     this.onOpenBackup,
     this.onOpenJobs,
     this.onOpenEcho,
+    this.onOpenStats,
     this.onOpenHeadsetKeys,
   });
 
@@ -82,6 +87,7 @@ class SettingsScreen extends StatefulWidget {
   final VoidCallback? onOpenBackup;
   final VoidCallback? onOpenJobs;
   final VoidCallback? onOpenEcho;
+  final VoidCallback? onOpenStats;
   final VoidCallback? onOpenHeadsetKeys;
 
   @override
@@ -125,6 +131,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _setStewardDigest(bool on) async {
     setState(() => _stewardDigest = on);
     await ReadingDigestExporter.setEnabled(widget.db, on);
+  }
+
+  Future<void> _exportMindSnapshot() async {
+    final jsonText = await ListeningStatsStore(widget.db)
+        .exportMindSnapshotJson(widget.profile);
+    final slug = widget.profile.name
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-|-$'), '');
+    final name = '${slug.isEmpty ? 'trellis' : slug}-mind-snapshot.json';
+    final saved = await FilePickerBackupGateway().saveBytes(
+      name,
+      Uint8List.fromList(utf8.encode(jsonText)),
+    );
+    if (!mounted || !saved) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Mind snapshot exported.')),
+      );
   }
 
   void _openReadingDigest() {
@@ -467,6 +493,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 'Switch reader',
                 widget.onSwitchProfile,
                 subtitle: widget.profile.name,
+              ),
+              if (widget.onOpenStats case final open?)
+                _door(
+                  const Key('open-stats'),
+                  Icons.bar_chart_outlined,
+                  'Listening and study stats',
+                  open,
+                  subtitle: 'Hours listened, speed savings and streaks',
+                ),
+              _door(
+                const Key('export-mind-snapshot'),
+                Icons.hub_outlined,
+                'Export Mind Snapshot (JSON)',
+                () => unawaited(_exportMindSnapshot()),
+                subtitle: 'Listening history, works and notes for local agents',
               ),
               if (widget.onOpenEcho case final open?)
                 _door(

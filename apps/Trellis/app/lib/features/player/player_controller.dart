@@ -13,11 +13,13 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:loom_core/loom_core.dart' as core;
 
 import '../../db/database.dart';
+import '../stats/listening_stats_store.dart';
 import 'episode_player.dart';
 import 'media_item_mapping.dart';
 import 'shake_detector.dart';
@@ -150,6 +152,17 @@ class PlayerController extends ChangeNotifier {
   int? _snapMs;
 
   void _hear(int ms) {
+    final prev = _heardMs;
+    if (_player != null &&
+        _player!.playing &&
+        !_player!.idle &&
+        prev != null &&
+        (!isAudiobook || _heardFileIdx == _currentFileIdx)) {
+      final delta = ms - prev;
+      if (delta > 0 && delta <= 30000) {
+        _pendingListenedMs += delta;
+      }
+    }
     _heardMs = ms;
     _heardFileIdx = _currentFileIdx;
   }
@@ -191,6 +204,11 @@ class PlayerController extends ChangeNotifier {
   Work? _current;
   List<core.Alignment> _alignments = const [];
   double _speed = 1.0;
+  bool _speedLoaded = false;
+  bool _voiceBoost = false;
+  int _pendingListenedMs = 0;
+  late final ListeningStatsStore _statsStore =
+      ListeningStatsStore(db, now: _now);
 
   /// The current episode's feed row — read once in [playWork], not on
   /// every tick, so per-podcast settings (speed override, skip-intro,
@@ -418,10 +436,36 @@ class PlayerController extends ChangeNotifier {
     return e == null ? null : db.feedsDao.feedById(e.feedId);
   }
 
-  bool get playing => _player?.playing ?? false;
+  bool get playing => (_player?.playing ?? false) && !(_player?.idle ?? true);
   Duration get position => _player?.position ?? Duration.zero;
   Duration? get duration => _player?.duration;
+
+  /// Global default playback speed (persisted in profile preferences).
   double get speed => _speed;
+
+  /// Active speed applied to the engine: per-podcast or per-audiobook
+  /// override when set, otherwise the global [speed].
+  double get effectiveSpeed =>
+      _currentFeed?.speedOverride ??
+      _currentAudiobookSettings?.speedOverride ??
+      _speed;
+
+  /// Whether the current podcast has its own speed override.
+  bool get hasFeedSpeedOverride => _currentFeed?.speedOverride != null;
+
+  /// Whether global voice boost is enabled.
+  bool get voiceBoost => _voiceBoost;
+
+  /// Loads persisted global speed and voice boost once per controller.
+  Future<void> loadSpeedPreference() async {
+    if (_speedLoaded) return;
+    final prefs = await db.profilesDao.readerPrefs(profileId);
+    if (_speedLoaded) return;
+    _speed = clampSpeed(prefs.playbackSpeed);
+    _voiceBoost = prefs.voiceBoost;
+    _speedLoaded = true;
+    notifyListeners();
+  }
 
   /// Whether the current work has synced text (karaoke is possible).
   bool get hasAlignments => _alignments.isNotEmpty;
@@ -570,6 +614,7 @@ class PlayerController extends ChangeNotifier {
   /// A bar closed with X stays closed at launch; [evenIfClosed] is for an
   /// explicit Play elsewhere (the home-screen widget) that names it again.
   Future<void> rehydrateLastPlayed({bool evenIfClosed = false}) async {
+    await loadSpeedPreference();
     if (_current != null) return;
     final prefs = await db.profilesDao.readerPrefs(profileId);
     final workId = prefs.lastPlayedWorkId;
@@ -649,6 +694,8 @@ class PlayerController extends ChangeNotifier {
     }
 
     final gen = ++_loadGen;
+    await loadSpeedPreference();
+    if (gen != _loadGen) return;
     _noteLeaving(work);
     if (_current != null) await saveProgress();
     await _awaitRelease();
@@ -658,6 +705,7 @@ class PlayerController extends ChangeNotifier {
     _lastSavedAtMs = null;
     _heardMs = null;
     _heardFileIdx = null;
+    _pendingListenedMs = 0;
     _snapMs = null;
     _artworkFeedId = null;
     _current = work;
@@ -737,7 +785,7 @@ class PlayerController extends ChangeNotifier {
     }
     if (gen != _loadGen) return;
     _placeKnown = true;
-    await p.setSpeed(_currentFeed?.speedOverride ?? _speed);
+    await p.setSpeed(effectiveSpeed);
     await db.feedsDao.markRead(work.id, _nowMs);
     if (gen != _loadGen) return;
     await p.play();
@@ -859,12 +907,14 @@ class PlayerController extends ChangeNotifier {
     required int startMs,
   }) async {
     await _awaitRelease();
+    await loadSpeedPreference();
     if (gen != _loadGen) return;
     final p = _ensurePlayer();
     _placeKnown = false;
     _lastSavedAtMs = null;
     _heardMs = null;
     _heardFileIdx = null;
+    _pendingListenedMs = 0;
     _snapMs = null;
     _current = work;
     _currentAudiobookFiles = files;
@@ -909,7 +959,7 @@ class PlayerController extends ChangeNotifier {
     _currentFileIdx = clampedIdx;
     // The playlist opened at the saved place itself; no seek to wait for.
     _placeKnown = true;
-    await p.setSpeed(_currentAudiobookSettings?.speedOverride ?? _speed);
+    await p.setSpeed(effectiveSpeed);
     if (gen != _loadGen) return;
     await p.play();
     notifyListeners();
@@ -965,8 +1015,9 @@ class PlayerController extends ChangeNotifier {
     }
     _pausedAtMs = null;
     await _seek(p, _clamp(at));
+    await p.setSpeed(effectiveSpeed);
     await saveProgress();
-    if (!p.playing) await p.play();
+    if (!p.playing || p.idle) await p.play();
     notifyListeners();
   }
 
@@ -989,14 +1040,24 @@ class PlayerController extends ChangeNotifier {
     await seekTo(Duration(milliseconds: tMs));
   }
 
+  /// Idempotent Play for home widget, lock screen, and headset buttons:
+  /// reconciles closed, rehydrated, or idle engine state so playback begins
+  /// on the very first tap.
+  Future<void> ensurePlaying() async {
+    if (playing) return;
+    if (_current == null) {
+      await rehydrateLastPlayed(evenIfClosed: true);
+    }
+    if (_current == null) return;
+    if (!playing) await toggle();
+  }
+
   Future<void> toggle() async {
     final p = _player;
     if (p == null) {
-      // Campaign 9 Phase 2: a rehydrated-but-not-yet-loaded work (see
-      // [rehydrateLastPlayed]) has no live player yet — the FIRST tap of
-      // Play is what actually loads it, from the position already on
-      // disk. Nothing to do if [_current] is null too (the ordinary
-      // "nothing has ever played" case this method always handled).
+      if (_current == null) {
+        await rehydrateLastPlayed(evenIfClosed: true);
+      }
       final work = _current;
       if (work == null) return;
       if (_currentAudiobookFiles != null) {
@@ -1006,10 +1067,36 @@ class PlayerController extends ChangeNotifier {
       }
       return;
     }
-    if (p.playing) {
+    if (p.playing && !p.idle) {
       await p.pause();
       await saveProgress();
       _pausedAtMs = _nowMs;
+    } else if (p.idle) {
+      // The underlying engine went idle (e.g. after notification Stop or OS
+      // background reclamation). Reconcile immediately on the first tap by
+      // reloading the current work at its saved position and speed.
+      final work = _current;
+      if (work == null) return;
+      final isBook = isAudiobook;
+      final resumeMs = _placeMs(p);
+      final fileIdx = _currentFileIdx ?? 0;
+      if (_placeKnown) await saveProgress();
+      _player = null;
+      _placeKnown = false;
+      for (final s in _subs) {
+        unawaited(s.cancel());
+      }
+      _subs.clear();
+      await p.dispose();
+      if (isBook) {
+        await playAudiobookAt(work, fileIdx: fileIdx, positionMs: resumeMs);
+      } else {
+        await playWork(
+          work,
+          startAt: resumeMs > 0 ? Duration(milliseconds: resumeMs) : null,
+        );
+      }
+      return;
     } else {
       final place = Duration(milliseconds: _placeMs(p));
       if (_playedOut(place.inMilliseconds, p.duration?.inMilliseconds) &&
@@ -1028,6 +1115,8 @@ class PlayerController extends ChangeNotifier {
         // the last stretch began.
         await _seek(p, place);
       }
+      await loadSpeedPreference();
+      await p.setSpeed(effectiveSpeed);
       await p.play();
     }
     notifyListeners();
@@ -1096,12 +1185,112 @@ class PlayerController extends ChangeNotifier {
     return d;
   }
 
-  /// The one speed setter: clamped to [minSpeed]..[maxSpeed] in tenths.
-  /// ExoPlayer keeps pitch at any speed (just_audio's default), so 4× is
-  /// fast, not chipmunk.
-  Future<void> setSpeed(double speed) async {
-    _speed = clampSpeed(speed);
-    await _player?.setSpeed(_speed);
+  /// Sets playback speed (clamped to [minSpeed]..[maxSpeed]) and persists it
+  /// immediately. When [forCurrentFeedOnly] is true (or omitted while the
+  /// active podcast already has a per-podcast override), saves the override to
+  /// that podcast's feed row; otherwise persists as the global default.
+  Future<void> setSpeed(double speed, {bool? forCurrentFeedOnly}) async {
+    final clamped = clampSpeed(speed);
+    _speedLoaded = true;
+    final feed = _currentFeed;
+    final perFeed =
+        feed != null && (forCurrentFeedOnly ?? (feed.speedOverride != null));
+    if (perFeed) {
+      _currentFeed = feed.copyWith(speedOverride: Value(clamped));
+      notifyListeners();
+      await db.feedsDao.updatePlaybackSettings(
+        feed.id,
+        speedOverride: clamped,
+        skipIntroSeconds: feed.skipIntroSeconds,
+        skipOutroSeconds: feed.skipOutroSeconds,
+        keepLatestAudio: feed.keepLatestAudio,
+        dspEnabled: feed.dspEnabled,
+      );
+      _currentFeed = await db.feedsDao.feedById(feed.id) ?? _currentFeed;
+    } else {
+      _speed = clamped;
+      if (forCurrentFeedOnly == false &&
+          feed != null &&
+          feed.speedOverride != null) {
+        _currentFeed = feed.copyWith(speedOverride: const Value(null));
+      }
+      notifyListeners();
+      await db.profilesDao.updateReaderPrefs(
+        profileId,
+        (p) => p.copyWith(playbackSpeed: clamped),
+      );
+      if (forCurrentFeedOnly == false &&
+          feed != null &&
+          feed.speedOverride != null) {
+        await db.feedsDao.updatePlaybackSettings(
+          feed.id,
+          speedOverride: null,
+          skipIntroSeconds: feed.skipIntroSeconds,
+          skipOutroSeconds: feed.skipOutroSeconds,
+          keepLatestAudio: feed.keepLatestAudio,
+          dspEnabled: feed.dspEnabled,
+        );
+        _currentFeed = await db.feedsDao.feedById(feed.id) ?? _currentFeed;
+      }
+    }
+    await _player?.setSpeed(effectiveSpeed);
+    notifyListeners();
+  }
+
+  /// Toggles whether playback speed applies only to the current podcast.
+  Future<void> setFeedSpeedOverrideEnabled(bool enabled) async {
+    final feed = _currentFeed;
+    if (feed == null) return;
+    if (enabled) {
+      await setSpeed(effectiveSpeed, forCurrentFeedOnly: true);
+    } else {
+      await db.feedsDao.updatePlaybackSettings(
+        feed.id,
+        speedOverride: null,
+        skipIntroSeconds: feed.skipIntroSeconds,
+        skipOutroSeconds: feed.skipOutroSeconds,
+        keepLatestAudio: feed.keepLatestAudio,
+        dspEnabled: feed.dspEnabled,
+      );
+      _currentFeed = await db.feedsDao.feedById(feed.id) ?? feed;
+      await _player?.setSpeed(effectiveSpeed);
+      notifyListeners();
+    }
+  }
+
+  /// Reads whether silence trimming is active for the current podcast or globally.
+  Future<bool> dspEnabledForCurrent() async {
+    final feedOverride = _currentFeed?.dspEnabled;
+    if (feedOverride != null) return feedOverride;
+    return db.profilesDao.dspGlobalDefault(profileId);
+  }
+
+  /// Persists silence trimming for the current podcast (when present) or globally.
+  Future<void> setDspForCurrent(bool enabled) async {
+    final feed = _currentFeed;
+    if (feed != null) {
+      await db.feedsDao.updatePlaybackSettings(
+        feed.id,
+        speedOverride: feed.speedOverride,
+        skipIntroSeconds: feed.skipIntroSeconds,
+        skipOutroSeconds: feed.skipOutroSeconds,
+        keepLatestAudio: feed.keepLatestAudio,
+        dspEnabled: enabled,
+      );
+      _currentFeed = await db.feedsDao.feedById(feed.id) ?? feed;
+    } else {
+      await db.profilesDao.setDspGlobalDefault(profileId, enabled);
+    }
+    notifyListeners();
+  }
+
+  /// Persists the voice boost preference.
+  Future<void> setVoiceBoost(bool enabled) async {
+    _voiceBoost = enabled;
+    await db.profilesDao.updateReaderPrefs(
+      profileId,
+      (p) => p.copyWith(voiceBoost: enabled),
+    );
     notifyListeners();
   }
 
@@ -1138,9 +1327,25 @@ class PlayerController extends ChangeNotifier {
     final p = _player;
     if (work == null || p == null || !_placeKnown) return;
     _lastSavedAtMs = _nowMs;
+    final deltaMs = _pendingListenedMs;
+    _pendingListenedMs = 0;
     await _writeProgress(work, _placeMs(p),
         fileIdx: isAudiobook ? (_currentFileIdx ?? 0) : null,
         alignments: _alignments);
+    if (deltaMs > 0) {
+      final feed = _shownFeed ?? _currentFeed;
+      try {
+        await _statsStore.recordListening(
+          profileId: profileId,
+          workId: work.id,
+          feedId: feed?.id,
+          feedTitle: feed?.title ?? work.title,
+          mediaDeltaMs: deltaMs,
+          speed: effectiveSpeed,
+          nowMs: _nowMs,
+        );
+      } catch (_) {}
+    }
   }
 
   /// [fileIdx] is non-null exactly for an audiobook. [readAtMs] (wall

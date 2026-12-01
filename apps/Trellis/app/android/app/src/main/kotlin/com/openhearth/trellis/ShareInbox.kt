@@ -161,8 +161,9 @@ object ShareInbox {
             m == "application/pdf" || ext == "pdf" -> MAX_MEDIA_BYTES
             m.startsWith("audio/") ||
                 ext in setOf("mp3", "m4a", "m4b", "ogg", "opus", "flac") -> MAX_MEDIA_BYTES
-            m in setOf("text/plain", "text/markdown", "text/x-markdown", "text/html") ||
-                ext in setOf("txt", "md", "markdown", "html", "htm") -> MAX_TEXT_BYTES
+            m in setOf("text/plain", "text/markdown", "text/x-markdown", "text/html",
+                "message/rfc822", "application/eml", "text/eml") ||
+                ext in setOf("txt", "md", "markdown", "html", "htm", "eml") -> MAX_TEXT_BYTES
             else -> null
         }
     }

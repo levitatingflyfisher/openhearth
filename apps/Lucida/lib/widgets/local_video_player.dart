@@ -10,11 +10,13 @@ import '../models/photo_asset.dart';
 import 'photo_thumbnail_card.dart';
 
 /// Offline local video player backed on Android by Lucida's native
-/// `TextureView` + `MediaPlayer` PlatformView (`com.openhearth.lucida/video_view`).
+/// Flutter `TextureRegistry` + `MediaPlayer` bridge
+/// (`com.openhearth.lucida/video_texture`).
 ///
-/// Supports both in-place local files and decrypted in-memory bytes for Locked
-/// Folder videos (with zero unencrypted temp files on disk), muted auto-play
-/// looping, 1-tap mute/unmute, play/pause, and a clean progress scrubber.
+/// Renders decoded video frames directly onto a Flutter GPU `Texture` widget
+/// (avoiding Android PlatformView black-screen bugs), supports decrypted
+/// in-memory bytes for Locked Folder videos with zero unencrypted temp files,
+/// muted auto-play looping, 1-tap mute/unmute, play/pause, and scrubbing.
 class LocalVideoPlayerWidget extends StatefulWidget {
   const LocalVideoPlayerWidget({
     super.key,
@@ -38,8 +40,14 @@ class LocalVideoPlayerWidget extends StatefulWidget {
 }
 
 class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
-  MethodChannel? _channel;
+  static const MethodChannel _channel = MethodChannel(
+    'com.openhearth.lucida/video_texture',
+  );
+
   Timer? _pollTimer;
+  int? _textureId;
+  int _videoWidth = 0;
+  int _videoHeight = 0;
   late bool _isPlaying;
   late bool _isMuted;
   int _positionMs = 0;
@@ -53,51 +61,137 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
     return File(widget.asset.sourcePath).existsSync();
   }
 
+  double get _displayAspectRatio {
+    if (_videoWidth > 0 && _videoHeight > 0) {
+      return (_videoWidth / _videoHeight).clamp(0.2, 5.0);
+    }
+    return 16 / 9;
+  }
+
   @override
   void initState() {
     super.initState();
     _isPlaying = widget.autoPlay;
     _isMuted = widget.startMuted;
     _durationMs = widget.asset.durationMs ?? 0;
+    if (_hasNativePlayableSource) {
+      unawaited(_initNativeTexture());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant LocalVideoPlayerWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.asset.id != widget.asset.id ||
+        oldWidget.asset.sourcePath != widget.asset.sourcePath ||
+        oldWidget.decryptedBytes != widget.decryptedBytes) {
+      unawaited(_disposeNativeTexture());
+      _isPlaying = widget.autoPlay;
+      _isMuted = widget.startMuted;
+      _positionMs = 0;
+      _durationMs = widget.asset.durationMs ?? 0;
+      _videoWidth = 0;
+      _videoHeight = 0;
+      if (_hasNativePlayableSource) {
+        unawaited(_initNativeTexture());
+      }
+    }
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+    unawaited(_disposeNativeTexture());
     super.dispose();
   }
 
-  void _onPlatformViewCreated(int viewId) {
-    _channel = MethodChannel('com.openhearth.lucida/video_view_$viewId');
+  Future<void> _initNativeTexture() async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'create',
+        <String, Object?>{
+          'sourcePath':
+              widget.decryptedBytes == null ? widget.asset.sourcePath : null,
+          'videoBytes': widget.decryptedBytes,
+          'autoPlay': widget.autoPlay,
+          'muted': widget.startMuted,
+          'looping': true,
+        },
+      );
+      if (raw == null) return;
+      final id = (raw['textureId'] as num?)?.toInt();
+      if (id == null) return;
+      if (!mounted) {
+        await _channel.invokeMethod<void>('dispose', id);
+        return;
+      }
+      setState(() {
+        _textureId = id;
+        final w = (raw['videoWidth'] as num?)?.toInt() ?? 0;
+        final h = (raw['videoHeight'] as num?)?.toInt() ?? 0;
+        if (w > 0 && h > 0) {
+          _videoWidth = w;
+          _videoHeight = h;
+        }
+      });
+      _pollTimer?.cancel();
+      _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        _syncFromNative();
+      });
+    } on PlatformException {
+      // Fall back to static preview when native decoder is unavailable.
+    } on MissingPluginException {
+      // Expected in Dart VM widget tests.
+    }
+  }
+
+  Future<void> _disposeNativeTexture() async {
+    final id = _textureId;
+    _textureId = null;
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      _syncFromNative();
-    });
+    _pollTimer = null;
+    if (id == null) return;
+    try {
+      await _channel.invokeMethod<void>('dispose', id);
+    } on Object {
+      // Ignore teardown races.
+    }
   }
 
   Future<void> _syncFromNative() async {
-    final ch = _channel;
-    if (ch == null || !mounted) return;
+    final id = _textureId;
+    if (id == null || !mounted) return;
     try {
-      final raw = await ch.invokeMapMethod<String, dynamic>('getPlaybackState');
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'getPlaybackState',
+        id,
+      );
       if (raw == null || !mounted) return;
       final playing = (raw['isPlaying'] as bool?) ?? _isPlaying;
       final pos = (raw['positionMs'] as num?)?.toInt() ?? _positionMs;
       final dur = (raw['durationMs'] as num?)?.toInt() ?? _durationMs;
       final muted = (raw['muted'] as bool?) ?? _isMuted;
+      final w = (raw['videoWidth'] as num?)?.toInt() ?? _videoWidth;
+      final h = (raw['videoHeight'] as num?)?.toInt() ?? _videoHeight;
       if (playing != _isPlaying ||
           pos != _positionMs ||
           dur != _durationMs ||
-          muted != _isMuted) {
+          muted != _isMuted ||
+          w != _videoWidth ||
+          h != _videoHeight) {
         setState(() {
           _isPlaying = playing;
           _positionMs = pos;
           if (dur > 0) _durationMs = dur;
           _isMuted = muted;
+          if (w > 0 && h > 0) {
+            _videoWidth = w;
+            _videoHeight = h;
+          }
         });
       }
     } on PlatformException {
-      // Ignore transient platform view teardown ticks.
+      // Ignore transient teardown ticks.
     } on MissingPluginException {
       _pollTimer?.cancel();
     }
@@ -106,8 +200,13 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
   Future<void> _toggleMute() async {
     final next = !_isMuted;
     setState(() => _isMuted = next);
+    final id = _textureId;
+    if (id == null) return;
     try {
-      await _channel?.invokeMethod<void>('setMuted', next);
+      await _channel.invokeMethod<void>('setMuted', <String, Object?>{
+        'textureId': id,
+        'muted': next,
+      });
     } on Object {
       // Keep UI state in sync in test/non-Android hosts.
     }
@@ -116,8 +215,13 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
   Future<void> _togglePlayPause() async {
     final next = !_isPlaying;
     setState(() => _isPlaying = next);
+    final id = _textureId;
+    if (id == null) return;
     try {
-      await _channel?.invokeMethod<void>('setPlaying', next);
+      await _channel.invokeMethod<void>('setPlaying', <String, Object?>{
+        'textureId': id,
+        'playing': next,
+      });
     } on Object {
       // Keep UI state in sync in test/non-Android hosts.
     }
@@ -127,8 +231,13 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
     final total = _durationMs > 0 ? _durationMs : 10000;
     final targetMs = (fraction.clamp(0.0, 1.0) * total).round();
     setState(() => _positionMs = targetMs);
+    final id = _textureId;
+    if (id == null) return;
     try {
-      await _channel?.invokeMethod<void>('seekTo', targetMs);
+      await _channel.invokeMethod<void>('seekTo', <String, Object?>{
+        'textureId': id,
+        'positionMs': targetMs,
+      });
     } on Object {
       // Keep UI state in sync in test/non-Android hosts.
     }
@@ -154,20 +263,16 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTapSurface,
-            child: _hasNativePlayableSource
-                ? AndroidView(
-                    viewType: 'com.openhearth.lucida/video_view',
-                    creationParamsCodec: const StandardMessageCodec(),
-                    creationParams: <String, Object?>{
-                      'sourcePath': widget.decryptedBytes == null
-                          ? widget.asset.sourcePath
-                          : null,
-                      'videoBytes': widget.decryptedBytes,
-                      'autoPlay': widget.autoPlay,
-                      'muted': widget.startMuted,
-                      'looping': true,
-                    },
-                    onPlatformViewCreated: _onPlatformViewCreated,
+            child: _textureId != null
+                ? Center(
+                    child: AspectRatio(
+                      aspectRatio: _displayAspectRatio,
+                      child: Texture(
+                        key: ValueKey<int>(_textureId!),
+                        textureId: _textureId!,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
                   )
                 : Stack(
                     fit: StackFit.expand,
@@ -178,40 +283,43 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
                         compact: false,
                         showDateStampOverlay: false,
                       ),
-                      Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: OhSpacing.md,
-                            vertical: OhSpacing.xs,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.62),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _isPlaying
-                                    ? Icons.play_arrow
-                                    : Icons.pause,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                _isPlaying
-                                    ? (_isMuted ? 'Auto-play (muted)' : 'Playing')
-                                    : 'Paused',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .labelMedium
-                                    ?.copyWith(color: Colors.white),
-                              ),
-                            ],
+                      if (!_hasNativePlayableSource)
+                        Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: OhSpacing.md,
+                              vertical: OhSpacing.xs,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.62),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _isPlaying
+                                      ? Icons.play_arrow
+                                      : Icons.pause,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _isPlaying
+                                      ? (_isMuted
+                                          ? 'Auto-play (muted)'
+                                          : 'Playing')
+                                      : 'Paused',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelMedium
+                                      ?.copyWith(color: Colors.white),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
           ),

@@ -206,7 +206,7 @@ void main() {
 
     test('a card reads back as the draft it was made from', () {
       expect(draftOf(itemOf(ladder(), 'i-a')),
-          const CardDraft.cloze('Water is {{c1::wet}}.'));
+          const CardDraft.cloze('Water is {{c1::wet}}.', sources: ['The sea']));
       expect(draftOf(itemOf(ladder(), 'i-b')),
           const CardDraft.frontBack('Why?', 'Because.'));
     });

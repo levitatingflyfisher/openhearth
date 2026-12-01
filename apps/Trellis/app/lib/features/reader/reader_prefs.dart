@@ -54,6 +54,8 @@ class ReaderTypography {
     this.maxTextWidth = 680,
     this.paragraphSpacing = 8,
     this.typeface = ReaderTypeface.lora,
+    this.eInkMode = false,
+    this.tapZonePagination = false,
   });
 
   /// Multiplies the print body's base font size (theme bodyLarge).
@@ -72,12 +74,20 @@ class ReaderTypography {
 
   final ReaderTypeface typeface;
 
+  /// Pure black-and-white zero-animation mode for E-Ink displays (e.g. Boox).
+  final bool eInkMode;
+
+  /// Tap left/right screen edges in Page mode to jump one viewport up or down.
+  final bool tapZonePagination;
+
   ReaderTypography copyWith({
     double? fontScale,
     double? lineHeight,
     double? maxTextWidth,
     double? paragraphSpacing,
     ReaderTypeface? typeface,
+    bool? eInkMode,
+    bool? tapZonePagination,
   }) =>
       ReaderTypography(
         fontScale: fontScale ?? this.fontScale,
@@ -85,6 +95,8 @@ class ReaderTypography {
         maxTextWidth: maxTextWidth ?? this.maxTextWidth,
         paragraphSpacing: paragraphSpacing ?? this.paragraphSpacing,
         typeface: typeface ?? this.typeface,
+        eInkMode: eInkMode ?? this.eInkMode,
+        tapZonePagination: tapZonePagination ?? this.tapZonePagination,
       );
 
   Map<String, Object?> toJson() => {
@@ -93,6 +105,8 @@ class ReaderTypography {
         'maxTextWidth': maxTextWidth,
         'paragraphSpacing': paragraphSpacing,
         'typeface': _typefaceToWire(typeface),
+        if (eInkMode) 'eInkMode': true,
+        if (tapZonePagination) 'tapZonePagination': true,
       };
 
   /// Lenient the way the house codecs are lenient (`decodeStudyCard`):
@@ -108,6 +122,8 @@ class ReaderTypography {
       maxTextWidth: _num(m['maxTextWidth'], d.maxTextWidth),
       paragraphSpacing: _num(m['paragraphSpacing'], d.paragraphSpacing),
       typeface: _typefaceFromWire(m['typeface']),
+      eInkMode: m['eInkMode'] == true,
+      tapZonePagination: m['tapZonePagination'] == true,
     );
   }
 
@@ -118,11 +134,13 @@ class ReaderTypography {
       other.lineHeight == lineHeight &&
       other.maxTextWidth == maxTextWidth &&
       other.paragraphSpacing == paragraphSpacing &&
-      other.typeface == typeface;
+      other.typeface == typeface &&
+      other.eInkMode == eInkMode &&
+      other.tapZonePagination == tapZonePagination;
 
   @override
-  int get hashCode => Object.hash(
-      fontScale, lineHeight, maxTextWidth, paragraphSpacing, typeface);
+  int get hashCode => Object.hash(fontScale, lineHeight, maxTextWidth,
+      paragraphSpacing, typeface, eInkMode, tapZonePagination);
 }
 
 /// How this reader last read: the mode, the Words speed, and the nearby-
@@ -208,6 +226,8 @@ class ReaderPrefs {
       this.session = const ReaderSession(),
       this.lastPlayedWorkId,
       this.playerClosed = false,
+      this.playbackSpeed = 1.0,
+      this.voiceBoost = false,
       this.voices = const {}});
 
   final ReaderTypography typography;
@@ -226,6 +246,13 @@ class ReaderPrefs {
   /// still bring that work back.
   final bool playerClosed;
 
+  /// Global default audio playback speed (0.5x to 4.0x), persisted across
+  /// restarts and applied whenever no per-podcast override is set.
+  final double playbackSpeed;
+
+  /// Global voice boost toggle, persisted across restarts.
+  final bool voiceBoost;
+
   /// Read aloud's voice for each language (1.5.9), by bare language tag:
   /// [readAloudNeuralVoice], [readAloudDefaultVoice], or a system voice's
   /// name after [readAloudSystemVoicePrefix]. A language with no entry
@@ -242,6 +269,8 @@ class ReaderPrefs {
     int? lastPlayedWorkId,
     bool clearLastPlayedWorkId = false,
     bool? playerClosed,
+    double? playbackSpeed,
+    bool? voiceBoost,
     Map<String, String>? voices,
   }) =>
       ReaderPrefs(
@@ -251,6 +280,8 @@ class ReaderPrefs {
             ? null
             : (lastPlayedWorkId ?? this.lastPlayedWorkId),
         playerClosed: playerClosed ?? this.playerClosed,
+        playbackSpeed: playbackSpeed ?? this.playbackSpeed,
+        voiceBoost: voiceBoost ?? this.voiceBoost,
         voices: voices ?? this.voices,
       );
 
@@ -259,6 +290,8 @@ class ReaderPrefs {
         'session': session.toJson(),
         if (lastPlayedWorkId != null) 'lastPlayedWorkId': lastPlayedWorkId,
         if (playerClosed) 'playerClosed': true,
+        if ((playbackSpeed - 1.0).abs() > 0.001) 'playbackSpeed': playbackSpeed,
+        if (voiceBoost) 'voiceBoost': true,
         if (voices.isNotEmpty) 'voices': voices,
       });
 
@@ -271,6 +304,7 @@ class ReaderPrefs {
       final decoded = json.decode(raw);
       if (decoded is! Map<String, dynamic>) return const ReaderPrefs();
       final rawId = decoded['lastPlayedWorkId'];
+      final rawSpeed = _num(decoded['playbackSpeed'], 1.0).clamp(0.5, 4.0);
       return ReaderPrefs(
           typography: ReaderTypography.fromJson(
               decoded['typography'] as Map<String, dynamic>?),
@@ -280,6 +314,8 @@ class ReaderPrefs {
                   : null),
           lastPlayedWorkId: rawId is int ? rawId : null,
           playerClosed: decoded['playerClosed'] == true,
+          playbackSpeed: (rawSpeed * 20).round() / 20,
+          voiceBoost: decoded['voiceBoost'] == true,
           voices: _voices(decoded['voices']));
     } on FormatException {
       return const ReaderPrefs();

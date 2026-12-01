@@ -390,8 +390,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       children: [
         SpeedControl(
           key: const Key('now-playing-speed'),
-          speed: controller.speed,
+          speed: controller.effectiveSpeed,
           onChanged: controller.setSpeed,
+          controller: controller,
         ),
         door(
           'now-playing-sleep',

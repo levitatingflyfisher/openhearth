@@ -22,6 +22,7 @@ Future<void> showDefinitionSheet(
   Future<void> Function()? onKeepNote,
   Future<void> Function()? onQuickCard,
   Future<void> Function(String question)? onAskSteward,
+  Future<void> Function()? onListenFromHere,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -35,6 +36,7 @@ Future<void> showDefinitionSheet(
       onKeepNote: onKeepNote,
       onQuickCard: onQuickCard,
       onAskSteward: onAskSteward,
+      onListenFromHere: onListenFromHere,
     ),
   );
 }
@@ -49,6 +51,7 @@ class _DefinitionSheet extends StatefulWidget {
     this.onKeepNote,
     this.onQuickCard,
     this.onAskSteward,
+    this.onListenFromHere,
   });
 
   final String word;
@@ -59,6 +62,7 @@ class _DefinitionSheet extends StatefulWidget {
   final Future<void> Function()? onKeepNote;
   final Future<void> Function()? onQuickCard;
   final Future<void> Function(String question)? onAskSteward;
+  final Future<void> Function()? onListenFromHere;
 
   @override
   State<_DefinitionSheet> createState() => _DefinitionSheetState();
@@ -91,7 +95,8 @@ class _DefinitionSheetState extends State<_DefinitionSheet> {
   bool get _hasQuickCapture =>
       widget.onKeepNote != null ||
       widget.onQuickCard != null ||
-      widget.onAskSteward != null;
+      widget.onAskSteward != null ||
+      widget.onListenFromHere != null;
 
   @override
   Widget build(BuildContext context) {
@@ -198,6 +203,19 @@ class _DefinitionSheetState extends State<_DefinitionSheet> {
                       },
                       icon: const Icon(Icons.bolt_outlined),
                       label: const Text('1-tap card'),
+                    ),
+                  if (widget.onListenFromHere case final listenHere?)
+                    OutlinedButton.icon(
+                      key: const Key('definition-sheet-listen-here'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: () async {
+                        Navigator.of(context).pop();
+                        await listenHere();
+                      },
+                      icon: const Icon(Icons.headphones_outlined),
+                      label: const Text('Listen from here'),
                     ),
                   if (widget.onAskSteward case final askSteward?)
                     OutlinedButton.icon(

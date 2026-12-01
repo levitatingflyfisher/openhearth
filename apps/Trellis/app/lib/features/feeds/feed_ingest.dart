@@ -140,9 +140,40 @@ FeedRefreshState stateOfFeed(Feed feed) => decodeBreakerState(
 /// is exactly what the fleet's "no second copy" law forbids. A feed whose
 /// content:encoded merely repeats the excerpt (some hosts do) falls back
 /// to the plain desc segment, same as before this phase.
+/// Strips 1x1 / invisible tracking-pixel `<img>` tags and common newsletter
+/// open-tracking beacons before HTML article extraction.
+String stripTrackingPixelsHtml(String html) {
+  return html.replaceAllMapped(_imgTagRe, (m) {
+    final tag = m.group(0)!;
+    final lower = tag.toLowerCase();
+    if (_pixelDimRe.hasMatch(lower) ||
+        lower.contains('display:none') ||
+        lower.contains('display: none') ||
+        lower.contains('visibility:hidden') ||
+        _trackerHostRe.hasMatch(lower)) {
+      return '';
+    }
+    return tag;
+  });
+}
+
+final _imgTagRe = RegExp(r'<img\b[^>]*>', caseSensitive: false);
+final _pixelDimRe = RegExp(
+  r'\b(?:width|height)\s*=\s*[\x22\x27]?\s*[01](?:px)?\s*[\x22\x27]?|'
+  r'(?:width|height)\s*:\s*[01]px',
+  caseSensitive: false,
+);
+final _trackerHostRe = RegExp(
+  r'(?:open\.substack\.com|substack\.com/o/|mg\d*\.substack\.com/o/|'
+  r'list-manage\.com/track/open|sendgrid\.net/wf/open|'
+  r'email\.mg\.|mailchi\.mp/track|beehiiv\.com/track|convertkit\.com/o/)',
+  caseSensitive: false,
+);
+
 List<SegmentRow> _segmentsFor(FeedItem item) {
-  final html = item.contentHtml;
-  if (item.enclosure == null && html != null) {
+  final rawHtml = item.contentHtml;
+  if (item.enclosure == null && rawHtml != null) {
+    final html = stripTrackingPixelsHtml(rawHtml);
     final article = extractArticle(html);
     final paragraphs = [
       for (final block in article.blocks)

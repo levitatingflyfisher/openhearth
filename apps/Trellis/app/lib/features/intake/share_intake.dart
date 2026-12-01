@@ -33,6 +33,7 @@ import 'package:intake_core/intake_core.dart'
         parseMarkdown;
 
 import '../../db/database.dart';
+import '../../services/eml_importer.dart';
 import '../models/format.dart';
 import 'article_fetch.dart';
 import 'audiobook_import.dart';
@@ -275,7 +276,7 @@ const maxSharedTextBytes = 8 * 1024 * 1024;
 /// A double tap on Share, or a bot that sends twice, is one share.
 const _sameTextWindow = Duration(minutes: 1);
 
-enum _FileKind { epub, docx, pdf, audio, text, html, other }
+enum _FileKind { epub, docx, pdf, audio, text, html, eml, other }
 
 _FileKind _kindOf(SharedFile f) {
   final mime = (f.mimeType ?? '').toLowerCase();
@@ -286,6 +287,12 @@ _FileKind _kindOf(SharedFile f) {
   if (mime == 'application/pdf' || ext == 'pdf') return _FileKind.pdf;
   if (mime.startsWith('audio/') || audiobookExtensions.contains(ext)) {
     return _FileKind.audio;
+  }
+  if (mime == 'message/rfc822' ||
+      mime == 'application/eml' ||
+      mime == 'text/eml' ||
+      ext == 'eml') {
+    return _FileKind.eml;
   }
   if (mime == 'text/html' || ext == 'html' || ext == 'htm') {
     return _FileKind.html;
@@ -734,6 +741,13 @@ class ShareIntake {
               } else {
                 failed++;
               }
+            case _FileKind.eml:
+              final out = await _emlFile(f, p.sourceApp);
+              if (out is ShareSaved) {
+                saved.add(out);
+              } else {
+                failed++;
+              }
             case _FileKind.other:
               failed++;
           }
@@ -877,6 +891,41 @@ class ShareIntake {
         profileId: profileId,
         workId: id,
         epochDay: nowMs ~/ Duration.millisecondsPerDay));
+    return ShareSaved(id, inLatest: true);
+  }
+
+  /// An offline RFC-5322 `.eml` email shared or opened with Trellis: strips
+  /// tracking pixels and unsubscribe boilerplate and drops a clean article
+  /// into Latest.
+  Future<ShareOutcome> _emlFile(SharedFile f, String? sourceApp) async {
+    final raw = await _boundedText(f);
+    if (raw == null) {
+      return const ShareRefused('That file is too large to read here.');
+    }
+    final parsed = parseEml(raw, fallbackTitle: f.name);
+    if (parsed.segments.isEmpty) {
+      return const ShareRefused('There was nothing in that email to read.');
+    }
+    final nowMs = _nowMs;
+    final hash = sha256.convert(utf8.encode(raw)).toString().substring(0, 16);
+    final guid = (parsed.messageId != null && parsed.messageId!.isNotEmpty)
+        ? 'eml:${parsed.messageId}'
+        : 'eml:$hash:$nowMs';
+    final id = await _intoLatest(
+      guid: guid,
+      sourceApp: parsed.senderLabel ?? sourceApp ?? 'Email',
+      store: () async {
+        final workId = await db.spineDao.insertWork(
+          profileId: profileId,
+          kind: 'article',
+          title: parsed.title,
+          persistence: 'ephemeron',
+          firstSeenEpochDay: nowMs ~/ Duration.millisecondsPerDay,
+        );
+        await db.spineDao.insertSegments(workId, parsed.segments);
+        return workId;
+      },
+    );
     return ShareSaved(id, inLatest: true);
   }
 }

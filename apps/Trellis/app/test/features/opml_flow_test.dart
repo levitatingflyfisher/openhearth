@@ -555,12 +555,24 @@ void main() {
 
     expect(find.text('Playback settings'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('feed-settings-speed-1.5')));
-    for (final k in ['feed-settings-skip-intro-15',
-        'feed-settings-skip-outro-30']) {
-      await tester.ensureVisible(find.byKey(Key(k)));
+    await tester.tap(find.byKey(const Key('feed-settings-speed-override')));
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 5; i++) {
+      await tester.tap(find.byKey(const Key('feed-settings-speed-up')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(Key(k)));
+    }
+    for (var i = 0; i < 3; i++) {
+      final f = find.byKey(const Key('feed-settings-skip-intro-up'));
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+    for (var i = 0; i < 4; i++) {
+      final f = find.byKey(const Key('feed-settings-skip-outro-up'));
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
       await tester.pumpAndSettle();
     }
     await tester.ensureVisible(find.byKey(const Key('feed-settings-save')));
@@ -574,7 +586,7 @@ void main() {
   });
 
   testWidgets('the settings screen shows what was already saved, and '
-      '"Use app default" clears the speed override', (tester) async {
+      'turning off custom speed clears the speed override', (tester) async {
     final feedId = await db.feedsDao.insertFeed(
       profileId: profile.id,
       url: 'https://cast.test/feed',
@@ -595,12 +607,12 @@ void main() {
     await tester.tap(find.text('Podcast settings'));
     await tester.pumpAndSettle();
 
-    ChoiceChip chip(String k) => tester.widget<ChoiceChip>(find.byKey(Key(k)));
-    expect(chip('feed-settings-skip-intro-10').selected, isTrue);
-    expect(chip('feed-settings-skip-outro-20').selected, isTrue,
-        reason: 'a value from before the chips gets a chip of its own');
+    expect(find.text('1.75×'), findsOneWidget);
+    expect(find.text('10 s'), findsOneWidget);
+    expect(find.text('20 s'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('feed-settings-speed-default')));
+    await tester.tap(find.byKey(const Key('feed-settings-speed-override')));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(const Key('feed-settings-save')));
     await tester.tap(find.byKey(const Key('feed-settings-save')));
     await tester.pumpAndSettle();
@@ -628,12 +640,15 @@ void main() {
       await tester.tap(find.text('Podcast settings'));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Keep downloaded audio'), findsOneWidget);
-      final five = find.byKey(const Key('feed-settings-keep-latest-audio-5'));
-      await tester.ensureVisible(five);
+      expect(find.textContaining('Keep newest audio'), findsOneWidget);
+      final up = find.byKey(const Key('feed-settings-keep-latest-audio-up'));
+      await tester.ensureVisible(up);
       await tester.pumpAndSettle();
-      await tester.tap(five);
-      await tester.pumpAndSettle();
+      // All -> 1 -> 3 -> 5
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(up);
+        await tester.pumpAndSettle();
+      }
       await tester.ensureVisible(find.byKey(const Key('feed-settings-save')));
       await tester.tap(find.byKey(const Key('feed-settings-save')));
       await tester.pumpAndSettle();
@@ -661,8 +676,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Trim silence'), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const Key('feed-settings-dsp-on')));
-      await tester.tap(find.byKey(const Key('feed-settings-dsp-on')));
+      final onBtn = find.descendant(
+        of: find.byKey(const Key('feed-settings-dsp')),
+        matching: find.text('On'),
+      );
+      await tester.ensureVisible(onBtn);
+      await tester.tap(onBtn);
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const Key('feed-settings-save')));
       await tester.tap(find.byKey(const Key('feed-settings-save')));
       await tester.pumpAndSettle();
@@ -688,10 +708,13 @@ void main() {
     await tester.tap(find.text('Podcast settings'));
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(
-      find.byKey(const Key('feed-settings-dsp-default')),
+    final defBtn = find.descendant(
+      of: find.byKey(const Key('feed-settings-dsp')),
+      matching: find.text('Default'),
     );
-    await tester.tap(find.byKey(const Key('feed-settings-dsp-default')));
+    await tester.ensureVisible(defBtn);
+    await tester.tap(defBtn);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(const Key('feed-settings-save')));
     await tester.tap(find.byKey(const Key('feed-settings-save')));
     await tester.pumpAndSettle();
