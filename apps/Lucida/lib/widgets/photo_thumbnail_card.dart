@@ -59,6 +59,9 @@ class PhotoCanvasView extends StatelessWidget {
   }
 
   Widget _buildBaseImage(BuildContext context) {
+    if (asset.isVideo) {
+      return _buildArtFrame(context);
+    }
     if (imageBytes != null && imageBytes!.isNotEmpty) {
       return Image.memory(
         imageBytes!,
@@ -139,6 +142,9 @@ class PhotoCanvasView extends StatelessWidget {
   }
 
   static IconData _iconForAsset(PhotoAsset asset) {
+    if (asset.isVideo) {
+      return Icons.videocam_outlined;
+    }
     if (asset.clearance == PhotoClearance.privateVault) {
       return Icons.lock_outline;
     }
@@ -325,18 +331,55 @@ class PhotoGridTile extends StatelessWidget {
                           )
                         : const SizedBox.shrink()),
               ),
-              // Top-right: Private clearance lock or Punctum badge
+              // Top-right: Video duration/play badge, Private clearance lock, or Punctum badge
               Positioned(
                 top: 4,
                 right: 4,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (asset.isVideo)
+                      Container(
+                        key: Key('video_badge_${asset.id}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.play_arrow,
+                              size: 12,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              asset.formattedDuration,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
                     if (asset.clearance == PhotoClearance.privateVault)
-                      _MiniBadge(
-                        icon: Icons.lock,
-                        bg: roles.urgency,
-                        fg: Colors.white,
+                      Padding(
+                        padding: EdgeInsets.only(left: asset.isVideo ? 2 : 0),
+                        child: _MiniBadge(
+                          icon: Icons.lock,
+                          bg: roles.urgency,
+                          fg: Colors.white,
+                        ),
                       ),
                     if (showPunctumBadge && asset.punctumHighlight)
                       Padding(

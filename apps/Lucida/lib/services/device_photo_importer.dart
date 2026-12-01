@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../models/photo_asset.dart';
+
 /// Result of requesting read-only local photo access on Android.
 enum MediaPermissionStatus {
   granted,
@@ -28,12 +30,16 @@ class PickedDevicePhoto {
     required this.fileName,
     this.fileBytes,
     this.capturedAt,
+    this.mediaType = MediaType.photo,
+    this.durationMs,
   });
 
   final String sourcePath;
   final String fileName;
   final Uint8List? fileBytes;
   final DateTime? capturedAt;
+  final MediaType mediaType;
+  final int? durationMs;
 }
 
 /// Structured output from scanning phone Camera/Pictures or a custom path.
@@ -91,10 +97,11 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
   static const MethodChannel _channel =
       MethodChannel('com.openhearth.lucida/media_permissions');
 
-  /// Standard Android shared photo directories.
+  /// Standard Android shared photo and video directories.
   static const List<String> androidDefaultPhotoRoots = [
     '/storage/emulated/0/DCIM',
     '/storage/emulated/0/Pictures',
+    '/storage/emulated/0/Movies',
   ];
 
   static const Set<String> supportedExtensions = {
@@ -108,12 +115,25 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
     '.gif',
   };
 
+  static const Set<String> supportedVideoExtensions = MediaType.videoExtensions;
+
+  static const int _maxInMemoryBytes = 24 * 1024 * 1024;
+
   final List<String> _defaultScanRoots;
   final Future<MediaPermissionStatus> Function()? _permissionRequester;
 
   static bool isSupportedImagePath(String filePath) {
     final ext = p.extension(filePath).toLowerCase();
     return supportedExtensions.contains(ext);
+  }
+
+  static bool isSupportedVideoPath(String filePath) {
+    final ext = p.extension(filePath).toLowerCase();
+    return supportedVideoExtensions.contains(ext);
+  }
+
+  static bool isSupportedMediaPath(String filePath) {
+    return isSupportedImagePath(filePath) || isSupportedVideoPath(filePath);
   }
 
   Future<MediaPermissionStatus> requestReadImagesPermission() async {
@@ -145,9 +165,9 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
   @override
   Future<List<PickedDevicePhoto>> pickPhotosFromPhone() async {
     final picked = await FilePicker.platform.pickFiles(
-      type: FileType.image,
+      type: FileType.media,
       allowMultiple: true,
-      withData: true,
+      withData: false,
     );
     if (picked == null || picked.files.isEmpty) {
       return const [];
@@ -163,21 +183,25 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
         if (diskFile.existsSync()) {
           try {
             capturedAt = diskFile.lastModifiedSync().toUtc();
-            bytes ??= await diskFile.readAsBytes();
+            final size = diskFile.lengthSync();
+            if (bytes == null && size <= _maxInMemoryBytes) {
+              bytes = await diskFile.readAsBytes();
+            }
           } on FileSystemException {
             // Fall back to picker metadata if direct stat/read is restricted.
           }
         }
       }
       final fallbackName = file.name.isNotEmpty ? file.name : 'photo.jpg';
+      final resolvedPath =
+          (path != null && path.isNotEmpty) ? path : '/picked/$fallbackName';
       results.add(
         PickedDevicePhoto(
-          sourcePath: (path != null && path.isNotEmpty)
-              ? path
-              : '/picked/$fallbackName',
+          sourcePath: resolvedPath,
           fileName: fallbackName,
           fileBytes: bytes,
           capturedAt: capturedAt,
+          mediaType: MediaType.fromPath(resolvedPath),
         ),
       );
     }
@@ -244,25 +268,27 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
 
     final asFile = File(trimmed);
     if (asFile.existsSync()) {
-      if (!isSupportedImagePath(trimmed)) {
+      if (!isSupportedMediaPath(trimmed)) {
         return FolderScanOutput(
           status: FolderScanStatus.empty,
           message:
-              'The file at "$trimmed" is not a supported photo format (JPG, PNG, WEBP, HEIC, DNG, or GIF).',
+              'The file at "$trimmed" is not a supported photo or video format.',
         );
       }
       try {
-        final bytes = await asFile.readAsBytes();
+        final size = asFile.lengthSync();
+        final bytes = size <= _maxInMemoryBytes ? await asFile.readAsBytes() : null;
         final stat = asFile.lastModifiedSync().toUtc();
         return FolderScanOutput(
           status: FolderScanStatus.ok,
-          message: 'Found 1 photo at "$trimmed".',
+          message: 'Found 1 media file at "$trimmed".',
           photos: [
             PickedDevicePhoto(
               sourcePath: asFile.path,
               fileName: p.basename(asFile.path),
               fileBytes: bytes,
               capturedAt: stat,
+              mediaType: MediaType.fromPath(asFile.path),
             ),
           ],
           scannedFolders: [p.dirname(asFile.path)],
@@ -324,9 +350,11 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
         if (name.startsWith('.')) continue;
         if (entity is Directory) {
           await _collectPhotosFromDirectory(entity, out);
-        } else if (entity is File && isSupportedImagePath(entity.path)) {
+        } else if (entity is File && isSupportedMediaPath(entity.path)) {
           try {
-            final bytes = await entity.readAsBytes();
+            final size = entity.lengthSync();
+            final bytes =
+                size <= _maxInMemoryBytes ? await entity.readAsBytes() : null;
             final modified = entity.lastModifiedSync().toUtc();
             out.add(
               PickedDevicePhoto(
@@ -334,6 +362,7 @@ class LocalDevicePhotoImporter implements DevicePhotoImporter {
                 fileName: name,
                 fileBytes: bytes,
                 capturedAt: modified,
+                mediaType: MediaType.fromPath(entity.path),
               ),
             );
           } on FileSystemException {

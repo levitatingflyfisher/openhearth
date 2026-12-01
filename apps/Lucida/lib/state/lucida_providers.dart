@@ -455,6 +455,8 @@ class LucidaNotifier extends Notifier<LucidaState> {
         fileBytes: photo.fileBytes,
         capturedAt: photo.capturedAt,
         title: photo.fileName,
+        mediaType: photo.mediaType,
+        durationMs: photo.durationMs,
         skipIfDuplicate: true,
       );
       if (res.isExactDuplicate) {

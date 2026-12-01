@@ -7,38 +7,77 @@ import '../models/photo_asset.dart';
 import '../services/dam_service.dart';
 import '../services/punctum_bridge.dart';
 import '../state/lucida_providers.dart';
-import '../widgets/photo_thumbnail_card.dart';
+import '../widgets/zoomable_media_page.dart';
 import 'locked_folder_screen.dart';
 
-/// Full-screen Photo Viewer, Non-Destructive Film LUT / Crop Editor, Corporate
-/// DAM Inspector, Decoupled PunctumTemporis Day-Key Bridge, and 1-Tap EXIF-
-/// Stripped Privacy Share Guard.
+/// Full-screen edge-to-edge immersive photo & local video lightbox with:
+/// - Swipeable [PageView] carousel across the current photo list
+/// - Pinch-to-zoom (1.0x..5.0x) and double-tap 2.5x zoom toggle
+/// - Single-tap minimal chrome toggle
+/// - Muted auto-play looping for local videos
+/// - Slide-up Edit & Info bottom sheet for non-destructive edits, tags,
+///   revision history, rights clearance, and privacy sharing
 class PhotoDetailScreen extends ConsumerStatefulWidget {
-  const PhotoDetailScreen({super.key, required this.assetId});
+  const PhotoDetailScreen({
+    super.key,
+    required this.assetId,
+    this.assetIds,
+  });
 
   final String assetId;
+  final List<String>? assetIds;
 
   @override
   ConsumerState<PhotoDetailScreen> createState() => _PhotoDetailScreenState();
 }
 
 class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
-  final TextEditingController _quickCaptionCtrl = TextEditingController();
-  final TextEditingController _tagInputCtrl = TextEditingController();
-  final TextEditingController _personInputCtrl = TextEditingController();
-  bool _captionSynced = false;
+  late final PageController _pageController;
+  late List<String> _carouselIds;
+  late int _currentIndex;
+  bool _chromeVisible = true;
+  bool _isZoomed = false;
   bool _stripExifOnShare = true;
 
   @override
+  void initState() {
+    super.initState();
+    final initialIds = widget.assetIds;
+    if (initialIds != null && initialIds.contains(widget.assetId)) {
+      _carouselIds = List<String>.from(initialIds);
+    } else {
+      _carouselIds = [widget.assetId];
+    }
+    _currentIndex = _carouselIds.indexOf(widget.assetId).clamp(
+          0,
+          _carouselIds.length - 1,
+        );
+    _pageController = PageController(initialPage: _currentIndex);
+  }
+
+  @override
   void dispose() {
-    _quickCaptionCtrl.dispose();
-    _tagInputCtrl.dispose();
-    _personInputCtrl.dispose();
+    _pageController.dispose();
     super.dispose();
+  }
+
+  List<String> _resolvedIds(LucidaState state) {
+    final valid = _carouselIds
+        .where((id) => state.findOpenAsset(id) != null)
+        .toList();
+    if (valid.isNotEmpty) return valid;
+    if (state.findOpenAsset(widget.assetId) != null) return [widget.assetId];
+    return const [];
   }
 
   Future<void> _update(PhotoAsset updated) async {
     await ref.read(lucidaProvider.notifier).updateAsset(updated);
+  }
+
+  Future<void> _removePhoto(PhotoAsset asset) async {
+    await ref.read(lucidaProvider.notifier).softDeleteAsset(asset.id);
+    if (!mounted) return;
+    Navigator.of(context).pop(asset);
   }
 
   Future<void> _handlePrivacyShare(PhotoAsset asset) async {
@@ -76,16 +115,15 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                 ),
                 const SizedBox(height: OhSpacing.xs),
                 Text(
-                  'Clearance: ${asset.clearance.label} | '
-                  'Film LUT: ${prep.appliedFilmPreset.label}',
+                  '${asset.clearance.label} | ${prep.appliedFilmPreset.label}',
                   style: Theme.of(ctx).textTheme.bodyMedium,
                 ),
-                const SizedBox(height: OhSpacing.sm),
+                const SizedBox(height: OhSpacing.xs),
                 Text(
                   prep.stripExifAndGps
                       ? 'EXIF & GPS Stripped: '
-                          '${prep.strippedFields.isEmpty ? 'Clean copy (no sensitive EXIF present)' : prep.strippedFields.join(', ')}'
-                      : 'Original EXIF & GPS preserved for trusted recipient.',
+                          '${prep.strippedFields.isEmpty ? 'Clean copy' : prep.strippedFields.join(', ')}'
+                      : 'Original EXIF preserved.',
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
                 const SizedBox(height: OhSpacing.md),
@@ -95,11 +133,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                     Navigator.of(ctx).pop();
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text(
-                          prep.stripExifAndGps
-                              ? 'Prepared EXIF-stripped share copy of "${asset.displayTitle}"'
-                              : 'Prepared share copy of "${asset.displayTitle}"',
-                        ),
+                        content: Text('Prepared "${asset.displayTitle}"'),
                       ),
                     );
                   },
@@ -135,14 +169,8 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'PunctumTemporis Day Handoff (${asset.dayKey})',
+                  'Punctum Handoff (${asset.dayKey})',
                   style: Theme.of(ctx).textTheme.titleLarge,
-                ),
-                const SizedBox(height: OhSpacing.xs),
-                Text(
-                  'Open decoupled JSON contract (${PunctumBridge.defaultFileName}). '
-                  'GPS is stripped by default.',
-                  style: Theme.of(ctx).textTheme.bodySmall,
                 ),
                 const SizedBox(height: OhSpacing.sm),
                 Container(
@@ -164,16 +192,14 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                     if (!ctx.mounted) return;
                     Navigator.of(ctx).pop();
                     messenger.showSnackBar(
-                      const SnackBar(
-                        content: Text('Copied PunctumTemporis handoff JSON'),
-                      ),
+                      const SnackBar(content: Text('Copied handoff JSON')),
                     );
                   },
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(48, 48),
                   ),
                   icon: const Icon(Icons.copy_outlined),
-                  label: const Text('Copy Handoff JSON'),
+                  label: const Text('Copy JSON'),
                 ),
               ],
             ),
@@ -188,7 +214,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('XMP Sidecar Preview'),
+        title: const Text('XMP Sidecar'),
         content: SingleChildScrollView(
           child: SelectableText(
             xml,
@@ -209,11 +235,8 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
   Future<void> _moveToLockedFolder(PhotoAsset asset) async {
     final confirmed = await showOhConfirm(
       context,
-      title: 'Move "${asset.displayTitle}" to Locked Folder?',
-      message:
-          'This photo and its metadata will be encrypted locally with '
-          'ChaCha20-Poly1305 AEAD and hidden from Library, Search, Smart '
-          'Albums, People, Places, Memories, and PunctumTemporis.',
+      title: 'Lock "${asset.displayTitle}"?',
+      message: 'Encrypted locally and hidden from Photos, Search, and Memories.',
       confirmLabel: 'Encrypt & Lock',
     );
     if (!confirmed || !mounted) return;
@@ -237,10 +260,344 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
     }
   }
 
-  Future<void> _removePhoto(PhotoAsset asset) async {
-    await ref.read(lucidaProvider.notifier).softDeleteAsset(asset.id);
-    if (!mounted) return;
-    Navigator.of(context).pop(asset);
+  Future<void> _openEditInfoSheet(
+    String assetId, {
+    bool expandInfo = false,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _OpenEditInfoSheet(
+        assetId: assetId,
+        expandInfo: expandInfo,
+        stripExifOnShare: _stripExifOnShare,
+        onStripExifChanged: (v) => setState(() => _stripExifOnShare = v),
+        onShare: _handlePrivacyShare,
+        onPunctum: _showPunctumHandoffSheet,
+        onXmp: _showXmpSidecarDialog,
+        onLock: _moveToLockedFolder,
+        onDelete: _removePhoto,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(lucidaProvider);
+    final ids = _resolvedIds(state);
+
+    if (ids.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Photo')),
+        body: OhErrorState(
+          title: 'Photo removed',
+          message: 'No longer in active library.',
+          retryLabel: 'Back',
+          onRetry: () => Navigator.of(context).pop(),
+        ),
+      );
+    }
+
+    final safeIdx = _currentIndex.clamp(0, ids.length - 1);
+    final currentAsset = state.findOpenAsset(ids[safeIdx])!;
+
+    return Scaffold(
+      key: const Key('photo_lightbox_screen'),
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // Edge-to-edge swipeable full-screen media carousel
+          PageView.builder(
+            key: const Key('photo_lightbox_pager'),
+            controller: _pageController,
+            physics: _isZoomed
+                ? const NeverScrollableScrollPhysics()
+                : const PageScrollPhysics(),
+            itemCount: ids.length,
+            onPageChanged: (idx) {
+              setState(() {
+                _currentIndex = idx;
+                _isZoomed = false;
+              });
+            },
+            itemBuilder: (ctx, idx) {
+              final item = state.findOpenAsset(ids[idx]);
+              if (item == null) return const SizedBox.shrink();
+              return ZoomableMediaPage(
+                key: ValueKey('page_${item.id}'),
+                asset: item,
+                viewerKey: idx == safeIdx
+                    ? const Key('photo_detail_interactive_viewer')
+                    : null,
+                showVideoControls: _chromeVisible,
+                onSingleTap: () =>
+                    setState(() => _chromeVisible = !_chromeVisible),
+                onZoomChanged: (zoomed) {
+                  if (mounted && idx == _currentIndex) {
+                    setState(() => _isZoomed = zoomed);
+                  }
+                },
+              );
+            },
+          ),
+
+          // Minimal floating top bar (hidden cleanly on tap)
+          if (_chromeVisible)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                key: const Key('lightbox_top_bar'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.78),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+                child: SafeArea(
+                  bottom: false,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        key: const Key('lightbox_back_button'),
+                        tooltip: 'Back',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(
+                          Icons.arrow_back,
+                          color: Colors.white,
+                        ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              currentAsset.displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                            Text(
+                              ids.length > 1
+                                  ? '${currentAsset.dayKey} | ${safeIdx + 1}/${ids.length}'
+                                  : currentAsset.dayKey,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('detail_share_bar_button'),
+                        tooltip: 'Share',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => _handlePrivacyShare(currentAsset),
+                        icon: const Icon(
+                          Icons.ios_share_outlined,
+                          color: Colors.white,
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('detail_bar_delete_button'),
+                        tooltip: 'Delete',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => _removePhoto(currentAsset),
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          // Minimal floating bottom action bar (hidden cleanly on tap)
+          if (_chromeVisible)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                key: const Key('lightbox_bottom_bar'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.82),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: OhSpacing.sm,
+                      vertical: OhSpacing.xs,
+                    ),
+                    child: Row(
+                      children: [
+                        _LightboxAction(
+                          buttonKey: const Key('lightbox_favorite_button'),
+                          icon: currentAsset.isFavorite
+                              ? Icons.favorite
+                              : Icons.favorite_border,
+                          label: 'Fav',
+                          onPressed: () => _update(
+                            currentAsset.copyWith(
+                              isFavorite: !currentAsset.isFavorite,
+                            ),
+                          ),
+                        ),
+                        _LightboxAction(
+                          buttonKey: const Key('lightbox_edit_button'),
+                          icon: Icons.tune_outlined,
+                          label: 'Edit',
+                          onPressed: () => _openEditInfoSheet(currentAsset.id),
+                        ),
+                        _LightboxAction(
+                          buttonKey: const Key('lightbox_info_button'),
+                          icon: Icons.info_outline,
+                          label: 'Info',
+                          onPressed: () => _openEditInfoSheet(
+                            currentAsset.id,
+                            expandInfo: true,
+                          ),
+                        ),
+                        _LightboxAction(
+                          buttonKey: const Key('privacy_share_button'),
+                          icon: Icons.ios_share_outlined,
+                          label: 'Share',
+                          onPressed: () => _handlePrivacyShare(currentAsset),
+                        ),
+                        _LightboxAction(
+                          buttonKey: const Key('detail_delete_button'),
+                          icon: Icons.delete_outline,
+                          label: 'Delete',
+                          onPressed: () => _removePhoto(currentAsset),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LightboxAction extends StatelessWidget {
+  const _LightboxAction({
+    required this.buttonKey,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final Key buttonKey;
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton.icon(
+      key: buttonKey,
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: Colors.white,
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+      ),
+      icon: Icon(icon, size: 20, color: Colors.white),
+      label: Text(label),
+    );
+  }
+}
+
+class _OpenEditInfoSheet extends ConsumerStatefulWidget {
+  const _OpenEditInfoSheet({
+    required this.assetId,
+    required this.expandInfo,
+    required this.stripExifOnShare,
+    required this.onStripExifChanged,
+    required this.onShare,
+    required this.onPunctum,
+    required this.onXmp,
+    required this.onLock,
+    required this.onDelete,
+  });
+
+  final String assetId;
+  final bool expandInfo;
+  final bool stripExifOnShare;
+  final ValueChanged<bool> onStripExifChanged;
+  final Future<void> Function(PhotoAsset asset) onShare;
+  final Future<void> Function(PhotoAsset asset) onPunctum;
+  final Future<void> Function(PhotoAsset asset) onXmp;
+  final Future<void> Function(PhotoAsset asset) onLock;
+  final Future<void> Function(PhotoAsset asset) onDelete;
+
+  @override
+  ConsumerState<_OpenEditInfoSheet> createState() => _OpenEditInfoSheetState();
+}
+
+class _OpenEditInfoSheetState extends ConsumerState<_OpenEditInfoSheet> {
+  final TextEditingController _captionCtrl = TextEditingController();
+  final TextEditingController _tagCtrl = TextEditingController();
+  final TextEditingController _personCtrl = TextEditingController();
+  bool _captionSynced = false;
+  late bool _stripExif;
+
+  @override
+  void initState() {
+    super.initState();
+    _stripExif = widget.stripExifOnShare;
+  }
+
+  @override
+  void dispose() {
+    _captionCtrl.dispose();
+    _tagCtrl.dispose();
+    _personCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _update(PhotoAsset updated) async {
+    await ref.read(lucidaProvider.notifier).updateAsset(updated);
   }
 
   @override
@@ -251,74 +608,53 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
     final roles = OhColorRoles.of(context);
 
     if (asset == null) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Photo Detail')),
-        body: OhErrorState(
-          title: 'This photo is no longer in the active library',
-          message: 'It may have been removed or restored from another backup.',
-          retryLabel: 'Back to Library',
-          onRetry: () => Navigator.of(context).pop(),
+      return const SafeArea(
+        child: Padding(
+          padding: OhSpacing.insetMd,
+          child: Text('Photo removed'),
         ),
       );
     }
 
     if (!_captionSynced) {
-      _quickCaptionCtrl.text = asset.editRecipe.quickCaption;
+      _captionCtrl.text = asset.editRecipe.quickCaption;
       _captionSynced = true;
     }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(asset.displayTitle),
-        actions: [
-          OhBarActions(
-            children: [
-              OhBarAction(
-                key: const Key('detail_share_bar_button'),
-                icon: Icons.ios_share_outlined,
-                label: 'Share',
-                onPressed: () => _handlePrivacyShare(asset),
-              ),
-              OhBarAction(
-                key: const Key('detail_bar_delete_button'),
-                icon: Icons.delete_outline,
-                label: 'Delete',
-                onPressed: () => _removePhoto(asset),
-              ),
-            ],
-          ),
-        ],
-      ),
-      body: OhPage(
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      minChildSize: 0.4,
+      maxChildSize: 0.92,
+      builder: (ctx, scrollController) => SafeArea(
         child: ListView(
           key: const Key('photo_detail_list'),
-          padding: const EdgeInsets.only(
-            top: OhSpacing.sm,
-            bottom: OhSpacing.xl,
-          ),
+          controller: scrollController,
+          padding: OhSpacing.insetMd,
           children: [
-            // Full-bleed pinch-zoom photo stage
-            ClipRRect(
-              borderRadius: OhRadii.md,
-              child: Container(
-                height: 360,
-                color: Colors.black,
-                child: InteractiveViewer(
-                  key: const Key('photo_detail_interactive_viewer'),
-                  minScale: 1.0,
-                  maxScale: 4.0,
-                  child: PhotoCanvasView(
-                    asset: asset,
-                    fit: BoxFit.contain,
-                    compact: false,
-                    applyAspectCrop: true,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    asset.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium,
                   ),
                 ),
-              ),
+                IconButton(
+                  tooltip: 'Close sheet',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
             ),
-            const SizedBox(height: OhSpacing.sm),
 
-            // Compact Quick Cull & Stars (no wordy card chrome)
+            // Quick Cull & Stars
             Wrap(
               spacing: OhSpacing.xs,
               runSpacing: OhSpacing.xs,
@@ -373,9 +709,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                       minHeight: 48,
                     ),
                     onPressed: () => _update(
-                      asset.copyWith(
-                        rating: asset.rating == star ? 0 : star,
-                      ),
+                      asset.copyWith(rating: asset.rating == star ? 0 : star),
                     ),
                     icon: Icon(
                       star <= asset.rating ? Icons.star : Icons.star_border,
@@ -385,226 +719,136 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
             ),
             const SizedBox(height: OhSpacing.xs),
 
-            // Compact Non-Destructive Edit Card
-            Card(
-              child: Padding(
-                padding: OhSpacing.insetSm,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Edit',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                        ),
-                        if (asset.isEdited)
-                          TextButton(
-                            key: const Key('reset_edit_button'),
-                            onPressed: () {
-                              _quickCaptionCtrl.clear();
-                              _update(
-                                asset.copyWith(
-                                  editRecipe: const PhotoEditRecipe(),
-                                ),
-                              );
-                            },
-                            style: TextButton.styleFrom(
-                              minimumSize: const Size(48, 48),
-                            ),
-                            child: const Text('Reset'),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: OhSpacing.xs),
-                    Wrap(
-                      spacing: OhSpacing.xs,
-                      runSpacing: OhSpacing.xs,
-                      children: [
-                        for (final preset in FilmPreset.values)
-                          ChoiceChip(
-                            key: Key('preset_${preset.name}'),
-                            selected: asset.editRecipe.filmPreset == preset,
-                            label: Text(preset.label),
-                            onSelected: (_) => _update(
-                              asset.copyWith(
-                                editRecipe: asset.editRecipe.copyWith(
-                                  filmPreset: preset,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: OhSpacing.sm),
-                    Wrap(
-                      spacing: OhSpacing.xs,
-                      runSpacing: OhSpacing.xs,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        for (final aspect in CropAspect.values)
-                          ChoiceChip(
-                            key: Key('crop_${aspect.name}'),
-                            selected: asset.editRecipe.cropAspect == aspect,
-                            label: Text(aspect.label),
-                            onSelected: (_) => _update(
-                              asset.copyWith(
-                                editRecipe: asset.editRecipe.copyWith(
-                                  cropAspect: aspect,
-                                ),
-                              ),
-                            ),
-                          ),
-                        OutlinedButton.icon(
-                          key: const Key('rotate_button'),
-                          onPressed: () => _update(
-                            asset.copyWith(
-                              editRecipe: asset.editRecipe.copyWith(
-                                quarterTurns:
-                                    (asset.editRecipe.quarterTurns + 1) % 4,
-                              ),
-                            ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          icon: const Icon(Icons.rotate_right),
-                          label: const Text('Rotate'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: OhSpacing.sm),
-                    Text(
-                      'Exposure (${asset.editRecipe.exposure.toStringAsFixed(2)})',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    Slider(
-                      value: asset.editRecipe.exposure.clamp(-1.0, 1.0),
-                      min: -1.0,
-                      max: 1.0,
-                      onChanged: (v) => _update(
-                        asset.copyWith(
-                          editRecipe: asset.editRecipe.copyWith(exposure: v),
-                        ),
-                      ),
-                    ),
-                    Text(
-                      'Warmth (${asset.editRecipe.warmth.toStringAsFixed(2)})',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    Slider(
-                      value: asset.editRecipe.warmth.clamp(-1.0, 1.0),
-                      min: -1.0,
-                      max: 1.0,
-                      onChanged: (v) => _update(
-                        asset.copyWith(
-                          editRecipe: asset.editRecipe.copyWith(warmth: v),
-                        ),
-                      ),
-                    ),
-                    Text(
-                      'Contrast (${asset.editRecipe.contrast.toStringAsFixed(2)})',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    Slider(
-                      value: asset.editRecipe.contrast.clamp(-1.0, 1.0),
-                      min: -1.0,
-                      max: 1.0,
-                      onChanged: (v) => _update(
-                        asset.copyWith(
-                          editRecipe: asset.editRecipe.copyWith(contrast: v),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: OhSpacing.xs),
-                    TextField(
-                      key: const Key('quick_caption_field'),
-                      controller: _quickCaptionCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Quick Caption Overlay',
-                        hintText: 'Add a short overlay line...',
-                      ),
-                      onSubmitted: (val) => _update(
-                        asset.copyWith(
-                          editRecipe: asset.editRecipe.copyWith(
-                            quickCaption: val.trim(),
-                          ),
-                        ),
-                      ),
-                    ),
-                    SwitchListTile(
-                      key: const Key('date_stamp_switch'),
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Film Date Stamp Overlay'),
-                      subtitle: Text('Shows ${asset.dayKey} on photo corner'),
-                      value: asset.editRecipe.showDateStamp,
-                      onChanged: (v) => _update(
-                        asset.copyWith(
-                          editRecipe: asset.editRecipe.copyWith(
-                            showDateStamp: v,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: OhSpacing.sm),
-
-            // Compact Punctum Temporis toggle
-            if (state.punctumBridgeEnabled)
+            // Non-destructive Edit controls
+            if (!asset.isVideo) ...[
               Card(
                 child: Padding(
                   padding: OhSpacing.insetSm,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      SwitchListTile(
-                        key: const Key('punctum_highlight_switch'),
-                        contentPadding: EdgeInsets.zero,
-                        title: Text('Day highlight (${asset.dayKey})'),
-                        value: asset.punctumHighlight,
-                        onChanged: (v) => _update(
-                          asset.copyWith(punctumHighlight: v),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text('Edit', style: theme.textTheme.titleSmall),
+                          ),
+                          if (asset.isEdited)
+                            TextButton(
+                              key: const Key('reset_edit_button'),
+                              onPressed: () {
+                                _captionCtrl.clear();
+                                _update(
+                                  asset.copyWith(
+                                    editRecipe: const PhotoEditRecipe(),
+                                  ),
+                                );
+                              },
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                              ),
+                              child: const Text('Reset'),
+                            ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: OhSpacing.xs,
+                        runSpacing: OhSpacing.xs,
+                        children: [
+                          for (final preset in FilmPreset.values)
+                            ChoiceChip(
+                              key: Key('preset_${preset.name}'),
+                              selected: asset.editRecipe.filmPreset == preset,
+                              label: Text(preset.label),
+                              onSelected: (_) => _update(
+                                asset.copyWith(
+                                  editRecipe: asset.editRecipe.copyWith(
+                                    filmPreset: preset,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: OhSpacing.xs),
+                      Wrap(
+                        spacing: OhSpacing.xs,
+                        runSpacing: OhSpacing.xs,
+                        children: [
+                          for (final aspect in CropAspect.values)
+                            ChoiceChip(
+                              key: Key('crop_${aspect.name}'),
+                              selected: asset.editRecipe.cropAspect == aspect,
+                              label: Text(aspect.label),
+                              onSelected: (_) => _update(
+                                asset.copyWith(
+                                  editRecipe: asset.editRecipe.copyWith(
+                                    cropAspect: aspect,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          OutlinedButton.icon(
+                            key: const Key('rotate_button'),
+                            onPressed: () => _update(
+                              asset.copyWith(
+                                editRecipe: asset.editRecipe.copyWith(
+                                  quarterTurns:
+                                      (asset.editRecipe.quarterTurns + 1) % 4,
+                                ),
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                            ),
+                            icon: const Icon(Icons.rotate_right),
+                            label: const Text('Rotate'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: OhSpacing.xs),
+                      TextField(
+                        key: const Key('quick_caption_field'),
+                        controller: _captionCtrl,
+                        decoration: const InputDecoration(labelText: 'Caption'),
+                        onSubmitted: (val) => _update(
+                          asset.copyWith(
+                            editRecipe: asset.editRecipe.copyWith(
+                              quickCaption: val.trim(),
+                            ),
+                          ),
                         ),
                       ),
-                      OutlinedButton.icon(
-                        key: const Key('export_punctum_handoff_button'),
-                        onPressed: () => _showPunctumHandoffSheet(asset),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(48, 48),
+                      SwitchListTile(
+                        key: const Key('date_stamp_switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Date stamp'),
+                        value: asset.editRecipe.showDateStamp,
+                        onChanged: (v) => _update(
+                          asset.copyWith(
+                            editRecipe: asset.editRecipe.copyWith(
+                              showDateStamp: v,
+                            ),
+                          ),
                         ),
-                        icon: const Icon(Icons.today_outlined),
-                        label: const Text('Punctum handoff'),
                       ),
                     ],
                   ),
                 ),
               ),
-            const SizedBox(height: OhSpacing.xs),
+              const SizedBox(height: OhSpacing.xs),
+            ],
 
-            // Collapsible Tags, Rights & Info Inspector
+            // Tags, Rights, EXIF & Revisions
             Card(
               child: ExpansionTile(
                 key: const Key('dam_inspector_tile'),
-                initiallyExpanded: false,
+                initiallyExpanded: widget.expandInfo,
                 title: const Text('Tags & Info'),
                 subtitle: Text(
                   '${asset.clearance.label} | Rev ${asset.revisionCount}',
                 ),
-                childrenPadding: OhSpacing.insetMd,
+                childrenPadding: OhSpacing.insetSm,
                 children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Rights & Family Clearance',
-                      style: theme.textTheme.labelLarge,
-                    ),
-                  ),
-                  const SizedBox(height: OhSpacing.xs),
                   Wrap(
                     spacing: OhSpacing.xs,
                     runSpacing: OhSpacing.xs,
@@ -618,39 +862,6 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                               _update(asset.copyWith(clearance: c)),
                         ),
                     ],
-                  ),
-                  const SizedBox(height: OhSpacing.md),
-
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Color Label',
-                      style: theme.textTheme.labelLarge,
-                    ),
-                  ),
-                  const SizedBox(height: OhSpacing.xs),
-                  Wrap(
-                    spacing: OhSpacing.xs,
-                    runSpacing: OhSpacing.xs,
-                    children: [
-                      for (final label in ColorLabel.values)
-                        ChoiceChip(
-                          selected: asset.colorLabel == label,
-                          label: Text(label.label),
-                          onSelected: (_) =>
-                              _update(asset.copyWith(colorLabel: label)),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: OhSpacing.md),
-
-                  // Hierarchical Tags
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Hierarchical Tags',
-                      style: theme.textTheme.labelLarge,
-                    ),
                   ),
                   const SizedBox(height: OhSpacing.xs),
                   Wrap(
@@ -668,23 +879,20 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                         ),
                     ],
                   ),
-                  const SizedBox(height: OhSpacing.xs),
                   Row(
                     children: [
                       Expanded(
                         child: TextField(
-                          controller: _tagInputCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Add tag (e.g. events/birthday)',
-                          ),
+                          controller: _tagCtrl,
+                          decoration: const InputDecoration(labelText: 'Add tag'),
                         ),
                       ),
                       const SizedBox(width: OhSpacing.xs),
                       OutlinedButton(
                         onPressed: () {
-                          final next = _tagInputCtrl.text.trim();
+                          final next = _tagCtrl.text.trim();
                           if (next.isEmpty) return;
-                          _tagInputCtrl.clear();
+                          _tagCtrl.clear();
                           _update(
                             asset.copyWith(
                               tags: {...asset.tags, next}.toList()..sort(),
@@ -697,16 +905,6 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                         child: const Text('Add'),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: OhSpacing.md),
-
-                  // People
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'People & Pets',
-                      style: theme.textTheme.labelLarge,
-                    ),
                   ),
                   const SizedBox(height: OhSpacing.xs),
                   Wrap(
@@ -726,23 +924,22 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                         ),
                     ],
                   ),
-                  const SizedBox(height: OhSpacing.xs),
                   Row(
                     children: [
                       Expanded(
                         child: TextField(
-                          controller: _personInputCtrl,
+                          controller: _personCtrl,
                           decoration: const InputDecoration(
-                            labelText: 'Tag person or pet',
+                            labelText: 'Add person',
                           ),
                         ),
                       ),
                       const SizedBox(width: OhSpacing.xs),
                       OutlinedButton(
                         onPressed: () {
-                          final next = _personInputCtrl.text.trim();
+                          final next = _personCtrl.text.trim();
                           if (next.isEmpty) return;
-                          _personInputCtrl.clear();
+                          _personCtrl.clear();
                           _update(
                             asset.copyWith(
                               people: {...asset.people, next}.toList()..sort(),
@@ -756,38 +953,29 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: OhSpacing.md),
-
-                  // Technical EXIF, Storage Mode, Revisions & SHA-256 Checksum
+                  const SizedBox(height: OhSpacing.sm),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      'Storage Mode: ${asset.storageMode.shortBadge}\n'
-                      'Revisions Recorded: ${asset.revisionCount}\n'
-                      'Path: ${asset.sourcePath}\n'
-                      'Camera: ${asset.exif.cameraSummary}\n'
-                      'Lens: ${asset.exif.lensModel.isEmpty ? 'N/A' : asset.exif.lensModel}\n'
-                      'Exposure: ${asset.exif.exposureSummary}\n'
-                      'Place: ${asset.exif.placeLabel.isEmpty ? 'No place label' : asset.exif.placeLabel}\n'
-                      'Dimensions: ${asset.exif.width}x${asset.exif.height} (${asset.exif.colorProfile})\n'
-                      'SHA-256: ${asset.sha256Hex.length >= 16 ? '${asset.sha256Hex.substring(0, 16)}...' : asset.sha256Hex}\n'
-                      'Integrity: ${asset.bitRotDetected ? 'BIT-ROT WARNING' : 'Checksum verified'}',
+                      '${asset.mediaType.label} | ${asset.storageMode.shortBadge} | Rev ${asset.revisionCount}\n'
+                      '${asset.dayKey} | ${asset.exif.cameraSummary}\n'
+                      '${asset.sourcePath}',
                       style: theme.textTheme.bodySmall,
                     ),
                   ),
-                  const SizedBox(height: OhSpacing.sm),
+                  const SizedBox(height: OhSpacing.xs),
                   Wrap(
                     spacing: OhSpacing.xs,
                     runSpacing: OhSpacing.xs,
                     children: [
                       OutlinedButton.icon(
                         key: const Key('view_xmp_sidecar_button'),
-                        onPressed: () => _showXmpSidecarDialog(asset),
+                        onPressed: () => widget.onXmp(asset),
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(48, 48),
                         ),
                         icon: const Icon(Icons.code_outlined),
-                        label: const Text('Preview XMP Sidecar'),
+                        label: const Text('XMP'),
                       ),
                       if (asset.revisionCount > 1)
                         OutlinedButton.icon(
@@ -796,14 +984,12 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                             final reverted = await ref
                                 .read(lucidaProvider.notifier)
                                 .revertAssetToRevision(asset.id, 1);
-                            _quickCaptionCtrl.text =
+                            _captionCtrl.text =
                                 reverted.editRecipe.quickCaption;
-                            if (!context.mounted) return;
+                            if (!ctx.mounted) return;
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text(
-                                  'Reverted metadata and edits to original revision 1.',
-                                ),
+                                content: Text('Reverted to original'),
                               ),
                             );
                           },
@@ -811,22 +997,32 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                             minimumSize: const Size(48, 48),
                           ),
                           icon: const Icon(Icons.history_outlined),
-                          label: const Text('Revert to Original'),
+                          label: const Text('Revert'),
                         ),
                     ],
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: OhSpacing.md),
+            const SizedBox(height: OhSpacing.xs),
 
-            // Compact Privacy & Share Controls
+            // Privacy, Archive, Lock & Punctum
             Card(
               child: Padding(
                 padding: OhSpacing.insetSm,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (state.punctumBridgeEnabled)
+                      SwitchListTile(
+                        key: const Key('punctum_highlight_switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('Day highlight (${asset.dayKey})'),
+                        value: asset.punctumHighlight,
+                        onChanged: (v) => _update(
+                          asset.copyWith(punctumHighlight: v),
+                        ),
+                      ),
                     SwitchListTile(
                       key: const Key('detail_mute_memories_switch'),
                       contentPadding: EdgeInsets.zero,
@@ -840,23 +1036,29 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                       key: const Key('strip_exif_share_switch'),
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Strip EXIF on share'),
-                      value: _stripExifOnShare,
-                      onChanged: (v) => setState(() => _stripExifOnShare = v),
+                      value: _stripExif,
+                      onChanged: (v) {
+                        setState(() => _stripExif = v);
+                        widget.onStripExifChanged(v);
+                      },
                     ),
-                    const SizedBox(height: OhSpacing.xs),
                     Wrap(
                       spacing: OhSpacing.xs,
                       runSpacing: OhSpacing.xs,
                       children: [
-                        FilledButton.icon(
-                          key: const Key('privacy_share_button'),
-                          onPressed: () => _handlePrivacyShare(asset),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(48, 48),
+                        if (state.punctumBridgeEnabled)
+                          OutlinedButton.icon(
+                            key: const Key('export_punctum_handoff_button'),
+                            onPressed: () {
+                              Navigator.of(ctx).pop();
+                              widget.onPunctum(asset);
+                            },
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                            ),
+                            icon: const Icon(Icons.today_outlined),
+                            label: const Text('Punctum'),
                           ),
-                          icon: const Icon(Icons.ios_share_outlined),
-                          label: const Text('Share'),
-                        ),
                         if (asset.isArchived)
                           FilledButton.tonalIcon(
                             key: const Key('detail_unarchive_button'),
@@ -864,14 +1066,8 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                               await ref
                                   .read(lucidaProvider.notifier)
                                   .unarchiveAsset(asset.id);
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'Restored "${asset.displayTitle}"',
-                                  ),
-                                ),
-                              );
+                              if (!ctx.mounted) return;
+                              Navigator.of(ctx).pop();
                             },
                             style: FilledButton.styleFrom(
                               minimumSize: const Size(48, 48),
@@ -886,8 +1082,9 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                               await ref
                                   .read(lucidaProvider.notifier)
                                   .archiveAsset(asset.id);
-                              if (!context.mounted) return;
-                              Navigator.of(context).pop();
+                              if (!ctx.mounted) return;
+                              Navigator.of(ctx).pop();
+                              if (mounted) Navigator.of(context).pop();
                             },
                             style: OutlinedButton.styleFrom(
                               minimumSize: const Size(48, 48),
@@ -897,7 +1094,10 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                           ),
                         OutlinedButton.icon(
                           key: const Key('detail_lock_button'),
-                          onPressed: () => _moveToLockedFolder(asset),
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            widget.onLock(asset);
+                          },
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(48, 48),
                           ),
@@ -905,8 +1105,10 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                           label: const Text('Lock'),
                         ),
                         TextButton.icon(
-                          key: const Key('detail_delete_button'),
-                          onPressed: () => _removePhoto(asset),
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            widget.onDelete(asset);
+                          },
                           style: TextButton.styleFrom(
                             foregroundColor: roles.urgency,
                             minimumSize: const Size(48, 48),

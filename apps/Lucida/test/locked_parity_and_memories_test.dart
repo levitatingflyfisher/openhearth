@@ -172,17 +172,20 @@ void main() {
       expect(find.byKey(const Key('detail_share_bar_button')), findsNothing);
       expect(find.byKey(const Key('privacy_share_button')), findsNothing);
 
-      // Edit parity: Favorite + add tag + verify revision history & Revert to original
+      // Edit parity: Favorite on floating bar + open Info sheet for tags, revision history & Revert
       await tester.tap(find.byKey(const Key('locked_detail_favorite_chip')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('locked_lightbox_info_button')));
       await tester.pumpAndSettle();
 
       final detailList = find.byKey(const Key('locked_photo_detail_list'));
       await tester.dragUntilVisible(
-        find.byKey(const Key('locked_detail_info_tile')),
+        find.byKey(const Key('locked_tag_field')),
         detailList,
         const Offset(0, -180),
       );
-      await tester.tap(find.byKey(const Key('locked_detail_info_tile')));
+      await tester.ensureVisible(find.byKey(const Key('locked_tag_field')));
       await tester.pumpAndSettle();
 
       await tester.enterText(
@@ -206,7 +209,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('private/keep'), findsNothing);
 
-      // Delete locked photo -> pops back with OhUndoBar offering Undo!
+      // Close sheet and delete locked photo -> pops back with OhUndoBar offering Undo!
+      Navigator.of(tester.element(detailList)).pop();
+      await tester.pumpAndSettle();
+
       await tester.tap(find.byKey(const Key('locked_detail_delete_button')));
       await tester.pumpAndSettle();
 

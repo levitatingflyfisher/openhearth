@@ -99,7 +99,10 @@ void main() {
     await tester.tap(find.text('Pediatric Immunization Chart'));
     await tester.pumpAndSettle();
 
-    // Apply Film LUT & Pick flag
+    // Open Edit & Info sheet from full-screen lightbox to apply Film LUT & Pick flag
+    await tester.tap(find.byKey(const Key('lightbox_edit_button')));
+    await tester.pumpAndSettle();
+
     final detailList = find.byKey(const Key('photo_detail_list'));
     await tester.dragUntilVisible(
       find.byKey(const Key('cull_pick_chip')),
@@ -117,13 +120,10 @@ void main() {
     await tester.tap(find.byKey(const Key('preset_ilfordBw')));
     await tester.pumpAndSettle();
 
-    // Scroll to Privacy Share button and confirm Private clearance guard dialog appears!
-    await tester.dragUntilVisible(
-      find.byKey(const Key('privacy_share_button')),
-      detailList,
-      const Offset(0, -250),
-    );
+    // Close Edit sheet and tap Privacy Share on the lightbox bar!
+    Navigator.of(tester.element(detailList)).pop();
     await tester.pumpAndSettle();
+
     await tester.tap(find.byKey(const Key('privacy_share_button')));
     await tester.pumpAndSettle();
 

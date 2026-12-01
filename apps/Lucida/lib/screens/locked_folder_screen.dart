@@ -299,10 +299,16 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     }
   }
 
-  Future<void> _openLockedDetail(String assetId) async {
+  Future<void> _openLockedDetail(
+    String assetId, {
+    List<String>? assetIds,
+  }) async {
     final result = await Navigator.of(context).push<LockedDetailActionResult?>(
       MaterialPageRoute<LockedDetailActionResult?>(
-        builder: (_) => LockedPhotoDetailScreen(assetId: assetId),
+        builder: (_) => LockedPhotoDetailScreen(
+          assetId: assetId,
+          assetIds: assetIds,
+        ),
       ),
     );
     if (!mounted || result == null) return;
@@ -755,7 +761,12 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                               Expanded(
                                 child: InkWell(
                                   key: Key('locked_photo_tap_${asset.id}'),
-                                  onTap: () => _openLockedDetail(asset.id),
+                                  onTap: () => _openLockedDetail(
+                                    asset.id,
+                                    assetIds: [
+                                      for (final item in filtered) item.asset.id,
+                                    ],
+                                  ),
                                   child: Stack(
                                     fit: StackFit.expand,
                                     children: [

@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Ghost-tier offline architecture: ZERO INTERNET or network permission declared. -->
-    <!-- Local read-only photo permissions for optional Camera/Pictures folder scanning. -->
+    <!-- Local read-only media permissions for optional Camera/Pictures/Movies folder scanning. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />

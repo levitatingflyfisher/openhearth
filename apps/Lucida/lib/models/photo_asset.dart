@@ -469,6 +469,38 @@ class LocalMlIndexStatus {
   }
 }
 
+/// Media kind stored in the vault (photo or local video clip).
+enum MediaType {
+  photo('Photo'),
+  video('Video');
+
+  const MediaType(this.label);
+
+  final String label;
+
+  static const Set<String> videoExtensions = {
+    '.mp4',
+    '.mov',
+    '.m4v',
+    '.webm',
+  };
+
+  static MediaType fromName(String? raw) {
+    return MediaType.values.firstWhere(
+      (m) => m.name == raw,
+      orElse: () => MediaType.photo,
+    );
+  }
+
+  static MediaType fromPath(String path) {
+    final lower = path.toLowerCase();
+    for (final ext in videoExtensions) {
+      if (lower.endsWith(ext)) return MediaType.video;
+    }
+    return MediaType.photo;
+  }
+}
+
 /// How Lucida handles original photo files during import.
 enum LibraryStorageMode {
   indexInPlace(
@@ -729,6 +761,8 @@ class PhotoAsset {
     this.isSample = false,
     this.storageMode = LibraryStorageMode.indexInPlace,
     this.revisionManifest,
+    this.mediaType = MediaType.photo,
+    this.durationMs,
   });
 
   final String id;
@@ -774,10 +808,22 @@ class PhotoAsset {
   final bool isSample;
   final LibraryStorageMode storageMode;
   final PhotoRevisionManifest? revisionManifest;
+  final MediaType mediaType;
+  final int? durationMs;
 
   bool get isDeleted => deletedAt != null;
   bool get isEdited => !editRecipe.isDefault;
+  bool get isVideo => mediaType == MediaType.video;
   int get revisionCount => revisionManifest?.revisions.length ?? 0;
+
+  String get formattedDuration {
+    final ms = durationMs;
+    if (ms == null || ms <= 0) return 'VIDEO';
+    final totalSeconds = (ms / 1000).round();
+    final mins = totalSeconds ~/ 60;
+    final secs = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
   String get displayTitle => title.trim().isNotEmpty ? title.trim() : fileName;
 
   /// Returns the effective OCR text indexed on this asset.
@@ -823,6 +869,8 @@ class PhotoAsset {
     bool? isSample,
     LibraryStorageMode? storageMode,
     PhotoRevisionManifest? revisionManifest,
+    MediaType? mediaType,
+    int? durationMs,
   }) {
     return PhotoAsset(
       id: id ?? this.id,
@@ -862,6 +910,8 @@ class PhotoAsset {
       isSample: isSample ?? this.isSample,
       storageMode: storageMode ?? this.storageMode,
       revisionManifest: revisionManifest ?? this.revisionManifest,
+      mediaType: mediaType ?? this.mediaType,
+      durationMs: durationMs ?? this.durationMs,
     );
   }
 
@@ -901,12 +951,15 @@ class PhotoAsset {
         'isSample': isSample,
         'storageMode': storageMode.name,
         'revisionManifest': revisionManifest?.toJson(),
+        'mediaType': mediaType.name,
+        'durationMs': durationMs,
       };
 
   factory PhotoAsset.fromJson(Map<String, dynamic> json) {
     final captured = DateTime.parse(json['capturedAt'] as String).toUtc();
     final sourcePath = json['sourcePath'] as String;
     final rawIsSample = json['isSample'] as bool?;
+    final rawMediaType = json['mediaType'] as String?;
     return PhotoAsset(
       id: json['id'] as String,
       sourcePath: sourcePath,
@@ -968,6 +1021,10 @@ class PhotoAsset {
               Map<String, dynamic>.from(json['revisionManifest'] as Map),
             )
           : null,
+      mediaType: rawMediaType != null
+          ? MediaType.fromName(rawMediaType)
+          : MediaType.fromPath(sourcePath),
+      durationMs: (json['durationMs'] as num?)?.toInt(),
     );
   }
 

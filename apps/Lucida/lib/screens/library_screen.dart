@@ -147,10 +147,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  Future<void> _openDetail(String assetId) async {
+  Future<void> _openDetail(String assetId, {List<String>? assetIds}) async {
     final removed = await Navigator.of(context).push<PhotoAsset?>(
       MaterialPageRoute<PhotoAsset?>(
-        builder: (_) => PhotoDetailScreen(assetId: assetId),
+        builder: (_) => PhotoDetailScreen(
+          assetId: assetId,
+          assetIds: assetIds,
+        ),
       ),
     );
     if (removed != null && mounted) {
@@ -632,7 +635,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                                 notifier
                                                     .toggleSelection(asset.id);
                                               } else {
-                                                _openDetail(asset.id);
+                                                _openDetail(
+                                                  asset.id,
+                                                  assetIds: [
+                                                    for (final a in state
+                                                        .filteredLibraryAssets)
+                                                      a.id,
+                                                  ],
+                                                );
                                               }
                                             },
                                             onLongPress: () => notifier

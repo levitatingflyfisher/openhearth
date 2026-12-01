@@ -7,7 +7,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 import '../models/photo_asset.dart';
 import '../services/locked_folder_service.dart';
 import '../state/lucida_providers.dart';
-import '../widgets/photo_thumbnail_card.dart';
+import '../widgets/zoomable_media_page.dart';
 
 /// Result returned when [LockedPhotoDetailScreen] pops after deleting or
 /// unlocking a locked photo.
@@ -26,17 +26,21 @@ class LockedDetailActionResult {
   final bool wasUnlockedToLibrary;
 }
 
-/// Full-screen decrypted photo viewer & editor strictly inside the unlocked
-/// Locked Folder.
+/// Full-screen edge-to-edge decrypted photo & video lightbox strictly inside
+/// the unlocked Locked Folder.
 ///
-/// Mirrors main Photo Detail parity (InteractiveViewer pinch-zoom, favorite,
-/// pick/reject, stars, non-destructive presets/crop/rotate/caption, tags,
-/// people, revision history & revert, unlock back to Library, delete with
-/// Undo) with ZERO Share or external export actions.
+/// Supports swipe carousel across all locked photos, pinch/double-tap zoom,
+/// muted auto-play video playback from in-memory decrypted bytes, single-tap
+/// chrome toggle, and a slide-up Edit & Info sheet with ZERO Share buttons.
 class LockedPhotoDetailScreen extends ConsumerStatefulWidget {
-  const LockedPhotoDetailScreen({super.key, required this.assetId});
+  const LockedPhotoDetailScreen({
+    super.key,
+    required this.assetId,
+    this.assetIds,
+  });
 
   final String assetId;
+  final List<String>? assetIds;
 
   @override
   ConsumerState<LockedPhotoDetailScreen> createState() =>
@@ -45,49 +49,62 @@ class LockedPhotoDetailScreen extends ConsumerStatefulWidget {
 
 class _LockedPhotoDetailScreenState
     extends ConsumerState<LockedPhotoDetailScreen> {
-  final TextEditingController _captionCtrl = TextEditingController();
-  final TextEditingController _tagCtrl = TextEditingController();
-  final TextEditingController _personCtrl = TextEditingController();
-  bool _captionSynced = false;
-  Uint8List? _loadedBytes;
-  bool _loadingBytes = false;
+  late final PageController _pageController;
+  late List<String> _carouselIds;
+  late int _currentIndex;
+  bool _chromeVisible = true;
+  bool _isZoomed = false;
+  final Map<String, Uint8List> _lazyBytes = {};
 
   @override
   void initState() {
     super.initState();
-    _ensureBytesLoaded();
+    final initial = widget.assetIds;
+    if (initial != null && initial.contains(widget.assetId)) {
+      _carouselIds = List<String>.from(initial);
+    } else {
+      _carouselIds = [widget.assetId];
+    }
+    _currentIndex = _carouselIds.indexOf(widget.assetId).clamp(
+          0,
+          _carouselIds.length - 1,
+        );
+    _pageController = PageController(initialPage: _currentIndex);
+    _ensureBytesLoaded(widget.assetId);
   }
 
   @override
   void dispose() {
-    _captionCtrl.dispose();
-    _tagCtrl.dispose();
-    _personCtrl.dispose();
+    _pageController.dispose();
+    _lazyBytes.clear();
     super.dispose();
   }
 
-  Future<void> _ensureBytesLoaded() async {
+  Future<void> _ensureBytesLoaded(String id) async {
     final svc = ref.read(lucidaLockedFolderServiceProvider);
     if (!svc.isUnlocked) return;
-    final cached = svc.peekDecryptedBytes(widget.assetId);
+    final cached = svc.peekDecryptedBytes(id);
     if (cached != null) {
-      _loadedBytes = cached;
+      _lazyBytes[id] = cached;
       return;
     }
-    setState(() => _loadingBytes = true);
     try {
-      final bytes = await svc.getDecryptedBytes(widget.assetId);
-      if (mounted) {
-        setState(() {
-          _loadedBytes = bytes;
-          _loadingBytes = false;
-        });
+      final bytes = await svc.getDecryptedBytes(id);
+      if (mounted && bytes != null) {
+        setState(() => _lazyBytes[id] = bytes);
       }
     } on Object {
-      if (mounted) {
-        setState(() => _loadingBytes = false);
-      }
+      // Fall back gracefully if blob lacks image bytes.
     }
+  }
+
+  List<String> _resolvedIds(LucidaState state) {
+    final valid = _carouselIds
+        .where((id) => state.findLockedEntry(id) != null)
+        .toList();
+    if (valid.isNotEmpty) return valid;
+    if (state.findLockedEntry(widget.assetId) != null) return [widget.assetId];
+    return const [];
   }
 
   Future<void> _save(PhotoAsset updated) async {
@@ -133,11 +150,25 @@ class _LockedPhotoDetailScreenState
     }
   }
 
+  Future<void> _openEditInfoSheet(
+    String assetId, {
+    bool expandInfo = false,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _LockedEditInfoSheet(
+        assetId: assetId,
+        expandInfo: expandInfo,
+        onUnlock: _unlockToLibrary,
+        onDelete: _deleteLocked,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(lucidaProvider);
-    final theme = Theme.of(context);
-    final roles = OhColorRoles.of(context);
 
     if (!state.lockedFolderUnlocked) {
       return Scaffold(
@@ -151,8 +182,8 @@ class _LockedPhotoDetailScreenState
       );
     }
 
-    final LockedFolderEntry? entry = state.findLockedEntry(widget.assetId);
-    if (entry == null) {
+    final ids = _resolvedIds(state);
+    if (ids.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: const Text('Locked')),
         body: OhErrorState(
@@ -164,85 +195,369 @@ class _LockedPhotoDetailScreenState
       );
     }
 
+    final safeIdx = _currentIndex.clamp(0, ids.length - 1);
+    final LockedFolderEntry currentEntry = state.findLockedEntry(ids[safeIdx])!;
+    final currentAsset = currentEntry.asset;
+
+    return Scaffold(
+      key: const Key('locked_photo_detail_screen'),
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // Edge-to-edge swipeable decrypted photo/video carousel
+          PageView.builder(
+            key: const Key('locked_lightbox_pager'),
+            controller: _pageController,
+            physics: _isZoomed
+                ? const NeverScrollableScrollPhysics()
+                : const PageScrollPhysics(),
+            itemCount: ids.length,
+            onPageChanged: (idx) {
+              setState(() {
+                _currentIndex = idx;
+                _isZoomed = false;
+              });
+              _ensureBytesLoaded(ids[idx]);
+            },
+            itemBuilder: (ctx, idx) {
+              final entry = state.findLockedEntry(ids[idx]);
+              if (entry == null) return const SizedBox.shrink();
+              final bytes =
+                  _lazyBytes[entry.asset.id] ??
+                  state.lockedDecryptedBytes[entry.asset.id];
+              return ZoomableMediaPage(
+                key: ValueKey('locked_page_${entry.asset.id}'),
+                asset: entry.asset,
+                imageBytes: bytes,
+                viewerKey: idx == safeIdx
+                    ? const Key('locked_photo_interactive_viewer')
+                    : null,
+                showVideoControls: _chromeVisible,
+                onSingleTap: () =>
+                    setState(() => _chromeVisible = !_chromeVisible),
+                onZoomChanged: (zoomed) {
+                  if (mounted && idx == _currentIndex) {
+                    setState(() => _isZoomed = zoomed);
+                  }
+                },
+              );
+            },
+          ),
+
+          // Minimal floating top bar (Unlock & Delete ONLY, zero Share)
+          if (_chromeVisible)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                key: const Key('locked_lightbox_top_bar'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.78),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+                child: SafeArea(
+                  bottom: false,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        key: const Key('locked_lightbox_back_button'),
+                        tooltip: 'Back',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(
+                          Icons.arrow_back,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const Icon(
+                        Icons.lock_outline,
+                        size: 16,
+                        color: Colors.white70,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              currentAsset.displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                            Text(
+                              ids.length > 1
+                                  ? '${currentAsset.dayKey} | ${safeIdx + 1}/${ids.length}'
+                                  : currentAsset.dayKey,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: Colors.white70),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('locked_detail_unlock_button'),
+                        tooltip: 'Unlock',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => _unlockToLibrary(currentAsset),
+                        icon: const Icon(
+                          Icons.lock_open_outlined,
+                          color: Colors.white,
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('locked_detail_delete_button'),
+                        tooltip: 'Delete',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => _deleteLocked(currentAsset),
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          // Minimal floating bottom action bar (ZERO Share anywhere!)
+          if (_chromeVisible)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                key: const Key('locked_lightbox_bottom_bar'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.82),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: OhSpacing.sm,
+                      vertical: OhSpacing.xs,
+                    ),
+                    child: Row(
+                      children: [
+                        TextButton.icon(
+                          key: const Key('locked_detail_favorite_chip'),
+                          onPressed: () => _save(
+                            currentAsset.copyWith(
+                              isFavorite: !currentAsset.isFavorite,
+                            ),
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          icon: Icon(
+                            currentAsset.isFavorite
+                                ? Icons.favorite
+                                : Icons.favorite_border,
+                            size: 20,
+                            color: Colors.white,
+                          ),
+                          label: const Text('Fav'),
+                        ),
+                        TextButton.icon(
+                          key: const Key('locked_lightbox_edit_button'),
+                          onPressed: () => _openEditInfoSheet(currentAsset.id),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          icon: const Icon(
+                            Icons.tune_outlined,
+                            size: 20,
+                            color: Colors.white,
+                          ),
+                          label: const Text('Edit'),
+                        ),
+                        TextButton.icon(
+                          key: const Key('locked_lightbox_info_button'),
+                          onPressed: () => _openEditInfoSheet(
+                            currentAsset.id,
+                            expandInfo: true,
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          icon: const Icon(
+                            Icons.info_outline,
+                            size: 20,
+                            color: Colors.white,
+                          ),
+                          label: const Text('Info'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => _unlockToLibrary(currentAsset),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          icon: const Icon(
+                            Icons.lock_open_outlined,
+                            size: 20,
+                            color: Colors.white,
+                          ),
+                          label: const Text('Unlock'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LockedEditInfoSheet extends ConsumerStatefulWidget {
+  const _LockedEditInfoSheet({
+    required this.assetId,
+    required this.expandInfo,
+    required this.onUnlock,
+    required this.onDelete,
+  });
+
+  final String assetId;
+  final bool expandInfo;
+  final Future<void> Function(PhotoAsset asset) onUnlock;
+  final Future<void> Function(PhotoAsset asset) onDelete;
+
+  @override
+  ConsumerState<_LockedEditInfoSheet> createState() =>
+      _LockedEditInfoSheetState();
+}
+
+class _LockedEditInfoSheetState extends ConsumerState<_LockedEditInfoSheet> {
+  final TextEditingController _captionCtrl = TextEditingController();
+  final TextEditingController _tagCtrl = TextEditingController();
+  final TextEditingController _personCtrl = TextEditingController();
+  bool _captionSynced = false;
+
+  @override
+  void dispose() {
+    _captionCtrl.dispose();
+    _tagCtrl.dispose();
+    _personCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save(PhotoAsset updated) async {
+    try {
+      await ref.read(lucidaProvider.notifier).updateLockedAsset(updated);
+    } on Object catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ohFriendlyErrorMessage(e))),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(lucidaProvider);
+    final entry = state.findLockedEntry(widget.assetId);
+    final theme = Theme.of(context);
+    final roles = OhColorRoles.of(context);
+
+    if (entry == null) {
+      return const SafeArea(
+        child: Padding(
+          padding: OhSpacing.insetMd,
+          child: Text('Locked item unavailable'),
+        ),
+      );
+    }
+
     final asset = entry.asset;
-    final bytes = _loadedBytes ?? state.lockedDecryptedBytes[asset.id];
     if (!_captionSynced) {
       _captionCtrl.text = asset.editRecipe.quickCaption;
       _captionSynced = true;
     }
 
-    return Scaffold(
-      key: const Key('locked_photo_detail_screen'),
-      appBar: AppBar(
-        title: Text(asset.displayTitle),
-        actions: [
-          // Strict privacy boundary: Unlock & Delete ONLY. Zero Share button.
-          OhBarActions(
-            children: [
-              OhBarAction(
-                key: const Key('locked_detail_unlock_button'),
-                icon: Icons.lock_open_outlined,
-                label: 'Unlock',
-                onPressed: () => _unlockToLibrary(asset),
-              ),
-              OhBarAction(
-                key: const Key('locked_detail_delete_button'),
-                icon: Icons.delete_outline,
-                label: 'Delete',
-                onPressed: () => _deleteLocked(asset),
-              ),
-            ],
-          ),
-        ],
-      ),
-      body: OhPage(
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      minChildSize: 0.4,
+      maxChildSize: 0.92,
+      builder: (ctx, scrollController) => SafeArea(
         child: ListView(
           key: const Key('locked_photo_detail_list'),
-          padding: const EdgeInsets.only(
-            top: OhSpacing.xs,
-            bottom: OhSpacing.xl,
-          ),
+          controller: scrollController,
+          padding: OhSpacing.insetMd,
           children: [
-            // Full-bleed pinch-zoom decrypted photo stage
-            ClipRRect(
-              borderRadius: OhRadii.md,
-              child: Container(
-                height: 360,
-                color: Colors.black,
-                child: _loadingBytes && bytes == null
-                    ? const Center(child: CircularProgressIndicator())
-                    : InteractiveViewer(
-                        key: const Key('locked_photo_interactive_viewer'),
-                        minScale: 1.0,
-                        maxScale: 4.0,
-                        child: PhotoCanvasView(
-                          asset: asset,
-                          imageBytes: bytes,
-                          fit: BoxFit.contain,
-                          compact: false,
-                          applyAspectCrop: true,
-                        ),
-                      ),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    asset.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close sheet',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
             ),
-            const SizedBox(height: OhSpacing.sm),
-
-            // Quick Cull, Favorite & Stars
             Wrap(
               spacing: OhSpacing.xs,
               runSpacing: OhSpacing.xs,
-              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                FilterChip(
-                  key: const Key('locked_detail_favorite_chip'),
-                  selected: asset.isFavorite,
-                  avatar: Icon(
-                    asset.isFavorite ? Icons.favorite : Icons.favorite_border,
-                    size: 18,
-                  ),
-                  label: const Text('Favorite'),
-                  onSelected: (v) => _save(asset.copyWith(isFavorite: v)),
-                ),
                 ChoiceChip(
                   key: const Key('locked_detail_pick_chip'),
                   selected: asset.cullFlag == CullFlag.pick,
@@ -293,127 +608,111 @@ class _LockedPhotoDetailScreenState
             ),
             const SizedBox(height: OhSpacing.xs),
 
-            // Non-Destructive Edit Tile
-            Card(
-              child: ExpansionTile(
-                key: const Key('locked_detail_edit_tile'),
-                initiallyExpanded: false,
-                title: const Text('Edit'),
-                subtitle: Text(
-                  asset.isEdited
-                      ? asset.editRecipe.filmPreset.label
-                      : 'Natural',
+            if (!asset.isVideo) ...[
+              Card(
+                child: ExpansionTile(
+                  key: const Key('locked_detail_edit_tile'),
+                  initiallyExpanded: !widget.expandInfo,
+                  title: const Text('Edit'),
+                  subtitle: Text(
+                    asset.isEdited
+                        ? asset.editRecipe.filmPreset.label
+                        : 'Natural',
+                  ),
+                  childrenPadding: OhSpacing.insetSm,
+                  children: [
+                    Wrap(
+                      spacing: OhSpacing.xs,
+                      runSpacing: OhSpacing.xs,
+                      children: [
+                        for (final preset in FilmPreset.values)
+                          ChoiceChip(
+                            key: Key('locked_preset_${preset.name}'),
+                            selected: asset.editRecipe.filmPreset == preset,
+                            label: Text(preset.label),
+                            onSelected: (_) => _save(
+                              asset.copyWith(
+                                editRecipe: asset.editRecipe.copyWith(
+                                  filmPreset: preset,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: OhSpacing.xs),
+                    Wrap(
+                      spacing: OhSpacing.xs,
+                      runSpacing: OhSpacing.xs,
+                      children: [
+                        for (final aspect in CropAspect.values)
+                          ChoiceChip(
+                            selected: asset.editRecipe.cropAspect == aspect,
+                            label: Text(aspect.label),
+                            onSelected: (_) => _save(
+                              asset.copyWith(
+                                editRecipe: asset.editRecipe.copyWith(
+                                  cropAspect: aspect,
+                                ),
+                              ),
+                            ),
+                          ),
+                        OutlinedButton.icon(
+                          key: const Key('locked_rotate_button'),
+                          onPressed: () => _save(
+                            asset.copyWith(
+                              editRecipe: asset.editRecipe.copyWith(
+                                quarterTurns:
+                                    (asset.editRecipe.quarterTurns + 1) % 4,
+                              ),
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          icon: const Icon(Icons.rotate_right),
+                          label: const Text('Rotate'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: OhSpacing.xs),
+                    TextField(
+                      key: const Key('locked_caption_field'),
+                      controller: _captionCtrl,
+                      decoration: const InputDecoration(labelText: 'Caption'),
+                      onSubmitted: (val) => _save(
+                        asset.copyWith(
+                          editRecipe: asset.editRecipe.copyWith(
+                            quickCaption: val.trim(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Date stamp'),
+                      value: asset.editRecipe.showDateStamp,
+                      onChanged: (v) => _save(
+                        asset.copyWith(
+                          editRecipe: asset.editRecipe.copyWith(
+                            showDateStamp: v,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                childrenPadding: OhSpacing.insetMd,
-                children: [
-                  Wrap(
-                    spacing: OhSpacing.xs,
-                    runSpacing: OhSpacing.xs,
-                    children: [
-                      for (final preset in FilmPreset.values)
-                        ChoiceChip(
-                          key: Key('locked_preset_${preset.name}'),
-                          selected: asset.editRecipe.filmPreset == preset,
-                          label: Text(preset.label),
-                          onSelected: (_) => _save(
-                            asset.copyWith(
-                              editRecipe: asset.editRecipe.copyWith(
-                                filmPreset: preset,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: OhSpacing.sm),
-                  Wrap(
-                    spacing: OhSpacing.xs,
-                    runSpacing: OhSpacing.xs,
-                    children: [
-                      for (final aspect in CropAspect.values)
-                        ChoiceChip(
-                          selected: asset.editRecipe.cropAspect == aspect,
-                          label: Text(aspect.label),
-                          onSelected: (_) => _save(
-                            asset.copyWith(
-                              editRecipe: asset.editRecipe.copyWith(
-                                cropAspect: aspect,
-                              ),
-                            ),
-                          ),
-                        ),
-                      OutlinedButton.icon(
-                        key: const Key('locked_rotate_button'),
-                        onPressed: () => _save(
-                          asset.copyWith(
-                            editRecipe: asset.editRecipe.copyWith(
-                              quarterTurns:
-                                  (asset.editRecipe.quarterTurns + 1) % 4,
-                            ),
-                          ),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                        ),
-                        icon: const Icon(Icons.rotate_right),
-                        label: const Text('Rotate'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: OhSpacing.sm),
-                  TextField(
-                    key: const Key('locked_caption_field'),
-                    controller: _captionCtrl,
-                    decoration: const InputDecoration(labelText: 'Caption'),
-                    onSubmitted: (val) => _save(
-                      asset.copyWith(
-                        editRecipe: asset.editRecipe.copyWith(
-                          quickCaption: val.trim(),
-                        ),
-                      ),
-                    ),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Date stamp'),
-                    value: asset.editRecipe.showDateStamp,
-                    onChanged: (v) => _save(
-                      asset.copyWith(
-                        editRecipe: asset.editRecipe.copyWith(showDateStamp: v),
-                      ),
-                    ),
-                  ),
-                  if (asset.isEdited)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        onPressed: () {
-                          _captionCtrl.clear();
-                          _save(
-                            asset.copyWith(editRecipe: const PhotoEditRecipe()),
-                          );
-                        },
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                        ),
-                        child: const Text('Reset edits'),
-                      ),
-                    ),
-                ],
               ),
-            ),
-            const SizedBox(height: OhSpacing.xs),
+              const SizedBox(height: OhSpacing.xs),
+            ],
 
-            // Tags, People & Revisions
             Card(
               child: ExpansionTile(
                 key: const Key('locked_detail_info_tile'),
-                initiallyExpanded: false,
+                initiallyExpanded: widget.expandInfo,
                 title: const Text('Tags & Info'),
-                subtitle: Text(
-                  '${asset.dayKey} | Rev ${asset.revisionCount}',
-                ),
-                childrenPadding: OhSpacing.insetMd,
+                subtitle: Text('${asset.dayKey} | Rev ${asset.revisionCount}'),
+                childrenPadding: OhSpacing.insetSm,
                 children: [
                   Wrap(
                     spacing: OhSpacing.xs,
@@ -459,7 +758,7 @@ class _LockedPhotoDetailScreenState
                       ),
                     ],
                   ),
-                  const SizedBox(height: OhSpacing.sm),
+                  const SizedBox(height: OhSpacing.xs),
                   Wrap(
                     spacing: OhSpacing.xs,
                     runSpacing: OhSpacing.xs,
@@ -510,7 +809,7 @@ class _LockedPhotoDetailScreenState
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      '${asset.dayKey} | AEAD encrypted | Rev ${asset.revisionCount}',
+                      '${asset.mediaType.label} | ${asset.dayKey} | AEAD encrypted | Rev ${asset.revisionCount}',
                       style: theme.textTheme.bodySmall,
                     ),
                   ),
@@ -526,7 +825,7 @@ class _LockedPhotoDetailScreenState
                               .revertLockedAssetToRevision(asset.id, 1);
                           _captionCtrl.text =
                               updated.asset.editRecipe.quickCaption;
-                          if (!context.mounted) return;
+                          if (!ctx.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content: Text('Reverted to original'),
@@ -545,14 +844,15 @@ class _LockedPhotoDetailScreenState
               ),
             ),
             const SizedBox(height: OhSpacing.sm),
-
-            // Bottom quick action bar (Unlock / Delete, zero Share)
             Wrap(
               spacing: OhSpacing.sm,
               runSpacing: OhSpacing.sm,
               children: [
                 FilledButton.tonalIcon(
-                  onPressed: () => _unlockToLibrary(asset),
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    widget.onUnlock(asset);
+                  },
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(48, 48),
                   ),
@@ -560,7 +860,10 @@ class _LockedPhotoDetailScreenState
                   label: const Text('Unlock to Photos'),
                 ),
                 TextButton.icon(
-                  onPressed: () => _deleteLocked(asset),
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    widget.onDelete(asset);
+                  },
                   style: TextButton.styleFrom(
                     foregroundColor: roles.urgency,
                     minimumSize: const Size(48, 48),

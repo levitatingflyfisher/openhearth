@@ -474,6 +474,8 @@ class LucidaLibraryService {
     int? previewPaletteSeed,
     bool isSample = false,
     LibraryStorageMode? storageModeOverride,
+    MediaType? mediaType,
+    int? durationMs,
   }) async {
     final now = _clock.now().toUtc();
     final captured = (capturedAt ?? now).toUtc();
@@ -566,6 +568,8 @@ class LucidaLibraryService {
       previewPaletteSeed: previewPaletteSeed ?? hash.hashCode.abs(),
       isSample: isSample,
       storageMode: effectiveMode,
+      mediaType: mediaType ?? MediaType.fromPath(effectiveSourcePath),
+      durationMs: durationMs,
     );
 
     final initialRevision = PhotoRevisionEntry.fromAsset(

@@ -15,6 +15,7 @@ void main() {
       expect(xml, isNot(contains('android.permission.ACCESS_WIFI_STATE')));
       expect(xml, isNot(contains('android.permission.CHANGE_NETWORK_STATE')));
       expect(xml, contains('android.permission.READ_MEDIA_IMAGES'));
+      expect(xml, contains('android.permission.READ_MEDIA_VIDEO'));
       expect(xml, contains('android.permission.READ_EXTERNAL_STORAGE'));
       expect(xml, contains('android:label="Lucida"'));
       expect(
@@ -58,6 +59,7 @@ void main() {
       styleTier: StyleTier.full,
       androidPermissions: {
         'android.permission.READ_MEDIA_IMAGES',
+        'android.permission.READ_MEDIA_VIDEO',
         'android.permission.READ_EXTERNAL_STORAGE',
       },
       checks: {
