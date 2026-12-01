@@ -294,5 +294,49 @@ abstract final class ModelZooCatalog {
           '5584a39051ffd914f61746ef1c3dc88fdcbd87e0659f1971d39c86e5e516faaa',
       sizeBytes: 62794,
     ),
+    ModelZooEntry(
+      id: 'openhearth-receiptnet-3ch-int8',
+      name: 'ReceiptNet-3Ch + Z3 Solver',
+      vendor: 'Clean-Room OpenHearth',
+      originCountry: 'USA',
+      originBadge: 'Clean-Room USA',
+      license: 'MIT',
+      role:
+          'Offline receipt, bank-table & recipe OCR with exact math verification',
+      sizeLabel: '3.18 MB INT8',
+      ramFootprint: '< 36 MB RAM active',
+      benchmarkSummary:
+          '62.5 ms/page CPU · 1.40% CER · 100.0% receipt total · 91.2% bank chain · 100.0% recipe fractions',
+      downloadUrl:
+          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_int8.onnx',
+      sharedBy: ['Tally', 'Glean', 'Folio', 'Peckish', 'Domovoi'],
+      status: 'ready',
+      defaultInstalled: true,
+      sha256:
+          '32d928079131f996144f6303e8a6fd778c07fe2d055fedec8be45974e3ba5f1a',
+      sizeBytes: 3331978,
+    ),
+    ModelZooEntry(
+      id: 'openhearth-cursivenet-3ch-int8',
+      name: 'CursiveNet-3Ch Multi-Scale',
+      vendor: 'Clean-Room OpenHearth',
+      originCountry: 'USA',
+      originBadge: 'Clean-Room USA',
+      license: 'MIT',
+      role:
+          'Handwritten cursive & archival manuscript line OCR with optional historical LM',
+      sizeLabel: '9.09 MB INT8',
+      ramFootprint: '< 48 MB RAM active',
+      benchmarkSummary:
+          '13.9 ms/line CPU (72.1 lines/s) · 5.57% IAM-500 CER · 19.61% Bullock 1858 CER vs 76.88% Tesseract',
+      downloadUrl:
+          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/cursivenet_3ch_int8.onnx',
+      sharedBy: ['Folio', 'Lucida', 'Trellis', 'Domovoi'],
+      status: 'ready',
+      defaultInstalled: false,
+      sha256:
+          'd4a00bdbc178d1966705b208ebdedee71b4be25f1b4a86958ba7b15b3dfcbb39',
+      sizeBytes: 9531998,
+    ),
   ];
 }

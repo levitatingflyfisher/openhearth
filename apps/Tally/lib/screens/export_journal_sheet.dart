@@ -5,6 +5,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 
 import '../models/receipt.dart';
 import '../services/hledger_exporter.dart';
+import '../services/tally_courier_sync_service.dart';
 import '../state/tally_providers.dart';
 
 /// Opens the Glean hledger `.journal` preview and export sheet.
@@ -47,6 +48,7 @@ class ExportJournalSheet extends ConsumerStatefulWidget {
 class _ExportJournalSheetState extends ConsumerState<ExportJournalSheet> {
   bool? _allocateTaxOverride;
   bool _saving = false;
+  bool _exportingCourier = false;
   String? _statusMessage;
   bool _statusIsError = false;
 
@@ -243,6 +245,28 @@ class _ExportJournalSheetState extends ConsumerState<ExportJournalSheet> {
                     minimumSize: const Size.fromHeight(48),
                   ),
                 ),
+                const SizedBox(height: OhSpacing.sm),
+                OutlinedButton.icon(
+                  key: const Key('export_courier_bundle_button'),
+                  onPressed: _exportingCourier || !verification.isValid
+                      ? null
+                      : () => _copyCourierBundle(
+                            HledgerExportOptions(
+                              allocateTaxProportionally: allocateTax,
+                              includeItemizedComments:
+                                  settings.includeItemizedComments,
+                            ),
+                          ),
+                  icon: const Icon(Icons.enhanced_encryption_outlined),
+                  label: Text(
+                    _exportingCourier
+                        ? 'Encrypting Courier bundle...'
+                        : 'Copy encrypted Courier bundle',
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                ),
               ],
             ),
           ),
@@ -258,6 +282,39 @@ class _ExportJournalSheetState extends ConsumerState<ExportJournalSheet> {
       _statusIsError = false;
       _statusMessage = 'Copied hledger entry to clipboard.';
     });
+  }
+
+  Future<void> _copyCourierBundle(HledgerExportOptions options) async {
+    setState(() {
+      _exportingCourier = true;
+      _statusMessage = null;
+    });
+    try {
+      final bundle = await TallyCourierSyncService.buildEncryptedBundle(
+        receipts: widget.receipts,
+        options: options,
+      );
+      if (!mounted) return;
+      setState(() {
+        _exportingCourier = false;
+        _statusIsError = false;
+        _statusMessage =
+            'Copied encrypted Courier bundle (${bundle.signedOpCount} signed CRDT ops, state ${bundle.shortStateHash}) for Glean sync.';
+      });
+      try {
+        await Clipboard.setData(ClipboardData(text: bundle.bundleJson));
+      } on Object {
+        // Clipboard channel is optional on headless test targets.
+      }
+    } on Object {
+      if (!mounted) return;
+      setState(() {
+        _exportingCourier = false;
+        _statusIsError = true;
+        _statusMessage =
+            'Could not build the encrypted Courier bundle on this device.';
+      });
+    }
   }
 
   Future<void> _saveJournal({

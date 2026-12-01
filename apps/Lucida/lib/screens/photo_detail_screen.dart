@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:oh_courier/oh_courier.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
 import '../models/photo_asset.dart';
 import '../services/dam_service.dart';
+import '../services/lucida_courier_service.dart';
 import '../services/punctum_bridge.dart';
 import '../state/lucida_providers.dart';
 import '../widgets/zoomable_media_page.dart';
@@ -81,16 +83,16 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
   }
 
   Future<void> _handlePrivacyShare(PhotoAsset asset) async {
-    final prep = DamService.prepareForShare(
+    final initialPrep = DamService.prepareForShare(
       asset,
       stripExifAndGps: _stripExifOnShare,
     );
 
-    if (prep.requiresClearanceConfirmation) {
+    if (initialPrep.requiresClearanceConfirmation) {
       final confirmed = await showOhConfirm(
         context,
         title: 'Share Private photo "${asset.displayTitle}"?',
-        message: prep.clearanceWarning,
+        message: initialPrep.clearanceWarning,
         confirmLabel: 'Share Private Photo',
         destructive: true,
       );
@@ -98,55 +100,200 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
     }
 
     if (!mounted) return;
+    var isFamilyCourier = !_stripExifOnShare;
+    var exifPolicy = _stripExifOnShare
+        ? ExifSharePolicy.stripGpsAndExif
+        : ExifSharePolicy.keepFullExif;
+    var buildingCourier = false;
+    LucidaCourierPackage? courierPackage;
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: OhSpacing.insetMd,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Privacy Share Package Ready',
-                  style: Theme.of(ctx).textTheme.titleLarge,
-                ),
-                const SizedBox(height: OhSpacing.xs),
-                Text(
-                  '${asset.clearance.label} | ${prep.appliedFilmPreset.label}',
-                  style: Theme.of(ctx).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: OhSpacing.xs),
-                Text(
-                  prep.stripExifAndGps
-                      ? 'EXIF & GPS Stripped: '
-                          '${prep.strippedFields.isEmpty ? 'Clean copy' : prep.strippedFields.join(', ')}'
-                      : 'Original EXIF preserved.',
-                  style: Theme.of(ctx).textTheme.bodySmall,
-                ),
-                const SizedBox(height: OhSpacing.md),
-                FilledButton.icon(
-                  key: const Key('confirm_share_package_button'),
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Prepared "${asset.displayTitle}"'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final stripActive = exifPolicy == ExifSharePolicy.stripGpsAndExif;
+          final prep = DamService.prepareForShare(
+            asset,
+            stripExifAndGps: stripActive,
+          );
+          final theme = Theme.of(ctx);
+
+          return SafeArea(
+            child: Padding(
+              padding: OhSpacing.insetMd,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Privacy Share Package Ready',
+                      style: theme.textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: OhSpacing.xs),
+                    Text(
+                      '${asset.clearance.label} | ${prep.appliedFilmPreset.label}',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: OhSpacing.xs),
+                    Text(
+                      prep.stripExifAndGps
+                          ? 'EXIF & GPS Stripped: '
+                              '${prep.strippedFields.isEmpty ? 'Clean copy' : prep.strippedFields.join(', ')}'
+                          : 'Keep EXIF (Date & GPS): Original capture date, camera, and GPS preserved.',
+                      key: const Key('share_exif_status_text'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: OhSpacing.sm),
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      key: const Key('courier_family_sync_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Family Courier Sync'),
+                      subtitle: Text(
+                        isFamilyCourier
+                            ? 'Spouse & family sync defaults to Keep EXIF (Date & GPS)'
+                            : 'External share defaults to Strip GPS & EXIF',
                       ),
-                    );
-                  },
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  icon: const Icon(Icons.verified_user_outlined),
-                  label: const Text('Done'),
+                      value: isFamilyCourier,
+                      onChanged: (family) {
+                        final nextPolicy = ExifSharePolicy.defaultForRecipient(
+                          isFamilyCourier: family,
+                        );
+                        setSheetState(() {
+                          isFamilyCourier = family;
+                          exifPolicy = nextPolicy;
+                          courierPackage = null;
+                        });
+                        setState(() {
+                          _stripExifOnShare =
+                              nextPolicy == ExifSharePolicy.stripGpsAndExif;
+                        });
+                      },
+                    ),
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      key: const Key('courier_keep_exif_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        exifPolicy == ExifSharePolicy.keepFullExif
+                            ? 'Keep EXIF (Date & GPS)'
+                            : 'Strip GPS & EXIF',
+                      ),
+                      subtitle: Text(
+                        exifPolicy == ExifSharePolicy.keepFullExif
+                            ? 'Preserves capture date, camera info, and GPS for spouse sync'
+                            : 'Removes JPEG APP1 EXIF, GPS coordinates, and comments',
+                      ),
+                      value: exifPolicy == ExifSharePolicy.keepFullExif,
+                      onChanged: (keepExif) {
+                        final nextPolicy = keepExif
+                            ? ExifSharePolicy.keepFullExif
+                            : ExifSharePolicy.stripGpsAndExif;
+                        setSheetState(() {
+                          exifPolicy = nextPolicy;
+                          courierPackage = null;
+                        });
+                        setState(() {
+                          _stripExifOnShare = !keepExif;
+                        });
+                      },
+                    ),
+                    const Divider(height: 1),
+                    const SizedBox(height: OhSpacing.sm),
+                    if (courierPackage != null) ...[
+                      Container(
+                        key: const Key('courier_handoff_ready_banner'),
+                        padding: OhSpacing.insetSm,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: OhRadii.sm,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Encrypted Courier Handoff Ready (${courierPackage!.chunkCount} AEAD chunk, 0 network permissions)',
+                              style: theme.textTheme.labelMedium,
+                            ),
+                            const SizedBox(height: OhSpacing.xs),
+                            SelectableText(
+                              courierPackage!.capabilityFragment,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: OhSpacing.sm),
+                    ],
+                    OutlinedButton.icon(
+                      key: const Key('prepare_courier_handoff_button'),
+                      onPressed: buildingCourier
+                          ? null
+                          : () async {
+                              setSheetState(() => buildingCourier = true);
+                              try {
+                                final pkg = await LucidaCourierService
+                                    .preparePhotoHandoff(
+                                  asset: asset,
+                                  mode: isFamilyCourier
+                                      ? LucidaCourierRecipientMode
+                                          .familyCourierSync
+                                      : LucidaCourierRecipientMode
+                                          .externalShare,
+                                  exifPolicyOverride: exifPolicy,
+                                );
+                                if (!ctx.mounted) return;
+                                setSheetState(() {
+                                  courierPackage = pkg;
+                                  buildingCourier = false;
+                                });
+                                try {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: pkg.capabilityFragment),
+                                  );
+                                } on Object {
+                                  // Clipboard channel is optional on headless test targets.
+                                }
+                              } on Object {
+                                if (!ctx.mounted) return;
+                                setSheetState(() => buildingCourier = false);
+                              }
+                            },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      icon: const Icon(Icons.enhanced_encryption_outlined),
+                      label: Text(
+                        buildingCourier
+                            ? 'Encrypting Courier handoff...'
+                            : 'Copy Encrypted Courier Handoff',
+                      ),
+                    ),
+                    const SizedBox(height: OhSpacing.sm),
+                    FilledButton.icon(
+                      key: const Key('confirm_share_package_button'),
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Prepared "${asset.displayTitle}"'),
+                          ),
+                        );
+                      },
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      icon: const Icon(Icons.verified_user_outlined),
+                      label: const Text('Done'),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

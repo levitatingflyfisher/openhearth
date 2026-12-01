@@ -1,7 +1,7 @@
 name: tally
 description: "Local-first receipt scanner and Glean hledger journal exporter for OpenHearth."
 publish_to: none
-version: 0.1.0+2
+version: 0.1.0+3
 
 environment:
   sdk: ^3.10.7
@@ -15,6 +15,8 @@ dependencies:
   path_provider: ^2.1.0
   shared_preferences: ^2.3.2
   uuid: ^4.4.2
+  oh_courier:
+    path: ../../packages/oh_courier
   openhearth_design:
     path: ../../packages/ohStyle/openhearth_design
   sanctuary_auth_core:

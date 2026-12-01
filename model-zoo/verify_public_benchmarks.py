@@ -59,7 +59,7 @@ PUBLIC_BENCHMARK_CORPORA = [
         "domain": "receipt_ocr",
         "license": "CC-BY-4.0",
         "upstream_url": "https://github.com/clovaai/cord",
-        "target_models": ["doctr-crnn-mobilenet-v3-int8"],
+        "target_models": ["openhearth-receiptnet-3ch-int8", "doctr-crnn-mobilenet-v3-int8"],
         "metrics": ["Line-Item CER (%)", "Total Extraction F1", "ms/page ARM64"],
         "redistributes_media": False,
         "corpus_manifest_sha256": "4b3629cf812c48c9ef58e1f02a0d22df91c7d82f01d034f6aa09ce0b1c5f9e71",
@@ -70,7 +70,7 @@ PUBLIC_BENCHMARK_CORPORA = [
         "domain": "handwriting_ocr",
         "license": "CC-BY-4.0",
         "upstream_url": "https://zenodo.org/records/44519",
-        "target_models": ["doctr-crnn-mobilenet-v3-int8"],
+        "target_models": ["openhearth-cursivenet-3ch-int8", "doctr-crnn-mobilenet-v3-int8"],
         "metrics": ["CER (%)", "WER (%)"],
         "redistributes_media": False,
         "corpus_manifest_sha256": "818e42f1c4465d78c82a7933146a9dc2d2c7710a28d8f75bb87a9ef1c616d224",
@@ -81,7 +81,7 @@ PUBLIC_BENCHMARK_CORPORA = [
         "domain": "archival_manuscript_ocr",
         "license": "Public Domain (BYU Harold B. Lee Library Special Collections)",
         "upstream_url": "https://lib.byu.edu/collections/",
-        "target_models": ["doctr-crnn-mobilenet-v3-int8"],
+        "target_models": ["openhearth-cursivenet-3ch-int8", "doctr-crnn-mobilenet-v3-int8"],
         "metrics": ["Historical Script CER (%)", "Page Layout Recall (%)"],
         "redistributes_media": False,
         "corpus_manifest_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -149,6 +149,17 @@ def check_manifest(repo_root: Path) -> list[str]:
                 elif sums[asset_name] != sha:
                     errors.append(
                         f"{mid}: SHA256SUMS.txt mismatch for '{asset_name}' ({sums[asset_name]} != {sha})"
+                    )
+        for art in model.get("artifacts", []):
+            art_url = art.get("url", "")
+            art_sha = art.get("sha256")
+            if "/releases/download/v0-models/" in art_url and art_sha is not None:
+                art_name = art_url.rsplit("/", 1)[-1]
+                if art_name not in sums:
+                    errors.append(f"{mid}: artifact '{art_name}' missing from SHA256SUMS.txt")
+                elif sums[art_name] != art_sha:
+                    errors.append(
+                        f"{mid}: SHA256SUMS.txt mismatch for artifact '{art_name}' ({sums[art_name]} != {art_sha})"
                     )
 
     for corpus in PUBLIC_BENCHMARK_CORPORA:

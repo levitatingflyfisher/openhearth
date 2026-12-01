@@ -17,7 +17,13 @@ Zero-config end-to-end encrypted household sync, live LAN drop, and media sharin
    - **4 MiB (`4,194,304` B) chunked streaming AEAD decryption:** `AES-256-GCM` with per-chunk derived nonces (`baseNonce XOR chunkIndex`) and chunk-index AAD (`courier-v2|media|<fileId>|chunk|<i>|final=<0|1>`) enables random-access seeking inside encrypted 4K video without decrypting the whole file into RAM.
    - **Per-album capability keys (`AlbumCapabilityKey`):** issue read-only **Grandma's Picture Frame** (`AlbumScope.readOnlyFrame`) or **Async Voice/Audio Chain** (`AlbumScope.voiceChain`) links that decrypt only files wrapped for that album while maintaining cryptographic isolation from `Glean` ledgers and `Folio` vaults.
    - **Resumable chunked uploads + per-family keyed convergent dedup:** `HMAC-SHA256(family_blob_dedup_key, chunk)` deduplicates repeated family media chunks with zero cross-family confirmation leakage and resumes cleanly after mid-upload disconnects.
-5. **Awesome P2P & Local-First Credit Directory:**
+5. **Universal 4-Method `CourierTransport` Plugins (`transports/`):**
+   - Minimal 4-verb interface (`put`, `get`, `listRange`, `watch`) over opaque ciphertext objects with Negentropy XOR range fingerprints.
+   - Four tested adapters: `BlindMailboxCourierTransport` (default zero-config HTTP/Worker path), `LocalSendV2Adapter` (LocalSend v2 LAN discovery + `/prepare-upload` / `/upload`), `BlossomRelayAdapter` (BUD-01/02 content-addressed encrypted blobs + Negentropy range sync), and `FolderBridgeTransport` (universal S3/WebDAV/USB/Syncthing/Stove dumb-folder drop-box with zero network sockets for Ghost-tier apps).
+6. **1-Tap EXIF Policy (`exif_policy.dart`):**
+   - `ExifSharePolicy.keepFullExif` (default for spouse/family Courier sync) preserves original capture timestamp, camera metadata, and GPS byte-for-byte.
+   - `ExifSharePolicy.stripGpsAndExif` (default for external shares) strips JPEG APP1 (EXIF/XMP/GPS), APP13 (IPTC), and COM comments while keeping image scan bytes intact.
+7. **Awesome P2P & Local-First Credit Directory:**
    - Full architectural credit and compatibility guide in [AWESOME_P2P.md](AWESOME_P2P.md).
 
 ## Direct Wire Alignment with `native/hearthSync/`

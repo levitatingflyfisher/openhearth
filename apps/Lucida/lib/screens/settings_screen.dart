@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
 import '../models/photo_asset.dart';
+import '../services/lucida_courier_service.dart';
 import '../state/lucida_providers.dart';
 import 'archived_screen.dart';
 import 'locked_folder_screen.dart';
@@ -303,6 +305,58 @@ class SettingsScreen extends ConsumerWidget {
                         .setPreference(pref),
                   ),
               ],
+            ),
+            const SizedBox(height: OhSpacing.md),
+
+            // Offline OpenHearth Courier album handoff & EXIF policy summary
+            Card(
+              key: const Key('settings_courier_card'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const ListTile(
+                    leading: Icon(Icons.enhanced_encryption_outlined),
+                    title: Text('OpenHearth Courier'),
+                    subtitle: Text(
+                      'Offline E2EE album handoff with zero network permissions.',
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  const ListTile(
+                    leading: Icon(Icons.photo_camera_outlined),
+                    title: Text('1-Tap EXIF defaults'),
+                    subtitle: Text(
+                      'Family Courier sync keeps Date & GPS. External shares strip GPS & EXIF.',
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    key: const Key('settings_create_courier_album_link'),
+                    leading: const Icon(Icons.key_outlined),
+                    title: const Text('Create read-only album capability'),
+                    subtitle: const Text(
+                      'Copies an isolated frame key for offline Quick Share or AirDrop.',
+                    ),
+                    trailing: const Icon(Icons.copy_outlined),
+                    onTap: () async {
+                      final cap = await LucidaCourierService
+                          .createReadOnlyAlbumCapability(
+                        albumId: 'lucida-family-frame',
+                        label: 'Family Frame',
+                      );
+                      await Clipboard.setData(
+                        ClipboardData(text: cap.toCapabilityFragment()),
+                      );
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Copied encrypted album capability link.'),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: OhSpacing.md),
 

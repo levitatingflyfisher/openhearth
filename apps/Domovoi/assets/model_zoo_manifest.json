@@ -386,6 +386,123 @@
         "Domovoi"
       ],
       "default_installed": false
+    },
+    {
+      "id": "openhearth-receiptnet-3ch-int8",
+      "name": "ReceiptNet-3Ch + Z3 Solver",
+      "category": "ocr",
+      "role": "Offline receipt, bank-table & recipe OCR with exact math verification",
+      "vendor": "Clean-Room OpenHearth",
+      "origin_country": "USA",
+      "origin_badge": "Clean-Room USA",
+      "license": "MIT",
+      "format": "ONNX INT8 (3-Ch EDT ConvNeXt-BiLSTM-CTC + Z3/Integer-Cent Lattice Solver)",
+      "size_label": "3.18 MB INT8",
+      "size_bytes": 3331978,
+      "ram_footprint": "< 36 MB RAM active",
+      "benchmark_summary": "62.5 ms/page CPU · 1.40% CER · 100.0% receipt total · 91.2% bank chain · 100.0% recipe fractions",
+      "benchmarks": {
+        "holdout_manifest_sha256": "5a438838050716d17c4ce09f405f1932072cba5f5fc2a5ec5531cf73917551c2",
+        "ms_per_page_cpu_median": 62.49,
+        "ms_per_page_cpu_p95": 94.39,
+        "prep_ms_median": 35.35,
+        "ort_ms_median": 12.17,
+        "solver_ms_median": 13.26,
+        "overall_cer_pct": 1.402,
+        "receipt_line_cer_pct": 2.125,
+        "receipt_exact_total_pct": 100.0,
+        "receipt_full_reconcile_pct": 95.24,
+        "bank_line_cer_pct": 0.679,
+        "bank_cell_exact_pct": 98.92,
+        "bank_page_reconcile_pct": 91.18,
+        "recipe_line_cer_pct": 0.366,
+        "recipe_fraction_exact_pct": 100.0,
+        "z3_repair_precision_pct": 100.0,
+        "honesty_torn_receipt_flag_pct": 100.0,
+        "honesty_broken_bank_flag_pct": 100.0,
+        "false_fix_hallucinations": 0,
+        "chinese_origin_weights_count": 0,
+        "zero_nans": true,
+        "dq_pass": true
+      },
+      "download_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_int8.onnx",
+      "sha256": "32d928079131f996144f6303e8a6fd778c07fe2d055fedec8be45974e3ba5f1a",
+      "artifacts": [
+        {
+          "file": "receiptnet_3ch_int8.onnx",
+          "size_bytes": 3331978,
+          "sha256": "32d928079131f996144f6303e8a6fd778c07fe2d055fedec8be45974e3ba5f1a",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_int8.onnx"
+        }
+      ],
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "Tally",
+        "Glean",
+        "Folio",
+        "Peckish",
+        "Domovoi"
+      ],
+      "default_installed": true
+    },
+    {
+      "id": "openhearth-cursivenet-3ch-int8",
+      "name": "CursiveNet-3Ch Multi-Scale",
+      "category": "ocr",
+      "role": "Handwritten cursive & archival manuscript line OCR with optional historical LM",
+      "vendor": "Clean-Room OpenHearth",
+      "origin_country": "USA",
+      "origin_badge": "Clean-Room USA",
+      "license": "MIT",
+      "format": "ONNX INT8 (3-Ch Sauvola/EDT/x-height Multi-Scale CRNN + optional 1.30 MB historical English LM)",
+      "size_label": "9.09 MB INT8",
+      "size_bytes": 9531998,
+      "ram_footprint": "< 48 MB RAM active",
+      "benchmark_summary": "13.9 ms/line CPU (72.1 lines/s) · 5.57% IAM-500 CER · 19.61% Bullock 1858 CER vs 76.88% Tesseract",
+      "benchmarks": {
+        "frozen_eval_sha256": "1c0cf22efa571a46d66ace634c114f196e827f7ed75e6796281c10f178b0ec38",
+        "zero_synthetic_holdout": true,
+        "ort_cpu_ms_mean_iam500": 13.86,
+        "ort_cpu_ms_p95_iam500": 15.79,
+        "ort_cpu_lines_per_sec_iam500": 72.1,
+        "iam500_greedy_cer_pct": 6.12,
+        "iam500_beam_lm_cer_pct": 5.57,
+        "iam500_beam_lm_wer_pct": 18.0,
+        "iam2915_beam_lm_cer_pct": 5.68,
+        "bullock_1858_65_beam_lm_cer_pct": 19.61,
+        "bullock_1858_65_beam_lm_wer_pct": 41.05,
+        "tesseract_553_iam500_cer_pct": 71.4,
+        "tesseract_553_bullock65_cer_pct": 76.88,
+        "chinese_origin_weights_count": 0,
+        "zero_nans": true,
+        "dq_pass": true
+      },
+      "download_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/cursivenet_3ch_int8.onnx",
+      "sha256": "d4a00bdbc178d1966705b208ebdedee71b4be25f1b4a86958ba7b15b3dfcbb39",
+      "artifacts": [
+        {
+          "file": "cursivenet_3ch_int8.onnx",
+          "size_bytes": 9531998,
+          "sha256": "d4a00bdbc178d1966705b208ebdedee71b4be25f1b4a86958ba7b15b3dfcbb39",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/cursivenet_3ch_int8.onnx"
+        },
+        {
+          "file": "historical_english_lm.json",
+          "size_bytes": 1367364,
+          "sha256": "b29c7f2f239801a025655fb42591b4e5fe2741c463a5e47a1f867200f0c119ac",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/historical_english_lm.json"
+        }
+      ],
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "Folio",
+        "Lucida",
+        "Trellis",
+        "Domovoi"
+      ],
+      "default_installed": false
     }
   ]
 }
