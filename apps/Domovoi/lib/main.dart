@@ -4,16 +4,28 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/domovoi_home_screen.dart';
+import 'services/model_zoo_catalog.dart';
 import 'state/domovoi_providers.dart';
 import 'theme/domovoi_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
+  var catalogEntries = ModelZooCatalog.bundledDefaults;
+  try {
+    final raw = await rootBundle.loadString(ModelZooCatalog.bundledAssetPath);
+    final parsed = ModelZooCatalog.parseManifestJson(raw);
+    if (parsed.isNotEmpty) {
+      catalogEntries = parsed;
+    }
+  } catch (_) {
+    // Keep compile-time defaults if asset load is unavailable.
+  }
   runApp(
     ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
+        modelZooEntriesProvider.overrideWithValue(catalogEntries),
       ],
       child: const DomovoiApp(),
     ),

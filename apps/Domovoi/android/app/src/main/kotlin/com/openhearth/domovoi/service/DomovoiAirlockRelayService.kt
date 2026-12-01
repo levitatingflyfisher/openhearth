@@ -40,7 +40,7 @@ class DomovoiAirlockRelayService : Service() {
                 callback?.onError(
                     requestId ?: "",
                     "NEVER_LEAVE_ZONE",
-                    "This item belongs to a Never-Leave vault and stays on your device.",
+                    "Locked folders and vaults never leave this device.",
                 )
                 return
             }
@@ -48,7 +48,7 @@ class DomovoiAirlockRelayService : Service() {
                 callback?.onError(
                     requestId ?: "",
                     "AIRLOCK_OFF",
-                    "Smart Assist is OFF (Local Only mode). Zero bytes left your phone.",
+                    "Cloud Assist is OFF (On-Device Only mode). Nothing leaves this device.",
                 )
                 return
             }
@@ -56,13 +56,13 @@ class DomovoiAirlockRelayService : Service() {
                 callback?.onError(
                     requestId ?: "",
                     "APPROVAL_REQUIRED",
-                    "Review and approve the Airlock redaction preview before sending.",
+                    "Open Review Before Sending and approve the outbound text first.",
                 )
                 return
             }
             callback?.onComplete(
                 requestId ?: "",
-                "Airlock relay verified request (${prompt?.length ?: 0} scrubbed chars).",
+                "Cloud Assist relay verified request (${prompt?.length ?: 0} masked chars).",
                 """{"routePolicy":$routePolicy,"clearanceZone":$clearanceZone,"airlockEnabled":true}""",
             )
         }

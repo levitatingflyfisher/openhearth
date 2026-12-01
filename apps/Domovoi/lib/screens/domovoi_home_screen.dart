@@ -19,16 +19,19 @@ class _DomovoiHomeScreenState extends ConsumerState<DomovoiHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(domovoiControllerProvider);
-    final titles = const ['Model Vault', 'Smart Assist', 'Settings'];
+    const titles = ['Model Vault', 'Cloud Assist', 'Settings'];
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(titles[_tabIndex]),
+        title: Text(
+          titles[_tabIndex],
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: OhSpacing.md),
+            padding: const EdgeInsets.only(right: OhSpacing.sm),
             child: Center(
-              child: _ModePill(airlockEnabled: state.airlockEnabled),
+              child: _ModePill(cloudAssistEnabled: state.cloudAssistEnabled),
             ),
           ),
         ],
@@ -69,32 +72,38 @@ class _DomovoiHomeScreenState extends ConsumerState<DomovoiHomeScreen> {
 }
 
 class _ModePill extends StatelessWidget {
-  const _ModePill({required this.airlockEnabled});
-  final bool airlockEnabled;
+  const _ModePill({required this.cloudAssistEnabled});
+  final bool cloudAssistEnabled;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final bg = airlockEnabled
+    final bg = cloudAssistEnabled
         ? scheme.primaryContainer
         : scheme.surfaceContainerHighest;
     final fg =
-        airlockEnabled ? scheme.onPrimaryContainer : scheme.onSurfaceVariant;
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: OhSpacing.sm,
-        vertical: OhSpacing.xs,
-      ),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: OhRadii.full,
-      ),
-      child: Text(
-        airlockEnabled ? 'Airlock ON' : 'Local Only',
-        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: fg,
-              fontWeight: FontWeight.w600,
-            ),
+        cloudAssistEnabled ? scheme.onPrimaryContainer : scheme.onSurfaceVariant;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 168),
+      child: Container(
+        key: const Key('mode_header_pill'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: OhSpacing.sm,
+          vertical: OhSpacing.xs,
+        ),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: OhRadii.full,
+        ),
+        child: Text(
+          cloudAssistEnabled ? 'Cloud Assist' : 'On-Device Only',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w600,
+              ),
+        ),
       ),
     );
   }
@@ -126,21 +135,23 @@ class _VaultTab extends ConsumerWidget {
                   runSpacing: OhSpacing.sm,
                   children: [
                     Text(
-                      state.airlockEnabled ? 'Smart Assist' : 'Local Only',
+                      state.cloudAssistEnabled
+                          ? 'Cloud Assist'
+                          : 'On-Device Only',
                       style: theme.textTheme.titleMedium,
                     ),
                     Switch(
-                      key: const Key('master_airlock_switch'),
-                      value: state.airlockEnabled,
-                      onChanged: controller.setAirlockEnabled,
+                      key: const Key('cloud_assist_switch'),
+                      value: state.cloudAssistEnabled,
+                      onChanged: controller.setCloudAssistEnabled,
                     ),
                   ],
                 ),
                 const SizedBox(height: OhSpacing.sm),
                 Text(
-                  state.airlockEnabled
-                      ? 'Airlock relay armed. Every outbound prompt scrubs PII on-device first.'
-                      : 'Default mode. Relay is OFF and 0 bytes leave your phone.',
+                  state.cloudAssistEnabled
+                      ? 'Cloud Assist sends prompts to your chosen AI provider. Auto-redaction masks saved names and number patterns (cards, SSNs, phones, emails), but cannot catch everything.'
+                      : 'Nothing leaves this device. All AI runs locally.',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -201,7 +212,7 @@ class _VaultTab extends ConsumerWidget {
         ],
         const SizedBox(height: OhSpacing.md),
         Text(
-          'Shared Local Models',
+          'OpenHearth Model Zoo (v0-models)',
           style: theme.textTheme.titleMedium,
         ),
         const SizedBox(height: OhSpacing.sm),
@@ -220,36 +231,59 @@ class _VaultTab extends ConsumerWidget {
                     children: [
                       Text(model.name, style: theme.textTheme.titleSmall),
                       _InfoTag(
-                        label: model.installed ? 'Ready' : 'Not installed',
+                        label: model.status == 'training_in_progress'
+                            ? 'Training'
+                            : (model.installed ? 'Ready' : 'Not installed'),
                       ),
                     ],
                   ),
                   const SizedBox(height: OhSpacing.xs),
                   Text(
-                    '${model.role} · ${model.vendor} · ${model.sizeLabel}',
+                    '${model.role} · ${model.vendor}',
                     style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: OhSpacing.xs),
+                  Text(
+                    model.benchmarkSummary,
+                    style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: OhSpacing.sm),
                   Wrap(
-                    spacing: OhSpacing.sm,
+                    spacing: OhSpacing.xs,
+                    runSpacing: OhSpacing.xs,
+                    children: [
+                      _InfoTag(label: model.sizeLabel),
+                      _InfoTag(label: model.ramFootprint),
+                      _InfoTag(label: model.license),
+                      _InfoTag(label: model.originBadge),
+                      _InfoTag(label: model.sha256Prefix),
+                    ],
+                  ),
+                  const SizedBox(height: OhSpacing.sm),
+                  Wrap(
+                    spacing: OhSpacing.xs,
                     runSpacing: OhSpacing.xs,
                     children: [
                       for (final app in model.sharedBy) _InfoTag(label: app),
                     ],
                   ),
-                  const SizedBox(height: OhSpacing.md),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      onPressed: () =>
-                          controller.toggleModelInstalled(model.id),
-                      child: Text(
-                        model.installed ? 'Remove model' : 'Install model',
+                  if (model.status != 'training_in_progress') ...[
+                    const SizedBox(height: OhSpacing.sm),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () =>
+                            controller.toggleModelInstalled(model.id),
+                        child: Text(
+                          model.installed ? 'Remove model' : 'Install model',
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -280,6 +314,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
   String _selectedProviderId = kOfficialCloudProviders.first.id;
   String? _rehydratedReply;
   ScrubResult? _lastShareScrub;
+  String? _lastApprovedOutboundText;
   String? _stoveError;
 
   @override
@@ -309,7 +344,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Stored encrypted in Android Keystore.'),
+              const Text('Stored encrypted in Android Keystore.'),
               const SizedBox(height: OhSpacing.md),
               TextField(
                 controller: keyController,
@@ -342,70 +377,38 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
     }
   }
 
-  void _openRedactionPreviewSheet() {
+  Future<void> _openReviewBeforeSendingSheet({
+    required String providerLabel,
+    required bool sendToShareSheetOnApprove,
+  }) async {
     final state = ref.read(domovoiControllerProvider);
-    final result = state.airlock.scrub(
+    final controller = ref.read(domovoiControllerProvider.notifier);
+    final result = state.redactor.scrub(
       _shareInputController.text,
       zone: ClearanceZone.receipts,
-      providerLabel: _selectedProviderId,
+      providerLabel: providerLabel,
     );
-    showModalBottomSheet<void>(
+    setState(() => _lastShareScrub = result);
+
+    final approvedText = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        return SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(OhSpacing.md),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Airlock Redaction Preview',
-                  style: theme.textTheme.titleMedium,
-                ),
-                const SizedBox(height: OhSpacing.sm),
-                Text(
-                  result.summaryLine,
-                  style: theme.textTheme.bodyMedium,
-                ),
-                const SizedBox(height: OhSpacing.md),
-                Wrap(
-                  spacing: OhSpacing.sm,
-                  runSpacing: OhSpacing.sm,
-                  children: [
-                    for (final hit in result.hits)
-                      _InfoTag(label: '${hit.token} (${hit.originalPreview})'),
-                  ],
-                ),
-                const SizedBox(height: OhSpacing.md),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(OhSpacing.md),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: OhRadii.md,
-                  ),
-                  child: SelectableText(
-                    result.scrubbedText,
-                    key: const Key('airlock_preview_text'),
-                  ),
-                ),
-                const SizedBox(height: OhSpacing.md),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    child: const Text('Close preview'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      builder: (ctx) => _ReviewBeforeSendingSheet(
+        scrubResult: result,
+        approveButtonLabel:
+            sendToShareSheetOnApprove ? 'Approve & Share' : 'Approve & Send',
+      ),
     );
+
+    if (approvedText == null || !mounted) return;
+    setState(() => _lastApprovedOutboundText = approvedText);
+    if (sendToShareSheetOnApprove) {
+      await controller.launchShareSheetBridge(
+        appName: 'Tally',
+        taskInstruction: 'Categorize receipt items into structured JSON.',
+        reviewedOutboundText: approvedText,
+      );
+    }
   }
 
   @override
@@ -424,7 +427,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Never-Leave Vaults', style: theme.textTheme.titleSmall),
+                Text('Always On-Device', style: theme.textTheme.titleSmall),
                 const SizedBox(height: OhSpacing.sm),
                 const Wrap(
                   spacing: OhSpacing.sm,
@@ -437,7 +440,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                 ),
                 const SizedBox(height: OhSpacing.sm),
                 Text(
-                  'Hard-wired Local Only (clearance >= 100), even when Smart Assist is ON.',
+                  'Locked folders and vaults never leave this device.',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -508,13 +511,37 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                 const SizedBox(height: OhSpacing.sm),
                 SizedBox(
                   width: double.infinity,
-                  child: FilledButton.tonalIcon(
-                    key: const Key('preview_airlock_button'),
-                    onPressed: _openRedactionPreviewSheet,
-                    icon: const Icon(Icons.visibility_outlined),
-                    label: const Text('Preview Airlock'),
+                  child: FilledButton.tonal(
+                    key: const Key('review_before_sending_button'),
+                    onPressed: () => _openReviewBeforeSendingSheet(
+                      providerLabel: _selectedProviderId,
+                      sendToShareSheetOnApprove: false,
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.visibility_outlined),
+                        SizedBox(width: OhSpacing.xs),
+                        Flexible(
+                          child: Text(
+                            'Review Before Sending',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+                if (_lastApprovedOutboundText != null) ...[
+                  const SizedBox(height: OhSpacing.sm),
+                  Text(
+                    'Approved outbound text ready (${_lastApprovedOutboundText!.length} chars).',
+                    key: const Key('approved_outbound_summary'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -531,7 +558,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '\$0 API key. Scrubs PII, shares to Claude, ChatGPT, or Gemini, then restores names locally.',
+                  '\$0 API key. Auto-redacts saved names and number patterns before sharing to Claude, ChatGPT, or Gemini, then restores saved names locally.',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -541,31 +568,32 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                   controller: _shareInputController,
                   maxLines: 4,
                   decoration: const InputDecoration(
-                    labelText: 'Text to scrub',
+                    labelText: 'Text to review & redact',
                     border: OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: OhSpacing.md),
                 SizedBox(
                   width: double.infinity,
-                  child: FilledButton.icon(
-                    key: const Key('scrub_share_button'),
-                    onPressed: () async {
-                      final scrub = state.airlock.scrub(
-                        _shareInputController.text,
-                        zone: ClearanceZone.receipts,
-                        providerLabel: 'Share Sheet',
-                      );
-                      setState(() => _lastShareScrub = scrub);
-                      await controller.launchShareSheetBridge(
-                        appName: 'Tally',
-                        taskInstruction:
-                            'Categorize receipt items into structured JSON.',
-                        scrubResult: scrub,
-                      );
-                    },
-                    icon: const Icon(Icons.share_outlined),
-                    label: const Text('Scrub & Share'),
+                  child: FilledButton(
+                    key: const Key('review_share_button'),
+                    onPressed: () => _openReviewBeforeSendingSheet(
+                      providerLabel: 'Share Sheet',
+                      sendToShareSheetOnApprove: true,
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.share_outlined),
+                        SizedBox(width: OhSpacing.xs),
+                        Flexible(
+                          child: Text(
+                            'Review & Share',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: OhSpacing.md),
@@ -586,11 +614,11 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                     key: const Key('restore_reply_button'),
                     onPressed: () {
                       final scrub = _lastShareScrub ??
-                          state.airlock.scrub(
+                          state.redactor.scrub(
                             _shareInputController.text,
                             zone: ClearanceZone.receipts,
                           );
-                      final restored = state.airlock
+                      final restored = state.redactor
                           .extractAndRehydrateShareReply(
                             _pasteReplyController.text,
                             scrub.rehydrationMap,
@@ -702,6 +730,178 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
   }
 }
 
+/// Interactive preview sheet showing exact outbound text with auto-masked tokens
+/// highlighted and an inline editor so the user can trim or edit before sending.
+class _ReviewBeforeSendingSheet extends StatefulWidget {
+  const _ReviewBeforeSendingSheet({
+    required this.scrubResult,
+    required this.approveButtonLabel,
+  });
+
+  final ScrubResult scrubResult;
+  final String approveButtonLabel;
+
+  @override
+  State<_ReviewBeforeSendingSheet> createState() =>
+      _ReviewBeforeSendingSheetState();
+}
+
+class _ReviewBeforeSendingSheetState extends State<_ReviewBeforeSendingSheet> {
+  static final RegExp _tokenPattern = RegExp(r'\[[A-Z_]+_\d+\]');
+  late final TextEditingController _outboundController;
+
+  @override
+  void initState() {
+    super.initState();
+    _outboundController = TextEditingController(
+      text: widget.scrubResult.scrubbedText,
+    );
+  }
+
+  @override
+  void dispose() {
+    _outboundController.dispose();
+    super.dispose();
+  }
+
+  List<InlineSpan> _buildHighlightedSpans(
+    String text,
+    TextStyle baseStyle,
+    ColorScheme scheme,
+  ) {
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final match in _tokenPattern.allMatches(text)) {
+      if (match.start > cursor) {
+        spans.add(
+          TextSpan(
+            text: text.substring(cursor, match.start),
+            style: baseStyle,
+          ),
+        );
+      }
+      spans.add(
+        TextSpan(
+          text: match.group(0),
+          style: baseStyle.copyWith(
+            backgroundColor: scheme.primaryContainer,
+            color: scheme.onPrimaryContainer,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+      cursor = match.end;
+    }
+    if (cursor < text.length) {
+      spans.add(
+        TextSpan(
+          text: text.substring(cursor),
+          style: baseStyle,
+        ),
+      );
+    }
+    return spans;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final viewInsets = MediaQuery.of(context).viewInsets;
+    final baseStyle = theme.textTheme.bodyMedium ?? const TextStyle();
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: viewInsets.bottom),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(OhSpacing.md),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Review Before Sending',
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              Text(
+                'Auto-redaction masks saved names and number patterns (cards, SSNs, phones, emails), but cannot catch everything. Review and trim the outbound text below.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: OhSpacing.sm),
+              if (widget.scrubResult.hits.isNotEmpty) ...[
+                Wrap(
+                  spacing: OhSpacing.xs,
+                  runSpacing: OhSpacing.xs,
+                  children: [
+                    for (final hit in widget.scrubResult.hits)
+                      _InfoTag(label: '${hit.token} (${hit.originalPreview})'),
+                  ],
+                ),
+                const SizedBox(height: OhSpacing.md),
+              ],
+              Text(
+                'Exact outbound preview',
+                style: theme.textTheme.labelLarge,
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(OhSpacing.md),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: OhRadii.md,
+                ),
+                child: Text.rich(
+                  TextSpan(
+                    children: _buildHighlightedSpans(
+                      _outboundController.text,
+                      baseStyle,
+                      scheme,
+                    ),
+                  ),
+                  key: const Key('outbound_highlighted_preview'),
+                ),
+              ),
+              const SizedBox(height: OhSpacing.md),
+              TextField(
+                key: const Key('outbound_edit_field'),
+                controller: _outboundController,
+                maxLines: 5,
+                minLines: 3,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  labelText: 'Edit or trim outbound text',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: OhSpacing.md),
+              Wrap(
+                spacing: OhSpacing.sm,
+                runSpacing: OhSpacing.sm,
+                children: [
+                  OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    key: const Key('approve_send_outbound_button'),
+                    onPressed: () =>
+                        Navigator.of(context).pop(_outboundController.text),
+                    child: Text(widget.approveButtonLabel),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SettingsTab extends ConsumerStatefulWidget {
   const _SettingsTab();
 
@@ -767,7 +967,7 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Names scrubbed to [PERSON_N] before anything leaves.',
+                  'Saved names auto-masked to [PERSON_N] before sending.',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: OhSpacing.sm),
@@ -814,7 +1014,7 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Store aliases scrubbed to [STORE_N].',
+                  'Saved store names auto-masked to [STORE_N] before sending.',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: OhSpacing.sm),

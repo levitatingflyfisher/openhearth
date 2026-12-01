@@ -4,6 +4,7 @@ import 'package:openhearth_design/openhearth_design.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/domovoi_host_bridge.dart';
+import '../services/model_zoo_catalog.dart';
 
 /// Shared non-Chinese local model entry served across all OpenHearth apps.
 class SharedLocalModel {
@@ -11,28 +12,75 @@ class SharedLocalModel {
     required this.id,
     required this.name,
     required this.vendor,
+    required this.originBadge,
+    required this.license,
     required this.role,
     required this.sizeLabel,
+    required this.ramFootprint,
+    required this.benchmarkSummary,
+    required this.sha256Prefix,
+    required this.status,
+    required this.downloadUrl,
     required this.sharedBy,
     required this.installed,
+    this.sha256,
   });
+
+  factory SharedLocalModel.fromZooEntry(
+    ModelZooEntry entry, {
+    required bool installed,
+  }) {
+    return SharedLocalModel(
+      id: entry.id,
+      name: entry.name,
+      vendor: entry.vendor,
+      originBadge: entry.originBadge,
+      license: entry.license,
+      role: entry.role,
+      sizeLabel: entry.sizeLabel,
+      ramFootprint: entry.ramFootprint,
+      benchmarkSummary: entry.benchmarkSummary,
+      sha256Prefix: entry.sha256Prefix,
+      status: entry.status,
+      downloadUrl: entry.downloadUrl,
+      sharedBy: entry.sharedBy,
+      installed: installed,
+      sha256: entry.sha256,
+    );
+  }
 
   final String id;
   final String name;
   final String vendor;
+  final String originBadge;
+  final String license;
   final String role;
   final String sizeLabel;
+  final String ramFootprint;
+  final String benchmarkSummary;
+  final String sha256Prefix;
+  final String status;
+  final String downloadUrl;
   final List<String> sharedBy;
   final bool installed;
+  final String? sha256;
 
   SharedLocalModel copyWith({bool? installed}) => SharedLocalModel(
         id: id,
         name: name,
         vendor: vendor,
+        originBadge: originBadge,
+        license: license,
         role: role,
         sizeLabel: sizeLabel,
+        ramFootprint: ramFootprint,
+        benchmarkSummary: benchmarkSummary,
+        sha256Prefix: sha256Prefix,
+        status: status,
+        downloadUrl: downloadUrl,
         sharedBy: sharedBy,
         installed: installed ?? this.installed,
+        sha256: sha256,
       );
 }
 
@@ -75,7 +123,7 @@ const List<CloudProviderSpec> kOfficialCloudProviders = [
 /// Immutable state for the Domovoi companion app.
 class DomovoiState {
   const DomovoiState({
-    required this.airlockEnabled,
+    required this.cloudAssistEnabled,
     required this.residentMb,
     required this.idleUnloadSeconds,
     required this.models,
@@ -88,9 +136,9 @@ class DomovoiState {
     this.statusBanner,
   });
 
-  /// Master Switch: `false` = Local Only (default, 0 bytes out),
-  /// `true` = Smart Assist (`:airlock` relay armed).
-  final bool airlockEnabled;
+  /// Master Switch: `false` = On-Device Only (default, nothing leaves),
+  /// `true` = Cloud Assist (opt-in provider relay enabled).
+  final bool cloudAssistEnabled;
   final int residentMb;
   final int idleUnloadSeconds;
   final List<SharedLocalModel> models;
@@ -102,13 +150,13 @@ class DomovoiState {
   final List<String> storeAliases;
   final String? statusBanner;
 
-  FamilyDataAirlock get airlock => FamilyDataAirlock(
+  FamilyDataAirlock get redactor => FamilyDataAirlock(
         familyNames: familyNames,
         storeAliases: storeAliases,
       );
 
   DomovoiState copyWith({
-    bool? airlockEnabled,
+    bool? cloudAssistEnabled,
     int? residentMb,
     int? idleUnloadSeconds,
     List<SharedLocalModel>? models,
@@ -122,7 +170,7 @@ class DomovoiState {
     bool clearBanner = false,
   }) {
     return DomovoiState(
-      airlockEnabled: airlockEnabled ?? this.airlockEnabled,
+      cloudAssistEnabled: cloudAssistEnabled ?? this.cloudAssistEnabled,
       residentMb: residentMb ?? this.residentMb,
       idleUnloadSeconds: idleUnloadSeconds ?? this.idleUnloadSeconds,
       models: models ?? this.models,
@@ -143,6 +191,10 @@ final sharedPreferencesProvider = Provider<SharedPreferences>(
 
 final domovoiHostBridgeProvider = Provider<DomovoiHostBridge>(
   (ref) => MethodChannelDomovoiHostBridge(),
+);
+
+final modelZooEntriesProvider = Provider<List<ModelZooEntry>>(
+  (ref) => ModelZooCatalog.bundledDefaults,
 );
 
 final themeModePreferenceProvider =
@@ -176,7 +228,7 @@ final domovoiControllerProvider =
 );
 
 class DomovoiController extends Notifier<DomovoiState> {
-  static const _kAirlock = 'domovoi_airlock_enabled';
+  static const _kCloudAssist = 'domovoi_airlock_enabled';
   static const _kStoveHost = 'domovoi_stove_host';
   static const _kStovePaired = 'domovoi_stove_paired';
   static const _kFamilyNames = 'domovoi_family_names';
@@ -184,49 +236,11 @@ class DomovoiController extends Notifier<DomovoiState> {
   static const _kInstalledModels = 'domovoi_installed_models';
   static const _kSavedProviders = 'domovoi_saved_providers';
 
-  static const List<SharedLocalModel> _defaultModels = [
-    SharedLocalModel(
-      id: DomovoiModelIds.gemma4E2b,
-      name: 'Gemma 4 E2B',
-      vendor: 'Google',
-      role: 'Text & meals',
-      sizeLabel: '1.5 GB INT4',
-      sharedBy: ['Peckish', 'Trellis', 'Tally'],
-      installed: true,
-    ),
-    SharedLocalModel(
-      id: DomovoiModelIds.moonshineV2Small,
-      name: 'Moonshine-v2 Small',
-      vendor: 'Useful Sensors',
-      role: 'Voice STT',
-      sizeLabel: '120 MB INT8',
-      sharedBy: ['Peckish', 'Lullaby', 'Trellis'],
-      installed: true,
-    ),
-    SharedLocalModel(
-      id: DomovoiModelIds.piperLessacMed,
-      name: 'Piper VITS',
-      vendor: 'Open Voice',
-      role: 'Voice TTS',
-      sizeLabel: '65 MB ONNX',
-      sharedBy: ['Trellis', 'Lullaby'],
-      installed: true,
-    ),
-    SharedLocalModel(
-      id: DomovoiModelIds.doctrOcrInt8,
-      name: 'DocTR',
-      vendor: 'Mindee',
-      role: 'Receipt & doc OCR',
-      sizeLabel: '45 MB INT8',
-      sharedBy: ['Tally', 'Folio', 'Lucida'],
-      installed: true,
-    ),
-  ];
-
   @override
   DomovoiState build() {
     final prefs = ref.watch(sharedPreferencesProvider);
-    final airlockEnabled = prefs.getBool(_kAirlock) ?? false;
+    final zooEntries = ref.watch(modelZooEntriesProvider);
+    final cloudAssistEnabled = prefs.getBool(_kCloudAssist) ?? false;
     final stoveHost = prefs.getString(_kStoveHost) ?? '192.168.1.50';
     final stovePaired = prefs.getBool(_kStovePaired) ?? false;
     final familyNames = prefs.getStringList(_kFamilyNames) ??
@@ -237,16 +251,19 @@ class DomovoiController extends Notifier<DomovoiState> {
     final savedProviders =
         (prefs.getStringList(_kSavedProviders) ?? const <String>[]).toSet();
 
-    final models = _defaultModels
+    final models = zooEntries
         .map(
-          (m) => installedIds == null
-              ? m
-              : m.copyWith(installed: installedIds.contains(m.id)),
+          (entry) => SharedLocalModel.fromZooEntry(
+            entry,
+            installed: installedIds == null
+                ? entry.defaultInstalled
+                : installedIds.contains(entry.id),
+          ),
         )
         .toList(growable: false);
 
     return DomovoiState(
-      airlockEnabled: airlockEnabled,
+      cloudAssistEnabled: cloudAssistEnabled,
       residentMb: 0,
       idleUnloadSeconds: 60,
       models: models,
@@ -259,17 +276,17 @@ class DomovoiController extends Notifier<DomovoiState> {
     );
   }
 
-  /// Physically toggles `:airlock` relay ON or OFF (default OFF = 0 bytes out).
-  Future<void> setAirlockEnabled(bool enabled) async {
+  /// Toggles Cloud Assist ON or OFF (default OFF = On-Device Only).
+  Future<void> setCloudAssistEnabled(bool enabled) async {
     final prefs = ref.read(sharedPreferencesProvider);
     final bridge = ref.read(domovoiHostBridgeProvider);
-    await prefs.setBool(_kAirlock, enabled);
+    await prefs.setBool(_kCloudAssist, enabled);
     await bridge.setAirlockEnabled(enabled);
     state = state.copyWith(
-      airlockEnabled: enabled,
+      cloudAssistEnabled: enabled,
       statusBanner: enabled
-          ? 'Smart Assist armed. PII scrubs on-device first.'
-          : 'Local Only active. Zero bytes leave your phone.',
+          ? 'Cloud Assist enabled. Review outbound text before sending.'
+          : 'On-Device Only active. Nothing leaves this device.',
     );
   }
 
@@ -320,20 +337,21 @@ class DomovoiController extends Notifier<DomovoiState> {
     );
   }
 
+  /// Sends user-reviewed outbound text to the Android Share Sheet.
   Future<void> launchShareSheetBridge({
     required String appName,
     required String taskInstruction,
-    required ScrubResult scrubResult,
+    required String reviewedOutboundText,
   }) async {
     final bridge = ref.read(domovoiHostBridgeProvider);
-    final packet = buildShareSheetPacket(
-      appName: appName,
-      taskInstruction: taskInstruction,
-      scrubResult: scrubResult,
-    );
+    final packet = 'OpenHearth $appName Assist (reviewed on-device).\n'
+        'Task: $taskInstruction\n'
+        'Keep placeholder tokens like [PERSON_1] or [STORE_1] unchanged.\n'
+        'Return your final structured answer between ---OH-JSON--- and ---END-OH-JSON---.\n\n'
+        'Payload:\n$reviewedOutboundText\n';
     await bridge.launchShareSheet(packet);
     state = state.copyWith(
-      statusBanner: 'Scrubbed packet sent to Share Sheet.',
+      statusBanner: 'Reviewed outbound text sent to Share Sheet.',
     );
   }
 

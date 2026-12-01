@@ -1,5 +1,5 @@
 name: domovoi_app
-description: "OpenHearth Domovoi on-phone shared model vault and Family Data Airlock companion."
+description: "OpenHearth Domovoi on-phone shared model vault and opt-in Cloud Assist companion."
 publish_to: none
 version: 0.1.0+1
 
@@ -25,4 +25,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/model_zoo_manifest.json
 resolution: workspace

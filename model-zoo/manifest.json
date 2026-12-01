@@ -1,0 +1,388 @@
+{
+  "schema_version": 1,
+  "registry": "openhearth-model-zoo",
+  "release_tag": "v0-models",
+  "repository": "levitatingflyfisher/openhearth",
+  "release_base_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models",
+  "provenance_policy": {
+    "chinese_origin_models_count": 0,
+    "allowed_licenses": [
+      "MIT",
+      "Apache-2.0",
+      "Gemma",
+      "Clean-Room OpenHearth"
+    ],
+    "default_execution_mode": "on_device_only"
+  },
+  "models": [
+    {
+      "id": "gemma4-e2b-it-int4",
+      "name": "Gemma 4 E2B",
+      "category": "llm",
+      "role": "Text, receipts & meals",
+      "vendor": "Google DeepMind",
+      "origin_country": "USA / UK",
+      "origin_badge": "USA / UK",
+      "license": "Gemma",
+      "format": "LiteRT .task INT4",
+      "size_label": "1.5 GB INT4",
+      "size_bytes": null,
+      "ram_footprint": "2.1 GB RAM active",
+      "benchmark_summary": "14-22 tok/s INT4 mobile (0 MB idle)",
+      "benchmarks": {
+        "tokens_per_sec_mobile": "14-22",
+        "ram_active_mb": 2100,
+        "ram_idle_mb": 0
+      },
+      "download_url": "https://huggingface.co/litert-community/Gemma4-E2B-it/resolve/main/gemma4-e2b-it-int4.task",
+      "sha256": null,
+      "checksum_policy": "upstream_verified_at_download",
+      "status": "upstream",
+      "shared_by": [
+        "Peckish",
+        "Trellis",
+        "Tally"
+      ],
+      "default_installed": true
+    },
+    {
+      "id": "gemma4-e4b-it-int4",
+      "name": "Gemma 4 E4B",
+      "category": "llm",
+      "role": "Long-context reasoning & study",
+      "vendor": "Google DeepMind",
+      "origin_country": "USA / UK",
+      "origin_badge": "USA / UK",
+      "license": "Gemma",
+      "format": "LiteRT .task INT4",
+      "size_label": "2.7 GB INT4",
+      "size_bytes": null,
+      "ram_footprint": "3.8 GB RAM active",
+      "benchmark_summary": "9-14 tok/s INT4 mobile (0 MB idle)",
+      "benchmarks": {
+        "tokens_per_sec_mobile": "9-14",
+        "ram_active_mb": 3800,
+        "ram_idle_mb": 0
+      },
+      "download_url": "https://huggingface.co/litert-community/Gemma4-E4B-it/resolve/main/gemma4-e4b-it-int4.task",
+      "sha256": null,
+      "checksum_policy": "upstream_verified_at_download",
+      "status": "upstream",
+      "shared_by": [
+        "Trellis",
+        "Folio",
+        "Peckish"
+      ],
+      "default_installed": false
+    },
+    {
+      "id": "moonshine-v2-small-int8",
+      "name": "Moonshine-v2 Small",
+      "category": "stt",
+      "role": "Offline voice STT",
+      "vendor": "Useful Sensors",
+      "origin_country": "USA",
+      "origin_badge": "USA",
+      "license": "MIT",
+      "format": "ONNX INT8 (encoder + decoder)",
+      "size_label": "158.1 MB INT8",
+      "size_bytes": 165753605,
+      "ram_footprint": "190 MB RAM active",
+      "benchmark_summary": "0.08-0.14 RTF on ARM64 CPU",
+      "benchmarks": {
+        "cpu_rtf": "0.08-0.14",
+        "ram_active_mb": 190,
+        "ram_idle_mb": 0
+      },
+      "download_url": "https://huggingface.co/Workmind/moonshine-streaming-small-ONNX/tree/main/onnx",
+      "sha256": "69c786908794eb9e2e50d7137c4e755abdde7b4bdebffd68fe0c292eee5ffc55",
+      "artifacts": [
+        {
+          "file": "encoder_model_quantized.onnx",
+          "size_bytes": 74923158,
+          "sha256": "69c786908794eb9e2e50d7137c4e755abdde7b4bdebffd68fe0c292eee5ffc55",
+          "url": "https://huggingface.co/Workmind/moonshine-streaming-small-ONNX/resolve/main/onnx/encoder_model_quantized.onnx"
+        },
+        {
+          "file": "decoder_model_merged_quantized.onnx",
+          "size_bytes": 90830447,
+          "sha256": "3bd2e7a7e94c608b1988fa035be1f1b1f2acdbe059f7fe5cc70d85201c2835f5",
+          "url": "https://huggingface.co/Workmind/moonshine-streaming-small-ONNX/resolve/main/onnx/decoder_model_merged_quantized.onnx"
+        }
+      ],
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "Peckish",
+        "Lullaby",
+        "Trellis"
+      ],
+      "default_installed": true
+    },
+    {
+      "id": "piper-lessac-medium-onnx",
+      "name": "Piper VITS",
+      "category": "tts",
+      "role": "Offline voice TTS",
+      "vendor": "Open Home Foundation / Rhasspy",
+      "origin_country": "USA / EU",
+      "origin_badge": "USA / EU",
+      "license": "MIT",
+      "format": "ONNX FP32 (VITS 22.05 kHz)",
+      "size_label": "60.3 MB ONNX",
+      "size_bytes": 63201294,
+      "ram_footprint": "110 MB RAM active",
+      "benchmark_summary": "0.06 RTF (16x realtime CPU)",
+      "benchmarks": {
+        "cpu_rtf": 0.06,
+        "cpu_x_realtime": 16.0,
+        "ram_active_mb": 110,
+        "ram_idle_mb": 0
+      },
+      "download_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
+      "sha256": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f",
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "Trellis",
+        "Lullaby"
+      ],
+      "default_installed": true
+    },
+    {
+      "id": "doctr-crnn-mobilenet-v3-int8",
+      "name": "DocTR",
+      "category": "ocr",
+      "role": "Receipt & document OCR",
+      "vendor": "Mindee",
+      "origin_country": "France / EU",
+      "origin_badge": "EU / France",
+      "license": "Apache-2.0",
+      "format": "ONNX INT8 (detector + recognizer)",
+      "size_label": "45 MB INT8",
+      "size_bytes": null,
+      "ram_footprint": "140 MB RAM active",
+      "benchmark_summary": "180-320 ms/page ARM64 CPU",
+      "benchmarks": {
+        "ms_per_page_cpu": "180-320",
+        "ram_active_mb": 140,
+        "ram_idle_mb": 0
+      },
+      "download_url": "https://github.com/mindee/doctr/releases",
+      "sha256": null,
+      "checksum_policy": "upstream_verified_at_download",
+      "status": "upstream",
+      "shared_by": [
+        "Tally",
+        "Folio",
+        "Lucida"
+      ],
+      "default_installed": true
+    },
+    {
+      "id": "audioio-causal-spotter-int8",
+      "name": "AudioIO Causal Spotter",
+      "category": "audio_safety",
+      "role": "Causal audio profanity spotter & vocal ducker",
+      "vendor": "Clean-Room OpenHearth",
+      "origin_country": "USA",
+      "origin_badge": "Clean-Room USA",
+      "license": "MIT",
+      "format": "ONNX INT8 (4-model orthogonal causal ensemble)",
+      "size_label": "2.01 MB INT8",
+      "size_bytes": 2108928,
+      "ram_footprint": "24.8 MB RAM delta",
+      "benchmark_summary": "169.6x realtime · 124.7 ms median · 0.767 F1",
+      "benchmarks": {
+        "cpu_x_realtime": 169.63,
+        "cpu_rtf": 0.0059,
+        "causal_latency_median_ms": 124.7,
+        "causal_latency_p95_ms": 407.4,
+        "f1": 0.7667,
+        "yelled_recall": 1.0,
+        "vocal_atten_db": 22.77,
+        "bg_continuity_db": -2.38,
+        "rss_delta_mb": 24.8,
+        "dq_pass": true
+      },
+      "download_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/audioio-causal-spotter-int8-v0.tar.gz",
+      "sha256": "0155e9d3b440d5acbadb97f266fbbae9b099e4c4bd4da2281ca158e42ddbf3c5",
+      "artifacts": [
+        {
+          "file": "audioio-causal-spotter-int8-v0.tar.gz",
+          "size_bytes": 1756914,
+          "sha256": "0155e9d3b440d5acbadb97f266fbbae9b099e4c4bd4da2281ca158e42ddbf3c5",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/audioio-causal-spotter-int8-v0.tar.gz"
+        },
+        {
+          "file": "audioio_tinyspot_int8.onnx",
+          "size_bytes": 335295,
+          "sha256": "2dcab76f477f3860bc0beea0ea628038369c9bd215f2667e389fc6593a001e04",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/audioio_tinyspot_int8.onnx"
+        },
+        {
+          "file": "audioio_dscnn_int8.onnx",
+          "size_bytes": 161761,
+          "sha256": "b70cf91d10fa5a777c66e200e6bfe5497b7633830b5a4ccb967bbc3906119706",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/audioio_dscnn_int8.onnx"
+        },
+        {
+          "file": "audioio_phoneme_gru_int8.onnx",
+          "size_bytes": 537672,
+          "sha256": "04d6ee948e75c7a941148ff00a973e9a2cb656bf22a4b5ac62414191d50d3686",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/audioio_phoneme_gru_int8.onnx"
+        },
+        {
+          "file": "audioio_bcresnet_gru_int8.onnx",
+          "size_bytes": 1074200,
+          "sha256": "e523d1c89d41a8d8f16ab3d92525690bd878947eee3f64238785ffc34601bc50",
+          "url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/audioio_bcresnet_gru_int8.onnx"
+        }
+      ],
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "AudioIO",
+        "Domovoi"
+      ],
+      "default_installed": true
+    },
+    {
+      "id": "cleanvideo-cleannet-nano-int8",
+      "name": "CleanVideo CleanNet-Nano",
+      "category": "video_safety",
+      "role": "Visual & strobe safety guard",
+      "vendor": "Clean-Room OpenHearth",
+      "origin_country": "USA",
+      "origin_badge": "Clean-Room USA",
+      "license": "MIT",
+      "format": "ONNX INT8",
+      "size_label": "52.5 KB INT8",
+      "size_bytes": 53767,
+      "ram_footprint": "< 4 MB RAM",
+      "benchmark_summary": "4,335 FPS CPU · 0.991 F1 · 0 flicker",
+      "benchmarks": {
+        "cpu_fps": 4334.6,
+        "cpu_fps_every_frame": 2873.2,
+        "f1": 0.9907,
+        "recall": 0.999,
+        "precision": 0.9824,
+        "false_skip_rate_pct": 0.0,
+        "flicker_oscillations": 0,
+        "rss_delta_mb": 0.0,
+        "dq_pass": true
+      },
+      "download_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/cleannet_nano_r2_int8.onnx",
+      "sha256": "3ffee66d76c2e3955b656736c3811a374e5aa3216f002b560643b791421f675e",
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "CleanVideo",
+        "Domovoi"
+      ],
+      "default_installed": true
+    },
+    {
+      "id": "openhearth-earprint-diarizer-int8",
+      "name": "Earprint Hybrid Diarizer",
+      "category": "audio_diarization",
+      "role": "Room-reverb speaker diarization",
+      "vendor": "Clean-Room OpenHearth",
+      "origin_country": "USA",
+      "origin_badge": "Clean-Room USA",
+      "license": "MIT",
+      "format": "ONNX INT8",
+      "size_label": "861 KB INT8",
+      "size_bytes": 881601,
+      "ram_footprint": "< 16 MB RAM",
+      "benchmark_summary": "88.9x realtime · 35.6% DER · 79.8% overlap recall",
+      "benchmarks": {
+        "cpu_rtf": 0.01125,
+        "cpu_x_realtime": 88.9,
+        "der_pct": 35.55,
+        "overlap_speaker_recall_pct": 79.77,
+        "overlap_frame_f1_pct": 70.64,
+        "zero_nans": true
+      },
+      "download_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/earprint_diarizer_r2_int8.onnx",
+      "sha256": "ccb5c323eaf6cb6228f8a402391e80d40afc2fb013ed5f7f81ec8dcb48afc661",
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "Lullaby",
+        "Trellis",
+        "Domovoi"
+      ],
+      "default_installed": false
+    },
+    {
+      "id": "openhearth-kitchen-dereverb-int8",
+      "name": "KitchenGTCRN-Lite Dereverb",
+      "category": "audio_dereverb",
+      "role": "Causal kitchen dereverberation",
+      "vendor": "Clean-Room OpenHearth",
+      "origin_country": "USA",
+      "origin_badge": "Clean-Room USA",
+      "license": "MIT",
+      "format": "ONNX INT8 (strictly causal)",
+      "size_label": "942 KB INT8",
+      "size_bytes": 964169,
+      "ram_footprint": "< 16 MB RAM",
+      "benchmark_summary": "28.3x realtime · 32 ms causal · +3.30 dB SRMR",
+      "benchmarks": {
+        "cpu_rtf": 0.03534,
+        "cpu_x_realtime": 28.3,
+        "algorithmic_latency_ms": 32.0,
+        "holdout_srmr_gain_db": 3.299,
+        "holdout_sisdr_gain_db": 1.587,
+        "strictly_causal_max_diff": 0.0,
+        "zero_nans": true
+      },
+      "download_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/kitchen_dereverb_int8.onnx",
+      "sha256": "652fd6c12ef3403be766ea2c28daa9d44cc9833550f8861b2dce4d42889e14d4",
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "Peckish",
+        "Lullaby",
+        "Domovoi"
+      ],
+      "default_installed": false
+    },
+    {
+      "id": "openhearth-elder-eot-int8",
+      "name": "Elder Prosodic End-of-Turn",
+      "category": "audio_eot",
+      "role": "Causal turn-taking guard",
+      "vendor": "Clean-Room OpenHearth",
+      "origin_country": "USA",
+      "origin_badge": "Clean-Room USA",
+      "license": "MIT",
+      "format": "ONNX INT8 (strictly causal GRU)",
+      "size_label": "232 KB INT8",
+      "size_bytes": 237858,
+      "ram_footprint": "< 8 MB RAM",
+      "benchmark_summary": "3,430x realtime · 25 ms causal · 30% vs 95% VAD FI",
+      "benchmarks": {
+        "cpu_rtf": 0.000292,
+        "cpu_x_realtime": 3430.1,
+        "algorithmic_latency_ms": 25.0,
+        "false_interrupt_pct": 30.0,
+        "naive_vad_false_interrupt_pct": 95.0,
+        "median_turn_latency_ms": 280.0,
+        "strictly_causal_max_diff": 0.0,
+        "zero_nans": true
+      },
+      "download_url": "https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/elder_eot_int8.onnx",
+      "sha256": "4c6db2121335ddedb232bd4b4904a6f1ab1a080d6f8cdae17ebd1e8bbca3d801",
+      "checksum_policy": "sha256_verified",
+      "status": "ready",
+      "shared_by": [
+        "Lullaby",
+        "Trellis",
+        "Domovoi"
+      ],
+      "default_installed": false
+    }
+  ]
+}
