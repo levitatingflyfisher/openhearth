@@ -458,6 +458,49 @@ void main() {
       expect(decoded['schema'], 'trellis-mind-snapshot/v1');
       expect((decoded['items'] as List).length, 1);
     });
+
+    testWidgets('right-aligns numeric metric values flush to trailing edge',
+        (tester) async {
+      final now = DateTime.utc(2026, 12, 8, 12);
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(MaterialApp(
+        home: StatsScreen(
+          db: db,
+          profile: profile,
+          gateway: _MemoryGateway(),
+          now: () => now,
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      for (final entry in <String, String>{
+        'stats-listening-time': '0 min',
+        'stats-speed-saved': '0 min',
+        'stats-completion': 'None yet',
+        'stats-streak': '0 days',
+        'stats-cards-mastered': '0',
+      }.entries) {
+        final rowFinder = find.byKey(Key(entry.key));
+        await tester.ensureVisible(rowFinder);
+        await tester.pumpAndSettle();
+        final rowRight = tester.getTopRight(rowFinder).dx;
+        final valueFinder = find.descendant(
+          of: rowFinder,
+          matching: find.text(entry.value),
+        );
+        expect(valueFinder, findsOneWidget);
+        final valueRight = tester.getTopRight(valueFinder).dx;
+        expect(
+          valueRight,
+          closeTo(rowRight - 16.0, 1.0),
+          reason: '${entry.key} (${entry.value}) must sit flush to trailing edge',
+        );
+      }
+    });
   });
 
   group('multi-language TTS detection, cleaning, chunking, and Piper hooks', () {

@@ -272,22 +272,28 @@ class _StatsScreenState extends State<StatsScreen> {
     return Padding(
       key: key,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(label, style: theme.textTheme.bodyLarge),
-          ),
-          const SizedBox(width: 12),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontFeatures: const [FontFeature.tabularFigures()],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final valueMaxWidth = (constraints.maxWidth * 0.45).clamp(64.0, 260.0);
+          return Row(
+            children: [
+              Expanded(
+                child: Text(label, style: theme.textTheme.bodyLarge),
               ),
-            ),
-          ),
-        ],
+              const SizedBox(width: 12),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: valueMaxWidth),
+                child: Text(
+                  value,
+                  textAlign: TextAlign.end,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

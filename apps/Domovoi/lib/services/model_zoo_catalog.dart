@@ -296,7 +296,7 @@ abstract final class ModelZooCatalog {
     ),
     ModelZooEntry(
       id: 'openhearth-receiptnet-3ch-int8',
-      name: 'ReceiptNet-3Ch + Z3 Solver',
+      name: 'ReceiptNet-3Ch v2 Real + Z3 Solver',
       vendor: 'Clean-Room OpenHearth',
       originCountry: 'USA',
       originBadge: 'Clean-Room USA',
@@ -306,14 +306,14 @@ abstract final class ModelZooCatalog {
       sizeLabel: '3.18 MB INT8',
       ramFootprint: '< 36 MB RAM active',
       benchmarkSummary:
-          '62.5 ms/page CPU · 1.40% CER · 100.0% receipt total · 91.2% bank chain · 100.0% recipe fractions',
+          '94.67% real CORD-v2 exact price · 6.55% CORD-v2 raw CER · 1.11% Western CER · 97.06% bank chain · 100.0% receipt total & recipe fractions',
       downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_int8.onnx',
+          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/receiptnet_3ch_v2_real_int8.onnx',
       sharedBy: ['Tally', 'Glean', 'Folio', 'Peckish', 'Domovoi'],
       status: 'ready',
       defaultInstalled: true,
       sha256:
-          '32d928079131f996144f6303e8a6fd778c07fe2d055fedec8be45974e3ba5f1a',
+          'a3f046d293f2045e984efb32db49a49cffd3113fed11979647729e6c47cc0fa1',
       sizeBytes: 3331978,
     ),
     ModelZooEntry(

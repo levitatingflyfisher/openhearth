@@ -96,14 +96,22 @@ void main() {
     expect(find.text('sleep-window'), findsNothing);
   });
 
-  testWidgets('the facet sheet filters by evidence', (tester) async {
+  testWidgets('the facet sheet filters by evidence with calm steppers', (tester) async {
     await tester.pumpWidget(_screen());
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Filters'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Trials only'));
-    await tester.pumpAndSettle();
+    expect(find.byType(ChoiceChip), findsNothing);
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.byKey(const ValueKey('evidence-plus')));
+      await tester.pumpAndSettle();
+    }
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('evidence-value'))).data,
+      'Trials only',
+    );
+    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Done'));
     await tester.tap(find.widgetWithText(FilledButton, 'Done'));
     await tester.pumpAndSettle();
 
@@ -123,8 +131,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Filters'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Trials only'));
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byKey(const ValueKey('evidence-plus')));
+        await tester.pumpAndSettle();
+      }
       // Dismiss without any button (tap the scrim above the sheet).
       await tester.tapAt(const Offset(20, 20));
       await tester.pumpAndSettle();
@@ -140,8 +150,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Filters'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Trials only'));
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byKey(const ValueKey('evidence-plus')));
+        await tester.pumpAndSettle();
+      }
+      await tester.ensureVisible(find.widgetWithText(TextButton, 'Clear'));
       await tester.tap(find.widgetWithText(TextButton, 'Clear'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Done'));
@@ -159,7 +172,7 @@ void main() {
       await tester.pumpAndSettle();
       final anyCost = find.byKey(const ValueKey('cost-any'));
       expect(anyCost, findsOneWidget);
-      expect(tester.widget<ChoiceChip>(anyCost).selected, isTrue);
+      expect(tester.widget<CheckboxListTile>(anyCost).value, isTrue);
     });
 
     testWidgets('what is on is named on the screen, and removable',
@@ -168,8 +181,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Filters'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Trials only'));
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byKey(const ValueKey('evidence-plus')));
+        await tester.pumpAndSettle();
+      }
+      await tester.ensureVisible(find.widgetWithText(FilledButton, 'Done'));
       await tester.tap(find.widgetWithText(FilledButton, 'Done'));
       await tester.pumpAndSettle();
 

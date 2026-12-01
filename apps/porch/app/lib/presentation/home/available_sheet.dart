@@ -100,43 +100,77 @@ class _AvailableSheetState extends State<AvailableSheet> {
                 style: theme.textTheme.titleLarge),
             const SizedBox(height: 16),
             Text('Who sees it', style: theme.textTheme.labelLarge),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final g in widget.groups)
-                  FilterChip(
-                    label: Text(g.name),
-                    selected: _selected.contains(g.uuid),
-                    onSelected: (on) => setState(() {
-                      on ? _selected.add(g.uuid) : _selected.remove(g.uuid);
-                    }),
-                  ),
-              ],
-            ),
+            const SizedBox(height: 4),
+            for (var i = 0; i < widget.groups.length; i++) ...[
+              if (i > 0) const Divider(height: 1),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(widget.groups[i].name),
+                value: _selected.contains(widget.groups[i].uuid),
+                onChanged: (on) => setState(() {
+                  (on ?? false)
+                      ? _selected.add(widget.groups[i].uuid)
+                      : _selected.remove(widget.groups[i].uuid);
+                }),
+              ),
+            ],
+            const Divider(height: 1),
             const SizedBox(height: 16),
             Text('For how long', style: theme.textTheme.labelLarge),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final (secs, label) in durationChoices)
-                  ChoiceChip(
-                    label: Text(label),
-                    selected: !_customDuration && _duration == secs,
-                    onSelected: (_) => setState(() {
-                      _duration = secs;
-                      _customDuration = false;
-                    }),
+            Builder(builder: (context) {
+              final foundIdx =
+                  durationChoices.indexWhere((c) => c.$1 == _duration);
+              final idx = foundIdx < 0 ? 1 : foundIdx;
+              return Row(
+                children: [
+                  IconButton.outlined(
+                    key: const ValueKey('duration-minus'),
+                    tooltip: 'Shorter duration',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    onPressed: !_customDuration && idx > 0
+                        ? () => setState(() {
+                              _duration = durationChoices[idx - 1].$1;
+                              _customDuration = false;
+                            })
+                        : null,
+                    icon: const Icon(Icons.remove),
                   ),
-                ChoiceChip(
-                  label: const Text('Custom'),
-                  selected: _customDuration,
-                  onSelected: (_) => setState(() => _customDuration = true),
-                ),
-              ],
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        _customDuration ? 'Custom' : durationChoices[idx].$2,
+                        key: const ValueKey('duration-value'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
+                  ),
+                  IconButton.outlined(
+                    key: const ValueKey('duration-plus'),
+                    tooltip: 'Longer duration',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    onPressed:
+                        !_customDuration && idx < durationChoices.length - 1
+                            ? () => setState(() {
+                                  _duration = durationChoices[idx + 1].$1;
+                                  _customDuration = false;
+                                })
+                            : null,
+                    icon: const Icon(Icons.add),
+                  ),
+                ],
+              );
+            }),
+            SwitchListTile(
+              key: const ValueKey('custom-duration-switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Custom'),
+              value: _customDuration,
+              onChanged: (on) => setState(() => _customDuration = on),
             ),
             if (_customDuration)
               Padding(
@@ -152,23 +186,26 @@ class _AvailableSheetState extends State<AvailableSheet> {
                   ),
                 ),
               ),
+            const Divider(height: 1),
             const SizedBox(height: 16),
             Text("What you’re up to (optional)",
                 style: theme.textTheme.labelLarge),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final tag in presetTags)
-                  ChoiceChip(
-                    label: Text(tag),
-                    selected: _presetTag == tag,
-                    onSelected: (on) =>
-                        setState(() => _presetTag = on ? tag : ''),
-                  ),
-              ],
-            ),
+            const SizedBox(height: 4),
+            for (var i = 0; i < presetTags.length; i++) ...[
+              if (i > 0) const Divider(height: 1),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(presetTags[i]),
+                trailing: _presetTag == presetTags[i]
+                    ? Icon(Icons.check, color: theme.colorScheme.primary)
+                    : null,
+                onTap: () => setState(() {
+                  _presetTag =
+                      _presetTag == presetTags[i] ? '' : presetTags[i];
+                }),
+              ),
+            ],
+            const Divider(height: 1),
             const SizedBox(height: 8),
             TextField(
               controller: _customTagCtl,

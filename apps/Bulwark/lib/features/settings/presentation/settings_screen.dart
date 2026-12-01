@@ -273,28 +273,62 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         const _SectionHeader('Adoption'),
         Padding(
           padding: const EdgeInsets.fromLTRB(
-              AppSpacing.md, AppSpacing.xs, AppSpacing.md, 0),
-          child: Text('How fast to take on new habits',
-              style: Theme.of(context).textTheme.bodyMedium),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-          child: Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
+              AppSpacing.md, AppSpacing.xs, AppSpacing.md, AppSpacing.xs),
+          child: Row(
             children: [
-              for (final p in Pace.values)
-                ChoiceChip(
-                  label: Text(_paceLabel(p)),
-                  selected: _pace == p,
-                  onSelected: (_) async {
-                    setState(() => _pace = p);
-                    await _persist();
-                  },
+              Expanded(
+                child: Text(
+                  'How fast to take on new habits',
+                  style: Theme.of(context).textTheme.bodyMedium,
                 ),
+              ),
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+          child: Row(
+            children: [
+              IconButton.outlined(
+                key: const ValueKey('pace-minus'),
+                tooltip: 'Slower pace',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: _pace.index > 0
+                    ? () async {
+                        setState(() => _pace = Pace.values[_pace.index - 1]);
+                        await _persist();
+                      }
+                    : null,
+                icon: const Icon(Icons.remove),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                  child: Text(
+                    _paceLabel(_pace),
+                    key: const ValueKey('pace-value'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+              IconButton.outlined(
+                key: const ValueKey('pace-plus'),
+                tooltip: 'Faster pace',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: _pace.index < Pace.values.length - 1
+                    ? () async {
+                        setState(() => _pace = Pace.values[_pace.index + 1]);
+                        await _persist();
+                      }
+                    : null,
+                icon: const Icon(Icons.add),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        const Divider(height: 1),
         const SizedBox(height: AppSpacing.md),
         Padding(
           padding:

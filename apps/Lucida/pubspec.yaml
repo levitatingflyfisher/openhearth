@@ -1,7 +1,7 @@
 name: lucida
 description: "OpenHearth Lucida Photo Vault - local-first household photo archive, DAM, memory timeline, and decoupled PunctumTemporis handoff."
 publish_to: none
-version: 0.1.0+2006
+version: 0.1.0+2007
 
 environment:
   sdk: ^3.10.7

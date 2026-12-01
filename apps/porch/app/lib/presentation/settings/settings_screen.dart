@@ -265,24 +265,56 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const Divider(height: 32),
             Text('Availability default', style: theme.textTheme.labelLarge),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final (secs, label) in const [
-                  (1800, '30 m'),
-                  (3600, '1 h'),
-                  (7200, '2 h'),
-                  (14400, '4 h'),
-                ])
-                  ChoiceChip(
-                    label: Text(label),
-                    selected: state.settings.defaultExpiry == secs,
-                    onSelected: (_) =>
-                        ref.read(actionsProvider).setDefaultExpiry(secs),
+            Builder(builder: (context) {
+              const options = [
+                (1800, '30 m'),
+                (3600, '1 h'),
+                (7200, '2 h'),
+                (14400, '4 h'),
+              ];
+              final currentIdx = options
+                  .indexWhere((o) => o.$1 == state.settings.defaultExpiry);
+              final idx = currentIdx < 0 ? 1 : currentIdx;
+              return Row(
+                children: [
+                  IconButton.outlined(
+                    key: const ValueKey('default-expiry-minus'),
+                    tooltip: 'Shorter default availability',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    onPressed: idx > 0
+                        ? () => ref
+                            .read(actionsProvider)
+                            .setDefaultExpiry(options[idx - 1].$1)
+                        : null,
+                    icon: const Icon(Icons.remove),
                   ),
-              ],
-            ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        options[idx].$2,
+                        key: const ValueKey('default-expiry-value'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
+                  ),
+                  IconButton.outlined(
+                    key: const ValueKey('default-expiry-plus'),
+                    tooltip: 'Longer default availability',
+                    constraints:
+                        const BoxConstraints(minWidth: 48, minHeight: 48),
+                    onPressed: idx < options.length - 1
+                        ? () => ref
+                            .read(actionsProvider)
+                            .setDefaultExpiry(options[idx + 1].$1)
+                        : null,
+                    icon: const Icon(Icons.add),
+                  ),
+                ],
+              );
+            }),
             const Divider(height: 32),
             Text('Your Porch stats', style: theme.textTheme.labelLarge),
             const SizedBox(height: 8),

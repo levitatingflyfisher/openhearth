@@ -4,7 +4,7 @@ order: 20
 c1: "#4E6382"
 c2: "#33435C"
 line: "100% Western and clean-room local ONNX catalog with signed SHA-256 verification."
-desc: "Publishes audited on-device ONNX models for speech, audio cleanup, OCR, and household AI under release v0-models. Every model carries verified SHA-256 checksums, explicit licenses, reproducible CPU benchmarks, and zero Chinese-origin defaults."
+desc: "Publishes audited on-device ONNX models for speech, audio cleanup, OCR (including ReceiptNet-3Ch v2 Real at 3.18 MB INT8 with 94.67% real CORD-v2 exact price, 1.11% Western CER, and 97.06% bank chain reconciliation), and household AI under release v0-models. Every model carries verified SHA-256 checksums, explicit licenses, reproducible CPU benchmarks, and zero Chinese-origin defaults."
 pwa: "https://github.com/levitatingflyfisher/openhearth/releases/tag/v0-models"
 pwaLabel: "Open v0-models →"
 platformTag: "ONNX + SHA-256"

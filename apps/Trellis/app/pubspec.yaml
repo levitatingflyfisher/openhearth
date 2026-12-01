@@ -2,7 +2,7 @@ name: trellis
 description: 'Read, listen, study, remember: a local-first reader, podcast inbox and
   study app.'
 publish_to: none
-version: 1.6.21+2043
+version: 1.6.21+2044
 environment:
   sdk: ^3.10.7
 dependencies:

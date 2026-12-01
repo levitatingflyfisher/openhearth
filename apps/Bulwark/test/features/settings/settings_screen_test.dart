@@ -141,8 +141,13 @@ void main() {
     await tester.tap(find.widgetWithText(SwitchListTile, 'New Parent Mode'));
     await tester.pumpAndSettle();
 
+    expect(find.byType(ChoiceChip), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('pace-plus')));
+    await tester.pumpAndSettle();
+
     final profile = await ProfileRepository(db).get();
     expect(profile?.newParentMode, isTrue);
+    expect(profile?.pace, Pace.aggressive);
     expect(fake.rescheduleCalls, isNotEmpty); // wiring fired
   });
 

@@ -30,9 +30,13 @@ void main() {
     await pumpPorch(tester, u);
 
     await tapItem(tester, lightSegment('On'));
-    // The sheet: groups, durations, tags.
+    // The sheet: groups, durations, tags (calm steppers + hairline rows, zero chips).
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byType(FilterChip), findsNothing);
     expect(find.text('My Porch'), findsWidgets);
-    await tapItem(tester, find.text('2 h'));
+    // Default is 1 h; tap + to step to 2 h.
+    await tapItem(tester, find.byKey(const ValueKey('duration-plus')));
+    expect(find.text('2 h'), findsOneWidget);
     await tapItem(tester, find.text('walking')); // a preset
     await tapItem(tester, find.text('Turn on the porch light'));
 

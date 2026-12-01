@@ -171,14 +171,34 @@ void main() {
       await tester.tap(find.byKey(const Key('privacy_share_button')));
       await tester.pumpAndSettle();
 
-      // Default External Share mode strips EXIF & GPS
-      expect(find.text('Strip GPS & EXIF'), findsOneWidget);
+      // Default External Share mode keeps constant toggle title with switch OFF
+      // while subtitle explains that EXIF & GPS are stripped.
+      final exifSwitchFinder = find.byKey(const Key('courier_keep_exif_switch'));
+      expect(
+        find.descendant(
+          of: exifSwitchFinder,
+          matching: find.text('Keep EXIF (Date & GPS)'),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.widget<SwitchListTile>(exifSwitchFinder).value, isFalse);
+      expect(
+        find.text('Removes JPEG APP1 EXIF, GPS coordinates, and comments'),
+        findsOneWidget,
+      );
       expect(find.textContaining('EXIF & GPS Stripped:'), findsOneWidget);
 
-      // 1-tap switch to Family Courier Sync -> Keep EXIF (Date & GPS)
+      // 1-tap switch to Family Courier Sync -> Keep EXIF (Date & GPS) ON
       await tester.tap(find.byKey(const Key('courier_family_sync_switch')));
       await tester.pumpAndSettle();
-      expect(find.text('Keep EXIF (Date & GPS)'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: exifSwitchFinder,
+          matching: find.text('Keep EXIF (Date & GPS)'),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.widget<SwitchListTile>(exifSwitchFinder).value, isTrue);
       expect(
         find.textContaining('Original capture date, camera, and GPS preserved.'),
         findsOneWidget,

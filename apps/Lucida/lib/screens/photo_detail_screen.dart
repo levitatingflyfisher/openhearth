@@ -176,11 +176,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                     SwitchListTile(
                       key: const Key('courier_keep_exif_switch'),
                       contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        exifPolicy == ExifSharePolicy.keepFullExif
-                            ? 'Keep EXIF (Date & GPS)'
-                            : 'Strip GPS & EXIF',
-                      ),
+                      title: const Text('Keep EXIF (Date & GPS)'),
                       subtitle: Text(
                         exifPolicy == ExifSharePolicy.keepFullExif
                             ? 'Preserves capture date, camera info, and GPS for spouse sync'

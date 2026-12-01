@@ -382,6 +382,13 @@ class _FacetSheetState extends State<_FacetSheet> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final evidenceIdx = _evidenceOptions
+        .indexWhere((o) => o.$1 == _draft.evidenceThreshold)
+        .clamp(0, _evidenceOptions.length - 1);
+    final timeIdx = _timeOptions
+        .indexWhere((o) => o.$1 == _draft.maxMinutes)
+        .clamp(0, _timeOptions.length - 1);
+
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(AppSpacing.lg),
@@ -392,63 +399,113 @@ class _FacetSheetState extends State<_FacetSheet> {
             Text('Filters', style: text.titleLarge),
             const SizedBox(height: AppSpacing.md),
             Text('Minimum evidence', style: text.titleSmall),
-            const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
+            const SizedBox(height: AppSpacing.xs),
+            Row(
               children: [
-                for (final (value, label) in _evidenceOptions)
-                  ChoiceChip(
-                    label: Text(label),
-                    selected: _draft.evidenceThreshold == value,
-                    onSelected: (_) =>
-                        _set(_draft.copyWith(evidenceThreshold: value)),
-                  ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text('Cost', style: text.titleSmall),
-            const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              children: [
-                // The neutral state is a choice you can see and pick.
-                ChoiceChip(
-                  key: const ValueKey('cost-any'),
-                  label: const Text('Any'),
-                  selected: _draft.costTiers.isEmpty,
-                  onSelected: (_) => _set(_draft.copyWith(costTiers: {})),
+                IconButton.outlined(
+                  key: const ValueKey('evidence-minus'),
+                  tooltip: 'Lower evidence floor',
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  onPressed: evidenceIdx > 0
+                      ? () => _set(_draft.copyWith(
+                          evidenceThreshold:
+                              _evidenceOptions[evidenceIdx - 1].$1))
+                      : null,
+                  icon: const Icon(Icons.remove),
                 ),
-                for (final tier in CostTier.values)
-                  FilterChip(
-                    label: Text(costLabel(tier)),
-                    selected: _draft.costTiers.contains(tier),
-                    showCheckmark: false,
-                    onSelected: (_) {
-                      final next = Set<CostTier>.of(_draft.costTiers);
-                      next.contains(tier) ? next.remove(tier) : next.add(tier);
-                      _set(_draft.copyWith(costTiers: next));
-                    },
+                Expanded(
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                    child: Text(
+                      _evidenceOptions[evidenceIdx].$2,
+                      key: const ValueKey('evidence-value'),
+                      textAlign: TextAlign.center,
+                      style: text.titleMedium,
+                    ),
                   ),
+                ),
+                IconButton.outlined(
+                  key: const ValueKey('evidence-plus'),
+                  tooltip: 'Higher evidence floor',
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  onPressed: evidenceIdx < _evidenceOptions.length - 1
+                      ? () => _set(_draft.copyWith(
+                          evidenceThreshold:
+                              _evidenceOptions[evidenceIdx + 1].$1))
+                      : null,
+                  icon: const Icon(Icons.add),
+                ),
               ],
             ),
+            const SizedBox(height: AppSpacing.sm),
+            const Divider(height: 1),
             const SizedBox(height: AppSpacing.md),
             Text('Daily time', style: text.titleSmall),
-            const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
+            const SizedBox(height: AppSpacing.xs),
+            Row(
               children: [
-                for (final (value, label) in _timeOptions)
-                  ChoiceChip(
-                    label: Text(label),
-                    selected: _draft.maxMinutes == value,
-                    onSelected: (_) =>
-                        _set(_draft.copyWith(maxMinutes: value)),
+                IconButton.outlined(
+                  key: const ValueKey('time-minus'),
+                  tooltip: 'Previous daily time limit',
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  onPressed: timeIdx > 0
+                      ? () => _set(
+                          _draft.copyWith(maxMinutes: _timeOptions[timeIdx - 1].$1))
+                      : null,
+                  icon: const Icon(Icons.remove),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                    child: Text(
+                      _timeOptions[timeIdx].$2,
+                      key: const ValueKey('time-value'),
+                      textAlign: TextAlign.center,
+                      style: text.titleMedium,
+                    ),
                   ),
+                ),
+                IconButton.outlined(
+                  key: const ValueKey('time-plus'),
+                  tooltip: 'Next daily time limit',
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  onPressed: timeIdx < _timeOptions.length - 1
+                      ? () => _set(
+                          _draft.copyWith(maxMinutes: _timeOptions[timeIdx + 1].$1))
+                      : null,
+                  icon: const Icon(Icons.add),
+                ),
               ],
             ),
+            const SizedBox(height: AppSpacing.sm),
+            const Divider(height: 1),
+            const SizedBox(height: AppSpacing.md),
+            Text('Cost', style: text.titleSmall),
+            const SizedBox(height: AppSpacing.xs),
+            CheckboxListTile(
+              key: const ValueKey('cost-any'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Any'),
+              value: _draft.costTiers.isEmpty,
+              onChanged: (_) => _set(_draft.copyWith(costTiers: {})),
+            ),
+            for (final tier in CostTier.values) ...[
+              const Divider(height: 1),
+              CheckboxListTile(
+                key: ValueKey('cost-${tier.name}'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(costLabel(tier)),
+                value: _draft.costTiers.contains(tier),
+                onChanged: (_) {
+                  final next = Set<CostTier>.of(_draft.costTiers);
+                  next.contains(tier) ? next.remove(tier) : next.add(tier);
+                  _set(_draft.copyWith(costTiers: next));
+                },
+              ),
+            ],
+            const Divider(height: 1),
             const SizedBox(height: AppSpacing.lg),
             // Wrap (not a Row with a Spacer): at 320 dp × large text the two
             // buttons overflowed the row; here they drop to their own lines

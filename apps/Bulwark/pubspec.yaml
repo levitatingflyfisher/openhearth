@@ -1,7 +1,7 @@
 name: bulwark
 description: "Local-first health-habit operating system \u2014 OpenHearth."
 publish_to: none
-version: 0.1.0+3
+version: 0.1.0+4
 environment:
   sdk: ^3.10.7
 dependencies:

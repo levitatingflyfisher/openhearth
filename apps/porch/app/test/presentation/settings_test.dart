@@ -170,4 +170,17 @@ void main() {
         reason: 'the accepted residual is NAMED, not hidden (§1.6)');
     expect(find.textContaining('Never leaves'), findsWidgets);
   });
+
+  testWidgets('availability default uses a calm stepper with zero ChoiceChips',
+      (tester) async {
+    final u = await UiWorld.onboarded();
+    await pumpPorch(tester, u);
+    await openSettings(tester);
+
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byKey(const ValueKey('default-expiry-value')), findsOneWidget);
+    await tapItem(tester, find.byKey(const ValueKey('default-expiry-plus')));
+    final state = (await u.store.load())!;
+    expect(state.settings.defaultExpiry, 7200);
+  });
 }
