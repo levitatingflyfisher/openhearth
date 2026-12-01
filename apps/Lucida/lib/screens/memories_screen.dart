@@ -35,6 +35,7 @@ class MemoriesScreen extends ConsumerWidget {
 
   void _playReel(
     BuildContext context,
+    WidgetRef ref,
     MemoryReel reel,
     Map<String, PhotoAsset> byId,
   ) {
@@ -43,12 +44,17 @@ class MemoriesScreen extends ConsumerWidget {
         if (byId[id] != null) byId[id]!,
     ];
     if (assets.isEmpty) return;
+    final videoVolume = ref.read(lucidaVideoVolumeProvider);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => MemoryReelPlayerScreen(
           reel: reel,
           assets: assets,
           isLockedVault: false,
+          initialMuted: videoVolume.initialMuted,
+          onMutedChanged: (muted) => ref
+              .read(lucidaVideoVolumeProvider.notifier)
+              .recordUserMuteChoice(muted),
           onOpenAsset: (asset) {
             Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -162,7 +168,7 @@ class MemoriesScreen extends ConsumerWidget {
                     reel: reel,
                     coverAsset: cover,
                     blurPreview: state.blurPreviewThumbnails,
-                    onPlay: () => _playReel(context, reel, byId),
+                    onPlay: () => _playReel(context, ref, reel, byId),
                     onDelete: () => notifier.deleteOpenReel(reel.id),
                   );
                 },

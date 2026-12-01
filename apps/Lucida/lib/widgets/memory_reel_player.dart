@@ -24,6 +24,8 @@ class MemoryReelPlayerScreen extends StatefulWidget {
     this.loadBytes,
     this.lockedService,
     this.isLockedVault = false,
+    this.initialMuted = false,
+    this.onMutedChanged,
     this.slideDuration = const Duration(seconds: 4),
     this.onOpenAsset,
   });
@@ -34,6 +36,8 @@ class MemoryReelPlayerScreen extends StatefulWidget {
   final Future<Uint8List?> Function(String assetId)? loadBytes;
   final LockedFolderService? lockedService;
   final bool isLockedVault;
+  final bool initialMuted;
+  final ValueChanged<bool>? onMutedChanged;
   final Duration slideDuration;
   final void Function(PhotoAsset asset)? onOpenAsset;
 
@@ -46,7 +50,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
   late final AnimationController _controller;
   int _index = 0;
   bool _playing = true;
-  bool _muted = false;
+  late bool _muted;
   final Map<String, Uint8List> _lazyBytes = <String, Uint8List>{};
 
   void _ensureSlideBytes(int idx) {
@@ -101,6 +105,7 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
   @override
   void initState() {
     super.initState();
+    _muted = widget.initialMuted;
     _controller = AnimationController(
       vsync: this,
       duration: _durationForIndex(0),
@@ -176,9 +181,11 @@ class _MemoryReelPlayerScreenState extends State<MemoryReelPlayerScreen>
   }
 
   void _toggleMuted() {
+    final next = !_muted;
     setState(() {
-      _muted = !_muted;
+      _muted = next;
     });
+    widget.onMutedChanged?.call(next);
   }
 
   void _scrubTo(double totalFraction) {

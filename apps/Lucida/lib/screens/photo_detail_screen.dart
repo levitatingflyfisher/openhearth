@@ -427,6 +427,7 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(lucidaProvider);
+    final videoVolumePref = ref.watch(lucidaVideoVolumeProvider);
     final ids = _resolvedIds(state);
 
     if (ids.isEmpty) {
@@ -475,6 +476,10 @@ class _PhotoDetailScreenState extends ConsumerState<PhotoDetailScreen> {
                     ? const Key('photo_detail_interactive_viewer')
                     : null,
                 showVideoControls: _chromeVisible,
+                startVideoMuted: videoVolumePref.initialMuted,
+                onVideoMutedChanged: (muted) => ref
+                    .read(lucidaVideoVolumeProvider.notifier)
+                    .recordUserMuteChoice(muted),
                 onSingleTap: () =>
                     setState(() => _chromeVisible = !_chromeVisible),
                 onZoomChanged: (zoomed) {

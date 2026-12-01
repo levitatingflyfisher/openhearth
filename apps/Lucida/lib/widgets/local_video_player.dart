@@ -33,6 +33,7 @@ class LocalVideoPlayerWidget extends StatefulWidget {
     this.showControls = true,
     this.externalPlaying,
     this.externalMuted,
+    this.onMutedChanged,
     this.onTapSurface,
   });
 
@@ -46,6 +47,7 @@ class LocalVideoPlayerWidget extends StatefulWidget {
   final bool showControls;
   final bool? externalPlaying;
   final bool? externalMuted;
+  final ValueChanged<bool>? onMutedChanged;
   final VoidCallback? onTapSurface;
 
   @override
@@ -57,6 +59,24 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
   static const MethodChannel _channel = MethodChannel(
     'com.openhearth.lucida/video_texture',
   );
+  static final Map<int, _LocalVideoPlayerWidgetState> _sessionListeners =
+      <int, _LocalVideoPlayerWidgetState>{};
+  static bool _channelHandlerRegistered = false;
+
+  static void _ensureChannelHandlerRegistered() {
+    if (_channelHandlerRegistered) return;
+    _channelHandlerRegistered = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method != 'onSessionEvent') return;
+      final args = call.arguments;
+      if (args is! Map) return;
+      final id = (args['textureId'] as num?)?.toInt();
+      if (id == null) return;
+      _sessionListeners[id]?._handleNativeSessionEvent(
+        Map<String, dynamic>.from(args),
+      );
+    });
+  }
 
   Timer? _pollTimer;
   int? _textureId;
@@ -69,6 +89,7 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
   int _videoHeight = 0;
   late bool _isPlaying;
   late bool _isMuted;
+  bool _userToggledMute = false;
   bool _wasPlayingBeforeBackground = false;
   bool _syncInFlight = false;
   bool _isPreparing = false;
@@ -94,6 +115,7 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
   @override
   void initState() {
     super.initState();
+    _ensureChannelHandlerRegistered();
     WidgetsBinding.instance.addObserver(this);
     _isPlaying = widget.externalPlaying ?? widget.autoPlay;
     _isMuted = widget.externalMuted ?? widget.startMuted;
@@ -156,6 +178,7 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
       unawaited(_disposePlaybackSession());
       _isPlaying = widget.externalPlaying ?? widget.autoPlay;
       _isMuted = widget.externalMuted ?? widget.startMuted;
+      _userToggledMute = false;
       _positionMs = 0;
       _durationMs = widget.asset.durationMs ?? 0;
       _videoWidth = 0;
@@ -181,9 +204,24 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
           });
         }
       } else {
+        // Sync sticky volume preference right before becoming active so
+        // pre-built adjacent carousel pages pick up the latest mute toggle.
+        _isMuted = widget.externalMuted ?? widget.startMuted;
+        _userToggledMute = false;
+        _isPlaying = widget.externalPlaying ?? widget.autoPlay;
         unawaited(_startPlaybackSession());
       }
       return;
+    }
+
+    if (widget.externalMuted == null &&
+        oldWidget.startMuted != widget.startMuted &&
+        (!widget.isActive || !_userToggledMute)) {
+      if (widget.isActive) {
+        unawaited(_setMuted(widget.startMuted));
+      } else {
+        _isMuted = widget.startMuted;
+      }
     }
 
     if (widget.externalPlaying != null &&
@@ -254,9 +292,10 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
 
     VaultVideoPlaybackHandle? handle;
     try {
+      final initialMuted = widget.externalMuted ?? _isMuted;
       final createArgs = <String, Object?>{
-        'autoPlay': widget.externalPlaying ?? widget.autoPlay,
-        'muted': widget.externalMuted ?? widget.startMuted,
+        'autoPlay': widget.externalPlaying ?? _isPlaying,
+        'muted': initialMuted,
         'looping': true,
         'isLocked': _isLockedVideo,
       };
@@ -342,6 +381,7 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
         return;
       }
 
+      _sessionListeners[id] = this;
       setState(() {
         _textureId = id;
         final w = (raw['videoWidth'] as num?)?.toInt() ?? 0;
@@ -354,11 +394,12 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
       if (widget.externalPlaying != null) {
         unawaited(_setPlaying(widget.externalPlaying!));
       }
-      if (widget.externalMuted != null) {
-        unawaited(_setMuted(widget.externalMuted!));
+      final desiredMuted = widget.externalMuted ?? _isMuted;
+      if (desiredMuted != initialMuted || widget.externalMuted != null) {
+        unawaited(_setMuted(desiredMuted));
       }
       _pollTimer?.cancel();
-      _pollTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
         _syncFromNative();
       });
       unawaited(_syncFromNative());
@@ -380,9 +421,54 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
     }
   }
 
+  void _handleNativeSessionEvent(Map<String, dynamic> event) {
+    if (!mounted) return;
+    final id = (event['textureId'] as num?)?.toInt();
+    if (id == null || id != _textureId) return;
+    final type = event['type'] as String?;
+    if (type == 'prepared') {
+      final w = (event['videoWidth'] as num?)?.toInt() ?? _videoWidth;
+      final h = (event['videoHeight'] as num?)?.toInt() ?? _videoHeight;
+      final dur = (event['durationMs'] as num?)?.toInt() ?? _durationMs;
+      final playing = (event['isPlaying'] as bool?) ?? _isPlaying;
+      setState(() {
+        _isPrepared = true;
+        _isPreparing = false;
+        _hasPlaybackError = false;
+        _isPlaying = playing;
+        if (dur > 0) _durationMs = dur;
+        if (w > 0 && h > 0) {
+          _videoWidth = w;
+          _videoHeight = h;
+        }
+      });
+    } else if (type == 'videoSize') {
+      final w = (event['videoWidth'] as num?)?.toInt() ?? 0;
+      final h = (event['videoHeight'] as num?)?.toInt() ?? 0;
+      if (w > 0 && h > 0 && (w != _videoWidth || h != _videoHeight)) {
+        setState(() {
+          _videoWidth = w;
+          _videoHeight = h;
+        });
+      }
+    } else if (type == 'error') {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      setState(() {
+        _isPreparing = false;
+        _isPrepared = false;
+        _hasPlaybackError = true;
+        _isPlaying = false;
+      });
+    }
+  }
+
   Future<void> _disposePlaybackSession() async {
     final id = _textureId;
     _textureId = null;
+    if (id != null && identical(_sessionListeners[id], this)) {
+      _sessionListeners.remove(id);
+    }
     _pollTimer?.cancel();
     _pollTimer = null;
     final handle = _playbackHandle;
@@ -483,7 +569,12 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
     }
   }
 
-  Future<void> _toggleMute() => _setMuted(!_isMuted);
+  Future<void> _toggleMute() {
+    _userToggledMute = true;
+    final next = !_isMuted;
+    widget.onMutedChanged?.call(next);
+    return _setMuted(next);
+  }
 
   Future<void> _setPlaying(bool next) async {
     if (mounted) {

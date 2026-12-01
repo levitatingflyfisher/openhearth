@@ -406,6 +406,70 @@ class VideoThumbnailCache {
     );
   }
 
+  /// Atomically upgrades a legacy `KSL1`/`KSL2` video blob on disk to `KSL3`
+  /// using Android native hardware-backed BoringSSL ChaCha20-Poly1305 off the
+  /// UI thread. Returns `false` if unavailable so caller can fall back.
+  static Future<bool> upgradeLegacyBlobToKsl3Native({
+    required String blobFilePath,
+    required Uint8List keyBytes,
+    required String assetId,
+    required String metaJson,
+    required int chunkSize,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid || keyBytes.length != 32) return false;
+    final keyCopy = Uint8List.fromList(keyBytes);
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'upgradeLegacyBlobToKsl3',
+        <String, Object?>{
+          'blobFilePath': blobFilePath,
+          'keyBytes': keyCopy,
+          'assetId': assetId,
+          'metaJson': metaJson,
+          'chunkSize': chunkSize,
+        },
+      );
+      return ok ?? false;
+    } on Object {
+      return false;
+    } finally {
+      _zeroize(keyCopy);
+    }
+  }
+
+  /// Streams a plaintext local video file directly into an authenticated
+  /// `KSL3` chunked AEAD file on disk using Android native BoringSSL off the
+  /// UI thread. Returns `false` if unavailable so caller can fall back.
+  static Future<bool> sealFileToKsl3Native({
+    required String sourceFilePath,
+    required String destFilePath,
+    required Uint8List keyBytes,
+    required String assetId,
+    required String metaJson,
+    required int chunkSize,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid || keyBytes.length != 32) return false;
+    final keyCopy = Uint8List.fromList(keyBytes);
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'sealFileToKsl3',
+        <String, Object?>{
+          'sourceFilePath': sourceFilePath,
+          'destFilePath': destFilePath,
+          'keyBytes': keyCopy,
+          'assetId': assetId,
+          'metaJson': metaJson,
+          'chunkSize': chunkSize,
+        },
+      );
+      return ok ?? false;
+    } on Object {
+      return false;
+    } finally {
+      _zeroize(keyCopy);
+    }
+  }
+
   /// Inserts a thumbnail directly (useful for tests and pre-warmed frames).
   @visibleForTesting
   void putForTest(

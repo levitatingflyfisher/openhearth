@@ -527,6 +527,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen>
         if (byId[id] != null) byId[id]!,
     ];
     if (assets.isEmpty) return;
+    final videoVolume = ref.read(lucidaVideoVolumeProvider);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => MemoryReelPlayerScreen(
@@ -536,6 +537,10 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen>
           loadBytes: _lockedService.getDecryptedBytes,
           lockedService: _lockedService,
           isLockedVault: true,
+          initialMuted: videoVolume.initialMuted,
+          onMutedChanged: (muted) => ref
+              .read(lucidaVideoVolumeProvider.notifier)
+              .recordUserMuteChoice(muted),
           onOpenAsset: (asset) => _openLockedDetail(asset.id),
         ),
       ),

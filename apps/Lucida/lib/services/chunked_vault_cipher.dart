@@ -634,7 +634,7 @@ abstract final class ChunkedVaultCipher {
 /// [LucidaStorageBackend] (using an open [RandomAccessFile] when on disk).
 ///
 /// Maintains at most [maxCachedChunks] decrypted chunks in an LRU cache
-/// (default 2 chunks = 512 KiB) and zeroizes all cached plaintext buffers and
+/// (default 8 chunks = 2 MiB) and zeroizes all cached plaintext buffers and
 /// key material immediately on [close].
 class ChunkedVaultBlobReader {
   ChunkedVaultBlobReader._({
@@ -644,7 +644,7 @@ class ChunkedVaultBlobReader {
     required LucidaStorageBackend storage,
     required Uint8List keyCopy,
     RandomAccessFile? fileHandle,
-    int maxCachedChunks = 2,
+    int maxCachedChunks = 8,
   })  : _storage = storage,
         _keyCopy = keyCopy,
         _secretKey = SecretKey(keyCopy),
@@ -692,7 +692,7 @@ class ChunkedVaultBlobReader {
     required String blobKey,
     required String assetId,
     required Uint8List key,
-    int maxCachedChunks = 2,
+    int maxCachedChunks = 8,
   }) async {
     final keyCopy = Uint8List.fromList(key);
     RandomAccessFile? raf;

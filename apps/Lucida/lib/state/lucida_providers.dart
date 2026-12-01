@@ -21,6 +21,74 @@ import '../services/punctum_bridge.dart';
 import '../services/video_thumbnail_cache.dart';
 
 const String _kThemePrefKey = 'lucida.theme_mode.v1';
+const String _kVideoVolumeModePrefKey = 'lucida.video_volume_mode.v1';
+const String _kVideoLastMutedPrefKey = 'lucida.video_last_muted.v1';
+
+/// Controls whether newly opened videos start muted, unmuted, or remember the
+/// last mute/unmute selection across all videos (library and Private Vault).
+enum VideoVolumeMode {
+  rememberLast('remember_last', 'Remember'),
+  alwaysMuted('always_muted', 'Muted'),
+  alwaysOn('always_on', 'Sound on');
+
+  const VideoVolumeMode(this.storageValue, this.label);
+  final String storageValue;
+  final String label;
+
+  static VideoVolumeMode fromStorage(String? raw) {
+    for (final value in values) {
+      if (value.storageValue == raw) return value;
+    }
+    return VideoVolumeMode.rememberLast;
+  }
+}
+
+/// Persisted video volume behavior and last user mute toggle.
+@immutable
+class VideoVolumePreference {
+  const VideoVolumePreference({
+    this.mode = VideoVolumeMode.rememberLast,
+    this.lastMuted = true,
+  });
+
+  final VideoVolumeMode mode;
+  final bool lastMuted;
+
+  /// Whether a newly opened video should start muted.
+  bool get initialMuted {
+    switch (mode) {
+      case VideoVolumeMode.rememberLast:
+        return lastMuted;
+      case VideoVolumeMode.alwaysMuted:
+        return true;
+      case VideoVolumeMode.alwaysOn:
+        return false;
+    }
+  }
+
+  String get summaryLabel {
+    switch (mode) {
+      case VideoVolumeMode.rememberLast:
+        return lastMuted
+            ? 'Sticky: stays muted or on from last video (currently muted)'
+            : 'Sticky: stays muted or on from last video (currently sound on)';
+      case VideoVolumeMode.alwaysMuted:
+        return 'Every video starts muted';
+      case VideoVolumeMode.alwaysOn:
+        return 'Every video starts with sound on';
+    }
+  }
+
+  VideoVolumePreference copyWith({
+    VideoVolumeMode? mode,
+    bool? lastMuted,
+  }) {
+    return VideoVolumePreference(
+      mode: mode ?? this.mode,
+      lastMuted: lastMuted ?? this.lastMuted,
+    );
+  }
+}
 
 /// Quick filter pills shown on the Library screen.
 enum LibraryFilter {
@@ -130,6 +198,67 @@ class LucidaThemeModeNotifier extends Notifier<OhThemeModePreference> {
 final lucidaThemeModeProvider =
     NotifierProvider<LucidaThemeModeNotifier, OhThemeModePreference>(
   LucidaThemeModeNotifier.new,
+);
+
+/// Sticky video volume preference notifier persisted locally via
+/// [SharedPreferences].
+class LucidaVideoVolumeNotifier extends Notifier<VideoVolumePreference> {
+  bool _modeSetInSession = false;
+  bool _mutedSetInSession = false;
+
+  @override
+  VideoVolumePreference build() {
+    _modeSetInSession = false;
+    _mutedSetInSession = false;
+    unawaited(_loadSaved());
+    return const VideoVolumePreference();
+  }
+
+  Future<void> _loadSaved() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedMode = prefs.getString(_kVideoVolumeModePrefKey);
+      final savedMuted = prefs.getBool(_kVideoLastMutedPrefKey);
+      state = state.copyWith(
+        mode: (!_modeSetInSession && savedMode != null)
+            ? VideoVolumeMode.fromStorage(savedMode)
+            : null,
+        lastMuted:
+            (!_mutedSetInSession && savedMuted != null) ? savedMuted : null,
+      );
+    } on Object {
+      // Keep default preference if SharedPreferences is unavailable.
+    }
+  }
+
+  Future<void> setMode(VideoVolumeMode mode) async {
+    _modeSetInSession = true;
+    state = state.copyWith(mode: mode);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kVideoVolumeModePrefKey, mode.storageValue);
+    } on Object {
+      // Keep in-memory state if storage write fails.
+    }
+  }
+
+  Future<void> recordUserMuteChoice(bool muted) async {
+    _mutedSetInSession = true;
+    if (state.lastMuted != muted) {
+      state = state.copyWith(lastMuted: muted);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kVideoLastMutedPrefKey, muted);
+    } on Object {
+      // Keep in-memory state if storage write fails.
+    }
+  }
+}
+
+final lucidaVideoVolumeProvider =
+    NotifierProvider<LucidaVideoVolumeNotifier, VideoVolumePreference>(
+  LucidaVideoVolumeNotifier.new,
 );
 
 /// Immutable UI snapshot for Lucida Photo Vault.

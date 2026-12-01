@@ -299,6 +299,7 @@ class _LockedPhotoDetailScreenState
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(lucidaProvider);
+    final videoVolumePref = ref.watch(lucidaVideoVolumeProvider);
 
     if (!state.lockedFolderUnlocked) {
       return Scaffold(
@@ -373,6 +374,10 @@ class _LockedPhotoDetailScreenState
                     ? const Key('locked_photo_interactive_viewer')
                     : null,
                 showVideoControls: _chromeVisible,
+                startVideoMuted: videoVolumePref.initialMuted,
+                onVideoMutedChanged: (muted) => ref
+                    .read(lucidaVideoVolumeProvider.notifier)
+                    .recordUserMuteChoice(muted),
                 onSingleTap: () =>
                     setState(() => _chromeVisible = !_chromeVisible),
                 onZoomChanged: (zoomed) {

@@ -83,6 +83,7 @@ class SettingsScreen extends ConsumerWidget {
     final state = ref.watch(lucidaProvider);
     final notifier = ref.read(lucidaProvider.notifier);
     final themePref = ref.watch(lucidaThemeModeProvider);
+    final videoVolumePref = ref.watch(lucidaVideoVolumeProvider);
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
     final ml = state.mlQueueStatus;
@@ -152,6 +153,67 @@ class SettingsScreen extends ConsumerWidget {
                 blur
                     ? ThumbnailPreviewMode.blurredPreviews
                     : ThumbnailPreviewMode.sharpKeyFrames,
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                videoVolumePref.initialMuted
+                    ? Icons.volume_off_outlined
+                    : Icons.volume_up_outlined,
+              ),
+              title: const Text('Video sound'),
+              subtitle: Text(
+                videoVolumePref.summaryLabel,
+                key: const Key('settings_video_volume_summary'),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: OhSpacing.sm),
+              child: SegmentedButton<VideoVolumeMode>(
+                key: const Key('settings_video_volume_mode'),
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment<VideoVolumeMode>(
+                    value: VideoVolumeMode.rememberLast,
+                    label: Text(
+                      'Remember',
+                      key: Key('settings_video_volume_remember'),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  ButtonSegment<VideoVolumeMode>(
+                    value: VideoVolumeMode.alwaysMuted,
+                    label: Text(
+                      'Muted',
+                      key: Key('settings_video_volume_muted'),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  ButtonSegment<VideoVolumeMode>(
+                    value: VideoVolumeMode.alwaysOn,
+                    label: Text(
+                      'Sound on',
+                      key: Key('settings_video_volume_on'),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                selected: {videoVolumePref.mode},
+                onSelectionChanged: (selection) {
+                  if (selection.isNotEmpty) {
+                    ref
+                        .read(lucidaVideoVolumeProvider.notifier)
+                        .setMode(selection.first);
+                  }
+                },
               ),
             ),
             const Divider(height: 1),

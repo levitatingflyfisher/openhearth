@@ -24,6 +24,8 @@ class ZoomableMediaPage extends StatefulWidget {
     this.isActivePage = true,
     this.viewerKey,
     this.showVideoControls = true,
+    this.startVideoMuted = true,
+    this.onVideoMutedChanged,
     this.onSingleTap,
     this.onZoomChanged,
   });
@@ -35,6 +37,8 @@ class ZoomableMediaPage extends StatefulWidget {
   final bool isActivePage;
   final Key? viewerKey;
   final bool showVideoControls;
+  final bool startVideoMuted;
+  final ValueChanged<bool>? onVideoMutedChanged;
   final VoidCallback? onSingleTap;
   final ValueChanged<bool>? onZoomChanged;
 
@@ -116,8 +120,9 @@ class _ZoomableMediaPageState extends State<ZoomableMediaPage>
         posterBytes: widget.videoPosterBytes,
         isActive: widget.isActivePage,
         autoPlay: true,
-        startMuted: true,
+        startMuted: widget.startVideoMuted,
         showControls: widget.showVideoControls,
+        onMutedChanged: widget.onVideoMutedChanged,
         onTapSurface: widget.onSingleTap,
       );
     }

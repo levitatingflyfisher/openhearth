@@ -52,6 +52,11 @@ abstract class LucidaStorageBackend {
   /// disk, or null for virtual/in-memory backends.
   Future<File?> resolveLockedBlobFile(String blobKey) async => null;
 
+  /// Returns the destination filesystem path for [blobKey] when backed by
+  /// local disk storage (even before the file exists), or null for virtual
+  /// backends.
+  Future<String?> resolveLockedBlobTargetPath(String blobKey) async => null;
+
   /// Returns the backing local [File] for [sourcePath] when stored directly on
   /// disk and present, or null for virtual/in-memory backends.
   Future<File?> resolveSourceFile(String sourcePath) async => null;
@@ -324,6 +329,12 @@ class FileLucidaStorage implements LucidaStorageBackend {
   }
 
   @override
+  Future<String?> resolveLockedBlobTargetPath(String blobKey) async {
+    final file = await _lockedBlobFile(blobKey);
+    return file.path;
+  }
+
+  @override
   Future<int?> lockedBlobLength(String blobKey) async {
     final file = await _lockedBlobFile(blobKey);
     if (!await file.exists()) return null;
@@ -392,6 +403,7 @@ class FileLucidaStorage implements LucidaStorageBackend {
     await for (final entity in lockedRoot.list(followLinks: false)) {
       if (entity is File &&
           !entity.path.endsWith('.tmp') &&
+          !entity.path.endsWith('.ksl3tmp') &&
           !entity.path.endsWith('.bak')) {
         keys.add('locked/${p.basename(entity.path)}');
       }
@@ -550,6 +562,9 @@ class InMemoryLucidaStorage implements LucidaStorageBackend {
 
   @override
   Future<File?> resolveLockedBlobFile(String blobKey) async => null;
+
+  @override
+  Future<String?> resolveLockedBlobTargetPath(String blobKey) async => null;
 
   @override
   Future<File?> resolveSourceFile(String sourcePath) async => null;
