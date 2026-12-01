@@ -194,46 +194,6 @@ abstract final class ModelZooCatalog {
       defaultInstalled: true,
     ),
     ModelZooEntry(
-      id: 'audioio-causal-spotter-int8',
-      name: 'AudioIO Causal Spotter',
-      vendor: 'Clean-Room OpenHearth',
-      originCountry: 'USA',
-      originBadge: 'Clean-Room USA',
-      license: 'MIT',
-      role: 'Causal audio profanity spotter & vocal ducker',
-      sizeLabel: '2.01 MB INT8',
-      ramFootprint: '24.8 MB RAM delta',
-      benchmarkSummary: '169.6x realtime · 124.7 ms median · 0.767 F1',
-      downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/audioio-causal-spotter-int8-v0.tar.gz',
-      sharedBy: ['AudioIO', 'Domovoi'],
-      status: 'ready',
-      defaultInstalled: true,
-      sha256:
-          '0155e9d3b440d5acbadb97f266fbbae9b099e4c4bd4da2281ca158e42ddbf3c5',
-      sizeBytes: 2108928,
-    ),
-    ModelZooEntry(
-      id: 'cleanvideo-cleannet-nano-int8',
-      name: 'CleanVideo CleanNet-Nano',
-      vendor: 'Clean-Room OpenHearth',
-      originCountry: 'USA',
-      originBadge: 'Clean-Room USA',
-      license: 'MIT',
-      role: 'Visual & strobe safety guard',
-      sizeLabel: '52.5 KB INT8',
-      ramFootprint: '< 4 MB RAM',
-      benchmarkSummary: '4,335 FPS CPU · 0.991 F1 · 0 flicker',
-      downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/cleannet_nano_r2_int8.onnx',
-      sharedBy: ['CleanVideo', 'Domovoi'],
-      status: 'ready',
-      defaultInstalled: true,
-      sha256:
-          '3ffee66d76c2e3955b656736c3811a374e5aa3216f002b560643b791421f675e',
-      sizeBytes: 53767,
-    ),
-    ModelZooEntry(
       id: 'openhearth-earprint-diarizer-int8',
       name: 'Earprint Hybrid Diarizer',
       vendor: 'Clean-Room OpenHearth',
@@ -315,28 +275,6 @@ abstract final class ModelZooCatalog {
       sha256:
           'a3f046d293f2045e984efb32db49a49cffd3113fed11979647729e6c47cc0fa1',
       sizeBytes: 3331978,
-    ),
-    ModelZooEntry(
-      id: 'openhearth-cursivenet-3ch-int8',
-      name: 'CursiveNet-3Ch Multi-Scale',
-      vendor: 'Clean-Room OpenHearth',
-      originCountry: 'USA',
-      originBadge: 'Clean-Room USA',
-      license: 'MIT',
-      role:
-          'Handwritten cursive & archival manuscript line OCR with optional historical LM',
-      sizeLabel: '9.09 MB INT8',
-      ramFootprint: '< 48 MB RAM active',
-      benchmarkSummary:
-          '13.9 ms/line CPU (72.1 lines/s) · 5.57% IAM-500 CER · 19.61% Bullock 1858 CER vs 76.88% Tesseract',
-      downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/cursivenet_3ch_int8.onnx',
-      sharedBy: ['Folio', 'Lucida', 'Trellis', 'Domovoi'],
-      status: 'ready',
-      defaultInstalled: false,
-      sha256:
-          'd4a00bdbc178d1966705b208ebdedee71b4be25f1b4a86958ba7b15b3dfcbb39',
-      sizeBytes: 9531998,
     ),
   ];
 }

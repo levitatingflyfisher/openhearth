@@ -50,14 +50,14 @@ void main() {
       expect(find.text('Gemma'), findsWidgets);
 
       await tester.scrollUntilVisible(
-        find.text('CleanVideo CleanNet-Nano'),
+        find.text('KitchenGTCRN-Lite Dereverb'),
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(find.text('AudioIO Causal Spotter'), findsOneWidget);
-      expect(find.text('SHA-256 0155e9d3b440'), findsOneWidget);
-      expect(find.text('CleanVideo CleanNet-Nano'), findsOneWidget);
-      expect(find.text('SHA-256 3ffee66d76c2'), findsOneWidget);
+      expect(find.text('Earprint Hybrid Diarizer'), findsOneWidget);
+      expect(find.text('SHA-256 e5d40e6f282f'), findsOneWidget);
+      expect(find.text('KitchenGTCRN-Lite Dereverb'), findsOneWidget);
+      expect(find.text('SHA-256 9901fed4074d'), findsOneWidget);
       expect(find.text('Clean-Room USA'), findsWidgets);
     });
 
