@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'l10n/generated/app_localizations.dart';
 import 'screens/domovoi_home_screen.dart';
 import 'services/model_zoo_catalog.dart';
 import 'state/domovoi_providers.dart';
@@ -34,13 +35,18 @@ Future<void> main() async {
 
 /// Root widget for OpenHearth Domovoi companion app.
 class DomovoiApp extends ConsumerWidget {
-  const DomovoiApp({super.key});
+  const DomovoiApp({super.key, this.locale});
+
+  final Locale? locale;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final themePref = ref.watch(themeModePreferenceProvider);
     return MaterialApp(
-      title: 'OpenHearth Domovoi',
+      onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       theme: DomovoiTheme.light,
       darkTheme: DomovoiTheme.dark,
       themeMode: themePref.themeMode,

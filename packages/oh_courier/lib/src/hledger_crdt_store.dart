@@ -209,6 +209,28 @@ class HledgerCrdtStore {
     return sb.toString();
   }
 
+  Future<String> exportOhbkSnapshot({
+    int epoch = 1,
+    List<Map<String, Object?>> albumManifests = const [],
+  }) async {
+    final payload = <String, Object?>{
+      'format': 'ohbk-v2',
+      'generator': 'OpenHearth Courier v2',
+      'exported_at': DateTime.now().toUtc().toIso8601String(),
+      'epoch': epoch,
+      'ops': _sortedOps().map((o) => o.toJson()).toList(),
+      'hledger_journal': exportHledgerText(),
+      'album_manifests': albumManifests,
+    };
+    final sha = bytesToHex(
+      (await _sha256.hash(utf8.encode(canonicalJson(payload)))).bytes,
+    );
+    return const JsonEncoder.withIndent('  ').convert({
+      ...payload,
+      'integrity_sha256': sha,
+    });
+  }
+
   Future<String> stateHash() async {
     final raw = utf8.encode(canonicalJson(materialize().toJson()));
     return bytesToHex((await _sha256.hash(raw)).bytes);

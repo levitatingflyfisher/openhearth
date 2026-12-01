@@ -1,0 +1,20 @@
+name: oh_courier
+description: >-
+  OpenHearth Courier v2 zero-config E2EE sync and media engine with RFC 9382
+  SPAKE2 P-256 word pairing, Negentropy range reconciliation, Ente-style 4 MiB
+  streaming AEAD media & per-album capability keys, and Direct LAN Drop.
+version: 0.2.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.7
+
+dependencies:
+  cryptography: ^2.9.0
+  http: ^1.2.2
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.26.0
+
+resolution: workspace

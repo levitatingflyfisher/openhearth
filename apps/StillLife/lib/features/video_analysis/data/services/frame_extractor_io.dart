@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
-import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -14,9 +12,13 @@ import 'package:still_life/services/ml/analysis_provider.dart';
 
 import 'frame_extraction_exception.dart';
 
+const MethodChannel _androidFrameChannel = MethodChannel(
+  'com.llcdomain.stilllife/frame_extractor',
+);
+
 /// Production frame stream for the orchestrator: extracts into a fresh
 /// per-run temp subdirectory (so concurrent/successive runs never read
-/// each other's `frame_*.png`) and cleans it up afterwards.
+/// each other's `frame_*.jpg`) and cleans it up afterwards.
 Stream<FrameData> extractVideoFrames({
   required String videoPath,
   required AnalysisConfig config,
@@ -41,11 +43,11 @@ Stream<FrameData> extractVideoFrames({
 
 /// Longest edge (px) a decoded frame may have. VLM tiers get no benefit
 /// from more, and the orchestrator buffers every extracted frame's bytes
-/// for the run — native-resolution PNGs of a 1080p+ walkthrough (1-3 MB
+/// for the run -- native-resolution PNGs of a 1080p+ walkthrough (1-3 MB
 /// each, hundreds per run) OOM-kill the app on Android.
 const int kMaxFrameLongEdge = 1280;
 
-/// The ffmpeg invocation for one extraction run. Pure so tests can pin
+/// The ffmpeg invocation for desktop extraction runs. Pure so tests can pin
 /// the memory-bounding pieces: fps sampling, the [kMaxFrameLongEdge]
 /// downscale (aspect-preserving, never upscaling), and compressed JPEG
 /// output instead of full PNGs.
@@ -54,9 +56,6 @@ String buildFrameExtractionCommand({
   required double fps,
   required String outputPattern,
 }) {
-  // Single quotes protect the commas inside min() from the filtergraph
-  // parser; force_original_aspect_ratio=decrease caps the LONG edge for
-  // portrait video too and never upscales small ones.
   const scale =
       "scale='min($kMaxFrameLongEdge,iw)':'min($kMaxFrameLongEdge,ih)'"
       ':force_original_aspect_ratio=decrease';
@@ -64,10 +63,36 @@ String buildFrameExtractionCommand({
       '"$outputPattern"';
 }
 
+/// Argument list equivalent to [buildFrameExtractionCommand] for direct
+/// `Process.run('ffmpeg', ...)` invocation on desktop without bundling
+/// 42+ MB of FFmpegKit native libraries into Android APKs.
+List<String> buildFrameExtractionArgs({
+  required String videoPath,
+  required double fps,
+  required String outputPattern,
+}) {
+  const scale =
+      "scale='min($kMaxFrameLongEdge,iw)':'min($kMaxFrameLongEdge,ih)'"
+      ':force_original_aspect_ratio=decrease';
+  return [
+    '-i',
+    videoPath,
+    '-vf',
+    'fps=$fps,$scale',
+    '-vsync',
+    'vfr',
+    '-q:v',
+    '4',
+    outputPattern,
+  ];
+}
+
 /// Extracts frames from video files at a configurable FPS, computing quality
 /// metrics (blur/sharpness and perceptual hash) for each frame.
 ///
-/// Heavy image processing runs in a Dart [Isolate] to keep the UI responsive.
+/// On Android, uses the built-in OS `MediaMetadataRetriever` via
+/// `MethodChannel` (zero bundled native library overhead). On desktop, falls
+/// back to system `ffmpeg`. Heavy image processing runs in a Dart [Isolate].
 class FrameExtractor {
   final String _tempDir;
 
@@ -87,21 +112,34 @@ class FrameExtractor {
     final fps = config.framesPerSecond;
     final outputPattern = p.join(_tempDir, 'frame_%05d.jpg');
 
-    // Use ffmpeg to extract downscaled JPEG frames at the requested FPS.
-    final session = await FFmpegKit.execute(
-      buildFrameExtractionCommand(
-        videoPath: videoPath,
-        fps: fps,
-        outputPattern: outputPattern,
-      ),
-    );
-
-    final returnCode = await session.getReturnCode();
-    if (!ReturnCode.isSuccess(returnCode)) {
-      final logs = await session.getLogsAsString();
-      throw FrameExtractionException(
-        'FFmpeg frame extraction failed (rc: ${returnCode?.getValue()}): $logs',
+    if (Platform.isAndroid) {
+      try {
+        await _androidFrameChannel.invokeMethod<int>('extractFrames', {
+          'videoPath': videoPath,
+          'outputDir': _tempDir,
+          'fps': fps,
+          'maxLongEdge': kMaxFrameLongEdge,
+          'jpegQuality': 85,
+        });
+      } on PlatformException catch (e) {
+        throw FrameExtractionException(
+          'Android frame extraction failed (${e.code}): ${e.message}',
+        );
+      }
+    } else {
+      final res = await Process.run(
+        'ffmpeg',
+        buildFrameExtractionArgs(
+          videoPath: videoPath,
+          fps: fps,
+          outputPattern: outputPattern,
+        ),
       );
+      if (res.exitCode != 0) {
+        throw FrameExtractionException(
+          'FFmpeg frame extraction failed (rc: ${res.exitCode}): ${res.stderr}',
+        );
+      }
     }
 
     // Enumerate generated frame files in sorted order.
@@ -127,7 +165,7 @@ class FrameExtractor {
     }
   }
 
-  /// Lists frame PNG files in the temp directory, sorted by name.
+  /// Lists frame image files in the temp directory, sorted by name.
   Future<List<File>> _listFrameFiles() async {
     final dir = Directory(_tempDir);
     if (!await dir.exists()) return const [];
@@ -197,7 +235,6 @@ double _computeLaplacianVariance(img.Image image) {
   final w = grayscale.width;
   final h = grayscale.height;
 
-  // Laplacian kernel: [[0,1,0],[1,-4,1],[0,1,0]]
   final values = <double>[];
 
   for (var y = 1; y < h - 1; y++) {
@@ -215,7 +252,6 @@ double _computeLaplacianVariance(img.Image image) {
 
   if (values.isEmpty) return 0.0;
 
-  // Compute variance.
   final mean = values.reduce((a, b) => a + b) / values.length;
   final variance =
       values.map((v) => (v - mean) * (v - mean)).reduce((a, b) => a + b) /
@@ -229,11 +265,9 @@ double _computeLaplacianVariance(img.Image image) {
 /// Resizes to 8x8, converts to grayscale, then produces a 64-bit hash based
 /// on whether each pixel is above or below the mean luminance.
 String _computePerceptualHash(img.Image image) {
-  // Resize to 8x8 for a compact hash.
   final small = img.copyResize(image, width: 8, height: 8);
   final gray = img.grayscale(small);
 
-  // Collect luminance values.
   final luminances = <double>[];
   for (var y = 0; y < 8; y++) {
     for (var x = 0; x < 8; x++) {
@@ -243,7 +277,6 @@ String _computePerceptualHash(img.Image image) {
 
   final mean = luminances.reduce((a, b) => a + b) / luminances.length;
 
-  // Build a 64-bit hash as a hex string.
   final buffer = StringBuffer();
   for (var i = 0; i < luminances.length; i += 4) {
     var nibble = 0;
@@ -257,5 +290,3 @@ String _computePerceptualHash(img.Image image) {
 
   return buffer.toString();
 }
-
-/// Exception thrown when frame extraction fails.

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 Future<ProviderScope> _buildApp({
   required MemoryDomovoiHostBridge bridge,
+  Locale? locale,
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
   final prefs = await SharedPreferences.getInstance();
@@ -22,7 +23,7 @@ Future<ProviderScope> _buildApp({
         ModelZooCatalog.bundledDefaults,
       ),
     ],
-    child: const DomovoiApp(),
+    child: DomovoiApp(locale: locale),
   );
 }
 
@@ -251,6 +252,32 @@ void main() {
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'gen-l10n Spanish locale (es) renders typed AppLocalizations copy across Vault and Assist',
+        (tester) async {
+      final bridge = MemoryDomovoiHostBridge();
+      await tester.pumpWidget(
+        await _buildApp(bridge: bridge, locale: const Locale('es')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Solo en el dispositivo'), findsWidgets);
+      expect(
+        find.text('Nada sale de este dispositivo. Toda la IA funciona localmente.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Airlock'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('cloud_assist_switch')));
+      await tester.pumpAndSettle();
+      expect(find.text('Asistencia en la nube'), findsWidgets);
+
+      await tester.tap(find.text('Asistencia'));
+      await tester.pumpAndSettle();
+      expect(find.text('Siempre en el dispositivo'), findsOneWidget);
+      expect(find.text('Revisar antes de enviar'), findsOneWidget);
     });
 
     test('Model Zoo manifest matches bundled asset and enforces zero Chinese provenance',

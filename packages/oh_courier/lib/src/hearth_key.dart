@@ -106,8 +106,7 @@ class HearthKey {
     return HearthKey(bytes);
   }
 
-  factory HearthKey.fromHex(String hex) =>
-      HearthKey(Uint8List.fromList(hexToBytes(hex)));
+  factory HearthKey.fromHex(String hex) => HearthKey(hexToBytes(hex));
 
   String get masterHex => bytesToHex(masterBytes);
 
@@ -153,6 +152,36 @@ class HearthKey {
     return Uint8List.sublistView(padded, 4, 4 + len);
   }
 
+  String buildQrFragment({
+    required int epoch,
+    required String relayUrl,
+    String? lanUrl,
+  }) {
+    final params = <String, String>{
+      'v': '2',
+      'k': bytesToBase64UrlNoPad(masterBytes),
+      'e': '$epoch',
+      'r': relayUrl,
+      if (lanUrl != null && lanUrl.isNotEmpty) 'lan': lanUrl,
+    };
+    return '#${Uri(queryParameters: params).query}';
+  }
+
+  static ({HearthKey key, int epoch, String relayUrl, String lanUrl})?
+  parseQrFragment(String hashStr) {
+    final clean = hashStr.startsWith('#') ? hashStr.substring(1) : hashStr;
+    final params = Uri.splitQueryString(clean);
+    final ver = params['v'];
+    final k = params['k'];
+    if ((ver != '1' && ver != '2') || k == null || k.isEmpty) return null;
+    return (
+      key: HearthKey(base64UrlDecodeNoPad(k)),
+      epoch: int.tryParse(params['e'] ?? '1') ?? 1,
+      relayUrl: params['r'] ?? '',
+      lanUrl: params['lan'] ?? '',
+    );
+  }
+
   Future<EpochKeys> deriveEpoch(int epoch) async {
     final ikm = SecretKey(masterBytes);
     final salt = utf8.encode('hearthdrop-v1');
@@ -192,7 +221,9 @@ class HearthKey {
   }) async {
     final epoch = epochOverride ?? op.epoch;
     final keys = await deriveEpoch(epoch);
-    final plainBytes = Uint8List.fromList(utf8.encode(canonicalJson(op.toJson())));
+    final plainBytes = Uint8List.fromList(
+      utf8.encode(canonicalJson(op.toJson())),
+    );
     final (:padded, :bucketBytes) = padToBucket(plainBytes);
     final nonce = nonceOverride ?? _randomBytes(12);
     final aad = makeAadBytes(keys.mailboxId, epoch, op.opId, op.hlcMs);
@@ -320,23 +351,6 @@ class HearthKey {
     final num = bd.getUint32(0, Endian.big) % 1000000;
     final s = num.toString().padLeft(6, '0');
     return '${s.substring(0, 3)}-${s.substring(3)}';
-  }
-
-  static Future<Uint8List> derivePairingWrapKey(
-    String phrase, {
-    String pairSalt = 'default-session',
-  }) async {
-    final normalized = phrase.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '-');
-    final pbkdf2 = Pbkdf2(
-      macAlgorithm: Hmac.sha256(),
-      iterations: 200000,
-      bits: 256,
-    );
-    final sk = await pbkdf2.deriveKey(
-      secretKey: SecretKey(utf8.encode(normalized)),
-      nonce: utf8.encode('hearthdrop-pair-v1:$pairSalt'),
-    );
-    return Uint8List.fromList(await sk.extractBytes());
   }
 
   static Uint8List _randomBytes(int length) {

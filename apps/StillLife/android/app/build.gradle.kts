@@ -40,6 +40,14 @@ android {
         noCompress += "tflite"
     }
 
+    packaging {
+        jniLibs {
+            // Compress native .so libraries inside the release APK (~60% smaller
+            // download size vs uncompressed Stored entries in AGP 8+).
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             // Using debug keys for local builds. Configure a release signing config before publishing.

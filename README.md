@@ -6,11 +6,12 @@ No ads. No telemetry. No mandatory cloud accounts. Primary data stays on your de
 
 ## Repository Map
 
-### `apps/` (17 Flutter apps)
+### `apps/` (18 Flutter apps)
 
 | Path | App | What it is |
 |---|---|---|
 | [`apps/Bulwark`](apps/Bulwark/) | Bulwark | Local-first health-habit operating system. |
+| [`apps/Domovoi`](apps/Domovoi/) | Domovoi | On-phone shared model vault (`v0-models`) and opt-in Cloud Assist companion with typed `en`/`es` localization. |
 | [`apps/Folio`](apps/Folio/) | Folio | Offline encrypted household document vault, built-in multi-page PDF reader, scan assembler, and vector PDF signer. |
 | [`apps/Furrow`](apps/Furrow/) | Furrow | Local-first daily-virtue and habit tracker. |
 | [`apps/Glass`](apps/Glass/) | WeatherGlass | Calm, local-first FLOSS weather app. |
@@ -20,25 +21,34 @@ No ads. No telemetry. No mandatory cloud accounts. Primary data stays on your de
 | [`apps/Lullaby`](apps/Lullaby/) | Lullaby | FLOSS baby tracker for exhausted parents. |
 | [`apps/Mantle`](apps/Mantle/) | Mantle | Discover a family's shared aesthetic, local-first and account-free. |
 | [`apps/Peckish`](apps/Peckish/) | Peckish | Family recipe box, Recipe Card Scanner, weekly dinner plan, and grocery list. |
-| [`apps/porch`](apps/porch/) | Porch: Chat Availability | Close-friend chat coordination and availability notifications (Flutter `app/` + blind Go `relay/`). Pre-release; see [`apps/porch/HONEST-STATUS.md`](apps/porch/HONEST-STATUS.md). |
-| [`apps/PunctumTemporis`](apps/PunctumTemporis/) | PunctumTemporis: Daily Video Journal | Daily video journal capturing one second of video every day, local-first. |
+| [`apps/porch`](apps/porch/) | Porch Chat Availability | Close-friend chat coordination and availability notifications (Flutter `app/` + blind Go `relay/`). Pre-release; see [`apps/porch/HONEST-STATUS.md`](apps/porch/HONEST-STATUS.md). |
+| [`apps/PunctumTemporis`](apps/PunctumTemporis/) | PunctumTemporis Daily Video Journal | Daily video journal capturing one second of video every day, local-first. |
 | [`apps/Reckon`](apps/Reckon/) | Reckon | Local-first personal decision journal with an on-device model. |
 | [`apps/StillLife`](apps/StillLife/) | Still Life | Offline-first home inventory management system. |
 | [`apps/Sundial`](apps/Sundial/) | Sundial | Local-first outdoor time tracker. |
 | [`apps/Tally`](apps/Tally/) | Tally | Offline thermal receipt scanner and balanced Glean/hledger `.journal` exporter. |
 | [`apps/Trellis`](apps/Trellis/) | Trellis | Local-first reader, podcast inbox, and spaced-repetition study app. |
 
-### `packages/` (7 shared Dart/Flutter libraries)
+### `packages/` (10 shared Dart/Flutter libraries)
 
 | Path | Package | What it is |
 |---|---|---|
 | [`packages/domovoi`](packages/domovoi/) | `domovoi` | Model-agnostic family cognition and discernment library. |
 | [`packages/elo_engine`](packages/elo_engine/) | `elo_engine` | Pure-Dart pairwise ranking engine (ELO, Glicko-2, and peers). |
 | [`packages/ohStyle`](packages/ohStyle/) | `openhearth_design` | Design tokens, typography, tri-theme (`light`/`hearthDark`/`night`), and shared widgets. |
+| [`packages/oh_courier`](packages/oh_courier/) | `oh_courier` | OpenHearth Courier v2 encrypted sync engine (RFC 9382 SPAKE2 pairing, Direct LAN Drop, Negentropy range reconciliation, Ente 4 MiB seekable AEAD media & per-album capability keys). |
+| [`packages/oh_domovoi_client`](packages/oh_domovoi_client/) | `oh_domovoi_client` | Shared AIDL/binder client for querying on-device Domovoi models across apps. |
+| [`packages/oh_voice_core`](packages/oh_voice_core/) | `oh_voice_core` | Offline voice STT/TTS pipeline primitives for OpenHearth apps. |
 | [`packages/sanctuary_auth_core`](packages/sanctuary_auth_core/) | `sanctuary_auth_core` | Recovery words, keys, secure storage, and sync client primitives. |
 | [`packages/sanctuary_backup_ui`](packages/sanctuary_backup_ui/) | `sanctuary_backup_ui` | Drop-in encrypted `.ohbk` backup and restore UI. |
 | [`packages/oh_fleet_conformance`](packages/oh_fleet_conformance/) | `oh_fleet_conformance` | Dev-dependency test harness verifying fleet privacy, a11y, and hygiene invariants. |
 | [`packages/oh_release_kit`](packages/oh_release_kit/) | `oh_release_kit` | Pure-Dart CLI for release checks, leak scans, web builds, APKs, and clean exports. |
+
+### `model-zoo/`
+
+| Path | What it is |
+|---|---|
+| [`model-zoo/`](model-zoo/) | Signed-checksum OpenHearth Model Zoo (`manifest.json`, `SHA256SUMS.txt`, and `verify_public_benchmarks.py`) for `v0-models` with zero Chinese-origin defaults. |
 
 ### `native/`
 

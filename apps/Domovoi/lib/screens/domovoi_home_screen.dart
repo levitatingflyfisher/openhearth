@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
+import '../l10n/generated/app_localizations.dart';
 import '../state/domovoi_providers.dart';
 
 /// Root screen for OpenHearth Domovoi: Vault, Assist, and Settings tabs.
@@ -19,7 +20,12 @@ class _DomovoiHomeScreenState extends ConsumerState<DomovoiHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(domovoiControllerProvider);
-    const titles = ['Model Vault', 'Cloud Assist', 'Settings'];
+    final l10n = AppLocalizations.of(context);
+    final titles = [
+      l10n.tabModelVault,
+      l10n.tabCloudAssist,
+      l10n.tabSettings,
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -49,21 +55,21 @@ class _DomovoiHomeScreenState extends ConsumerState<DomovoiHomeScreen> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-        destinations: const [
+        destinations: [
           NavigationDestination(
-            icon: Icon(Icons.memory_outlined),
-            selectedIcon: Icon(Icons.memory),
-            label: 'Vault',
+            icon: const Icon(Icons.memory_outlined),
+            selectedIcon: const Icon(Icons.memory),
+            label: l10n.navVault,
           ),
           NavigationDestination(
-            icon: Icon(Icons.shield_outlined),
-            selectedIcon: Icon(Icons.shield),
-            label: 'Assist',
+            icon: const Icon(Icons.shield_outlined),
+            selectedIcon: const Icon(Icons.shield),
+            label: l10n.navAssist,
           ),
           NavigationDestination(
-            icon: Icon(Icons.tune_outlined),
-            selectedIcon: Icon(Icons.tune),
-            label: 'Settings',
+            icon: const Icon(Icons.tune_outlined),
+            selectedIcon: const Icon(Icons.tune),
+            label: l10n.navSettings,
           ),
         ],
       ),
@@ -77,6 +83,7 @@ class _ModePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final bg = cloudAssistEnabled
         ? scheme.primaryContainer
@@ -96,7 +103,7 @@ class _ModePill extends StatelessWidget {
           borderRadius: OhRadii.full,
         ),
         child: Text(
-          cloudAssistEnabled ? 'Cloud Assist' : 'On-Device Only',
+          cloudAssistEnabled ? l10n.modeCloudAssist : l10n.modeOnDeviceOnly,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.labelMedium?.copyWith(
@@ -116,6 +123,7 @@ class _VaultTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(domovoiControllerProvider);
     final controller = ref.read(domovoiControllerProvider.notifier);
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
@@ -136,8 +144,8 @@ class _VaultTab extends ConsumerWidget {
                   children: [
                     Text(
                       state.cloudAssistEnabled
-                          ? 'Cloud Assist'
-                          : 'On-Device Only',
+                          ? l10n.modeCloudAssist
+                          : l10n.modeOnDeviceOnly,
                       style: theme.textTheme.titleMedium,
                     ),
                     Switch(
@@ -150,8 +158,8 @@ class _VaultTab extends ConsumerWidget {
                 const SizedBox(height: OhSpacing.sm),
                 Text(
                   state.cloudAssistEnabled
-                      ? 'Cloud Assist sends prompts to your chosen AI provider. Auto-redaction masks saved names and number patterns (cards, SSNs, phones, emails), but cannot catch everything.'
-                      : 'Nothing leaves this device. All AI runs locally.',
+                      ? l10n.cloudAssistNotice
+                      : l10n.onDeviceSummary,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -168,7 +176,7 @@ class _VaultTab extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Idle Memory Guard',
+                  l10n.idleMemoryGuard,
                   style: theme.textTheme.titleSmall,
                 ),
                 const SizedBox(height: OhSpacing.sm),
@@ -176,9 +184,9 @@ class _VaultTab extends ConsumerWidget {
                   spacing: OhSpacing.sm,
                   runSpacing: OhSpacing.sm,
                   children: [
-                    _InfoTag(label: '${state.residentMb} MB idle'),
-                    _InfoTag(label: '${state.idleUnloadSeconds}s LRU unload'),
-                    const _InfoTag(label: 'onTrimMemory ready'),
+                    _InfoTag(label: l10n.idleMbTag(state.residentMb)),
+                    _InfoTag(label: l10n.lruUnloadTag(state.idleUnloadSeconds)),
+                    _InfoTag(label: l10n.onTrimMemoryReady),
                   ],
                 ),
                 const SizedBox(height: OhSpacing.md),
@@ -187,7 +195,7 @@ class _VaultTab extends ConsumerWidget {
                   child: OutlinedButton.icon(
                     onPressed: controller.unloadIdleModels,
                     icon: const Icon(Icons.cleaning_services_outlined),
-                    label: const Text('Unload now'),
+                    label: Text(l10n.unloadNow),
                   ),
                 ),
               ],
@@ -212,7 +220,7 @@ class _VaultTab extends ConsumerWidget {
         ],
         const SizedBox(height: OhSpacing.md),
         Text(
-          'OpenHearth Model Zoo (v0-models)',
+          l10n.modelZooHeader,
           style: theme.textTheme.titleMedium,
         ),
         const SizedBox(height: OhSpacing.sm),
@@ -232,8 +240,10 @@ class _VaultTab extends ConsumerWidget {
                       Text(model.name, style: theme.textTheme.titleSmall),
                       _InfoTag(
                         label: model.status == 'training_in_progress'
-                            ? 'Training'
-                            : (model.installed ? 'Ready' : 'Not installed'),
+                            ? l10n.statusTraining
+                            : (model.installed
+                                ? l10n.statusReady
+                                : l10n.statusNotInstalled),
                       ),
                     ],
                   ),
@@ -279,7 +289,9 @@ class _VaultTab extends ConsumerWidget {
                         onPressed: () =>
                             controller.toggleModelInstalled(model.id),
                         child: Text(
-                          model.installed ? 'Remove model' : 'Install model',
+                          model.installed
+                              ? l10n.removeModel
+                              : l10n.installModel,
                         ),
                       ),
                     ),
@@ -334,6 +346,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
   }
 
   Future<void> _openKeyDialog(CloudProviderSpec spec) async {
+    final l10n = AppLocalizations.of(context);
     final keyController = TextEditingController();
     final saved = await showDialog<String>(
       context: context,
@@ -344,13 +357,13 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Stored encrypted in Android Keystore.'),
+              Text(l10n.storedInKeystore),
               const SizedBox(height: OhSpacing.md),
               TextField(
                 controller: keyController,
                 obscureText: true,
                 decoration: InputDecoration(
-                  labelText: 'API key',
+                  labelText: l10n.apiKeyLabel,
                   hintText: spec.hint,
                 ),
               ),
@@ -360,11 +373,11 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
+            child: Text(l10n.cancelAction),
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(keyController.text),
-            child: const Text('Save key'),
+            child: Text(l10n.saveKeyAction),
           ),
         ],
       ),
@@ -381,6 +394,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
     required String providerLabel,
     required bool sendToShareSheetOnApprove,
   }) async {
+    final l10n = AppLocalizations.of(context);
     final state = ref.read(domovoiControllerProvider);
     final controller = ref.read(domovoiControllerProvider.notifier);
     final result = state.redactor.scrub(
@@ -395,8 +409,9 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
       isScrollControlled: true,
       builder: (ctx) => _ReviewBeforeSendingSheet(
         scrubResult: result,
-        approveButtonLabel:
-            sendToShareSheetOnApprove ? 'Approve & Share' : 'Approve & Send',
+        approveButtonLabel: sendToShareSheetOnApprove
+            ? l10n.approveAndShare
+            : l10n.approveAndSend,
       ),
     );
 
@@ -415,6 +430,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
   Widget build(BuildContext context) {
     final state = ref.watch(domovoiControllerProvider);
     final controller = ref.read(domovoiControllerProvider.notifier);
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
@@ -427,20 +443,20 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Always On-Device', style: theme.textTheme.titleSmall),
+                Text(l10n.alwaysOnDevice, style: theme.textTheme.titleSmall),
                 const SizedBox(height: OhSpacing.sm),
-                const Wrap(
+                Wrap(
                   spacing: OhSpacing.sm,
                   runSpacing: OhSpacing.sm,
                   children: [
-                    _InfoTag(label: 'Lucida Locked'),
-                    _InfoTag(label: 'Folio Vault'),
-                    _InfoTag(label: 'Bulwark Secrets'),
+                    _InfoTag(label: l10n.zoneLucidaLocked),
+                    _InfoTag(label: l10n.zoneFolioVault),
+                    _InfoTag(label: l10n.zoneBulwarkSecrets),
                   ],
                 ),
                 const SizedBox(height: OhSpacing.sm),
                 Text(
-                  'Locked folders and vaults never leave this device.',
+                  l10n.alwaysOnDeviceSummary,
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -452,7 +468,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
         const SizedBox(height: OhSpacing.md),
 
         // Path A: 2-Tap Official Key Vault
-        Text('Path A: Key Vault', style: theme.textTheme.titleMedium),
+        Text(l10n.pathAKeyVault, style: theme.textTheme.titleMedium),
         const SizedBox(height: OhSpacing.sm),
         Card(
           child: Padding(
@@ -473,7 +489,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                           Text(spec.name, style: theme.textTheme.titleSmall),
                           Text(
                             state.savedProviders.contains(spec.id)
-                                ? '${spec.badge} · Key saved'
+                                ? l10n.keySavedBadge(spec.badge)
                                 : spec.badge,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
@@ -491,15 +507,15 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                             },
                             child: Text(
                               state.savedProviders.contains(spec.id)
-                                  ? 'Update'
-                                  : 'Add key',
+                                  ? l10n.updateAction
+                                  : l10n.addKeyAction,
                             ),
                           ),
                           if (state.savedProviders.contains(spec.id))
                             TextButton(
                               onPressed: () =>
                                   controller.removeProviderKey(spec.id),
-                              child: const Text('Remove'),
+                              child: Text(l10n.removeAction),
                             ),
                         ],
                       ),
@@ -517,14 +533,14 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                       providerLabel: _selectedProviderId,
                       sendToShareSheetOnApprove: false,
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.visibility_outlined),
-                        SizedBox(width: OhSpacing.xs),
+                        const Icon(Icons.visibility_outlined),
+                        const SizedBox(width: OhSpacing.xs),
                         Flexible(
                           child: Text(
-                            'Review Before Sending',
+                            l10n.reviewBeforeSending,
                             textAlign: TextAlign.center,
                           ),
                         ),
@@ -535,7 +551,9 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                 if (_lastApprovedOutboundText != null) ...[
                   const SizedBox(height: OhSpacing.sm),
                   Text(
-                    'Approved outbound text ready (${_lastApprovedOutboundText!.length} chars).',
+                    l10n.approvedOutboundReady(
+                      _lastApprovedOutboundText!.length,
+                    ),
                     key: const Key('approved_outbound_summary'),
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
@@ -549,7 +567,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
         const SizedBox(height: OhSpacing.md),
 
         // Path B: $0 Share-Sheet Bridge
-        Text('Path B: Share Bridge', style: theme.textTheme.titleMedium),
+        Text(l10n.pathBShareBridge, style: theme.textTheme.titleMedium),
         const SizedBox(height: OhSpacing.sm),
         Card(
           child: Padding(
@@ -558,7 +576,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '\$0 API key. Auto-redacts saved names and number patterns before sharing to Claude, ChatGPT, or Gemini, then restores saved names locally.',
+                  l10n.shareBridgeSummary,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -567,9 +585,9 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                 TextField(
                   controller: _shareInputController,
                   maxLines: 4,
-                  decoration: const InputDecoration(
-                    labelText: 'Text to review & redact',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: l10n.textToReviewAndRedact,
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: OhSpacing.md),
@@ -581,14 +599,14 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                       providerLabel: 'Share Sheet',
                       sendToShareSheetOnApprove: true,
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.share_outlined),
-                        SizedBox(width: OhSpacing.xs),
+                        const Icon(Icons.share_outlined),
+                        const SizedBox(width: OhSpacing.xs),
                         Flexible(
                           child: Text(
-                            'Review & Share',
+                            l10n.reviewAndShare,
                             textAlign: TextAlign.center,
                           ),
                         ),
@@ -601,10 +619,10 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                   key: const Key('paste_reply_field'),
                   controller: _pasteReplyController,
                   maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Paste reply',
+                  decoration: InputDecoration(
+                    labelText: l10n.pasteReply,
                     hintText: '---OH-JSON--- ... ---END-OH-JSON---',
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: OhSpacing.sm),
@@ -624,11 +642,10 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                             scrub.rehydrationMap,
                           );
                       setState(() {
-                        _rehydratedReply = restored ??
-                            'No ---OH-JSON--- block found in pasted text.';
+                        _rehydratedReply = restored ?? l10n.noJsonBlockFound;
                       });
                     },
-                    child: const Text('Restore names'),
+                    child: Text(l10n.restoreNames),
                   ),
                 ),
                 if (_rehydratedReply != null) ...[
@@ -650,7 +667,7 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
         const SizedBox(height: OhSpacing.md),
 
         // Path C: 1-Tap Home Stove QR Pair
-        Text('Path C: Home Stove', style: theme.textTheme.titleMedium),
+        Text(l10n.pathCHomeStove, style: theme.textTheme.titleMedium),
         const SizedBox(height: OhSpacing.sm),
         Card(
           child: Padding(
@@ -662,10 +679,12 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                   spacing: OhSpacing.sm,
                   runSpacing: OhSpacing.sm,
                   children: [
-                    _InfoTag(label: 'Port ${state.stovePort}'),
+                    _InfoTag(label: l10n.portTag(state.stovePort)),
                     const _InfoTag(label: 'ChaCha20-Poly1305'),
                     _InfoTag(
-                      label: state.stovePaired ? 'Paired' : 'Not paired',
+                      label: state.stovePaired
+                          ? l10n.pairedStatus
+                          : l10n.notPairedStatus,
                     ),
                   ],
                 ),
@@ -673,19 +692,19 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                 TextField(
                   key: const Key('stove_host_field'),
                   controller: _stoveHostController,
-                  decoration: const InputDecoration(
-                    labelText: 'Stove QR or IP',
+                  decoration: InputDecoration(
+                    labelText: l10n.stoveQrOrIp,
                     hintText: 'stove://192.168.1.50:4663',
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: OhSpacing.sm),
                 TextField(
                   key: const Key('stove_phrase_field'),
                   controller: _stovePhraseController,
-                  decoration: const InputDecoration(
-                    labelText: 'Household phrase (optional)',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: l10n.householdPhraseOptional,
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 if (_stoveError != null) ...[
@@ -712,12 +731,12 @@ class _AssistTabState extends ConsumerState<_AssistTab> {
                         setState(() => _stoveError = err);
                       },
                       icon: const Icon(Icons.qr_code_scanner),
-                      label: const Text('Pair Stove'),
+                      label: Text(l10n.pairStove),
                     ),
                     if (state.stovePaired)
                       TextButton(
                         onPressed: controller.unpairStove,
-                        child: const Text('Unpair'),
+                        child: Text(l10n.unpairAction),
                       ),
                   ],
                 ),
@@ -805,6 +824,7 @@ class _ReviewBeforeSendingSheetState extends State<_ReviewBeforeSendingSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final viewInsets = MediaQuery.of(context).viewInsets;
@@ -820,12 +840,12 @@ class _ReviewBeforeSendingSheetState extends State<_ReviewBeforeSendingSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Review Before Sending',
+                l10n.reviewBeforeSending,
                 style: theme.textTheme.titleMedium,
               ),
               const SizedBox(height: OhSpacing.xs),
               Text(
-                'Auto-redaction masks saved names and number patterns (cards, SSNs, phones, emails), but cannot catch everything. Review and trim the outbound text below.',
+                l10n.reviewBeforeSendingNotice,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -843,7 +863,7 @@ class _ReviewBeforeSendingSheetState extends State<_ReviewBeforeSendingSheet> {
                 const SizedBox(height: OhSpacing.md),
               ],
               Text(
-                'Exact outbound preview',
+                l10n.exactOutboundPreview,
                 style: theme.textTheme.labelLarge,
               ),
               const SizedBox(height: OhSpacing.xs),
@@ -872,9 +892,9 @@ class _ReviewBeforeSendingSheetState extends State<_ReviewBeforeSendingSheet> {
                 maxLines: 5,
                 minLines: 3,
                 onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  labelText: 'Edit or trim outbound text',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: l10n.editOrTrimOutbound,
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: OhSpacing.md),
@@ -884,7 +904,7 @@ class _ReviewBeforeSendingSheetState extends State<_ReviewBeforeSendingSheet> {
                 children: [
                   OutlinedButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Cancel'),
+                    child: Text(l10n.cancelAction),
                   ),
                   FilledButton(
                     key: const Key('approve_send_outbound_button'),
@@ -925,29 +945,30 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
     final state = ref.watch(domovoiControllerProvider);
     final controller = ref.read(domovoiControllerProvider.notifier);
     final themePref = ref.watch(themeModePreferenceProvider);
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
 
     return ListView(
       padding: const EdgeInsets.all(OhSpacing.md),
       children: [
-        Text('Appearance', style: theme.textTheme.titleMedium),
+        Text(l10n.appearanceTitle, style: theme.textTheme.titleMedium),
         const SizedBox(height: OhSpacing.sm),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(OhSpacing.md),
             child: SegmentedButton<OhThemeModePreference>(
-              segments: const [
+              segments: [
                 ButtonSegment(
                   value: OhThemeModePreference.system,
-                  label: Text('System'),
+                  label: Text(l10n.themeSystem),
                 ),
                 ButtonSegment(
                   value: OhThemeModePreference.light,
-                  label: Text('Light'),
+                  label: Text(l10n.themeLight),
                 ),
                 ButtonSegment(
                   value: OhThemeModePreference.dark,
-                  label: Text('Dark'),
+                  label: Text(l10n.themeDark),
                 ),
               ],
               selected: {themePref},
@@ -958,7 +979,7 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
           ),
         ),
         const SizedBox(height: OhSpacing.md),
-        Text('Family Dictionary', style: theme.textTheme.titleMedium),
+        Text(l10n.familyDictionaryTitle, style: theme.textTheme.titleMedium),
         const SizedBox(height: OhSpacing.sm),
         Card(
           child: Padding(
@@ -967,7 +988,7 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Saved names auto-masked to [PERSON_N] before sending.',
+                  l10n.familyNamesNotice,
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: OhSpacing.sm),
@@ -985,9 +1006,9 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
                 const SizedBox(height: OhSpacing.md),
                 TextField(
                   controller: _nameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Add family name',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: l10n.addFamilyNameLabel,
+                    border: const OutlineInputBorder(),
                   ),
                   onSubmitted: (value) async {
                     await controller.addFamilyName(value);
@@ -1000,7 +1021,7 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
                     await controller.addFamilyName(_nameController.text);
                     _nameController.clear();
                   },
-                  child: const Text('Add name'),
+                  child: Text(l10n.addNameAction),
                 ),
               ],
             ),
@@ -1014,7 +1035,7 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Saved store names auto-masked to [STORE_N] before sending.',
+                  l10n.storeAliasesNotice,
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: OhSpacing.sm),
@@ -1032,9 +1053,9 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
                 const SizedBox(height: OhSpacing.md),
                 TextField(
                   controller: _storeController,
-                  decoration: const InputDecoration(
-                    labelText: 'Add store alias',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: l10n.addStoreAliasLabel,
+                    border: const OutlineInputBorder(),
                   ),
                   onSubmitted: (value) async {
                     await controller.addStoreAlias(value);
@@ -1047,7 +1068,7 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
                     await controller.addStoreAlias(_storeController.text);
                     _storeController.clear();
                   },
-                  child: const Text('Add store'),
+                  child: Text(l10n.addStoreAction),
                 ),
               ],
             ),

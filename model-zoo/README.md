@@ -14,9 +14,9 @@ Signed-checksum catalog of on-device local models shared across the OpenHearth f
 |---|---|---|---|---|---|
 | AudioIO Causal Spotter (4-model INT8 ensemble) | `audioio-causal-spotter-int8-v0.tar.gz` | 2.01 MB raw (1.68 MB tar.gz) | MIT | 169.6x realtime, 124.7 ms median, 0.767 F1 | `0155e9d3b440` |
 | CleanVideo CleanNet-Nano | `cleannet_nano_r2_int8.onnx` | 52.5 KB | MIT | 4,335 FPS CPU, 0.991 F1, 0 flicker | `3ffee66d76c2` |
-| Earprint Hybrid Diarizer | `earprint_diarizer_r2_int8.onnx` | 861 KB | MIT | 88.9x realtime, 35.6% DER, 79.8% overlap recall | `ccb5c323eaf6` |
-| KitchenGTCRN-Lite Dereverb | `kitchen_dereverb_int8.onnx` | 942 KB | MIT | 28.3x realtime, 32 ms causal, +3.30 dB SRMR | `652fd6c12ef3` |
-| Elder Prosodic End-of-Turn | `elder_eot_int8.onnx` | 232 KB | MIT | 3,430x realtime, 25 ms causal | `4c6db2121335` |
+| Earprint Hybrid Diarizer | `earprint_diarizer_int8.onnx` | 1.25 MB | MIT | 99.8x realtime, 9.1/10 blind winner, 79.2% overlap recall | `e5d40e6f282f` |
+| KitchenGTCRN-Lite Dereverb | `dereverb_int8.onnx` | 441 KB (0.431 MiB) | MIT | 28.7x realtime, 32 ms causal, +3.27 dB SRMR | `9901fed4074d` |
+| Elder Prosodic End-of-Turn | `elder_eot_int8.onnx` | 61.3 KB | MIT | 8,137x realtime, 25 ms causal, 8.3% vs 90% VAD FI | `5584a39051ff` |
 
 ## Core Western `Domovoi` Local Models
 

@@ -60,7 +60,7 @@ class RangeReconciler {
 }
 
 /// Transport abstraction allowing pluggable HTTP Blind Mailbox, Cloudflare Worker,
-/// LAN Stove fast-path, or in-memory mirror relays with automatic failover.
+/// Direct LAN Drop peer, or in-memory mirror relays with automatic failover.
 abstract class BlindMailboxTransport {
   String get label;
 
@@ -152,7 +152,7 @@ class HttpBlindMailboxTransport implements BlindMailboxTransport {
   }
 }
 
-/// Multi-relay client supporting LAN fast-path preference and automatic
+/// Multi-relay client supporting Direct LAN fast-path preference and automatic
 /// zero-data-loss failover across mirror blind mailboxes.
 class BlindMailboxClient {
   BlindMailboxClient({
@@ -230,7 +230,8 @@ class BlindMailboxClient {
         if (status == 'ids') {
           final lower = res['lower'] as String;
           final upper = res['upper'] as String;
-          final remoteIds = (res['op_ids'] as List<dynamic>).cast<String>().toSet();
+          final remoteIds =
+              (res['op_ids'] as List<dynamic>).cast<String>().toSet();
           final localIds = entries
               .where(
                 (e) =>

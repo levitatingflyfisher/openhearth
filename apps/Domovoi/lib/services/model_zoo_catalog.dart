@@ -241,17 +241,18 @@ abstract final class ModelZooCatalog {
       originBadge: 'Clean-Room USA',
       license: 'MIT',
       role: 'Room-reverb speaker diarization',
-      sizeLabel: '861 KB INT8',
+      sizeLabel: '1.25 MB INT8',
       ramFootprint: '< 16 MB RAM',
-      benchmarkSummary: '88.9x realtime · 35.6% DER · 79.8% overlap recall',
+      benchmarkSummary:
+          '99.8x realtime · 9.1/10 blind winner · 79.2% overlap recall',
       downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/earprint_diarizer_r2_int8.onnx',
+          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/earprint_diarizer_int8.onnx',
       sharedBy: ['Lullaby', 'Trellis', 'Domovoi'],
       status: 'ready',
       defaultInstalled: false,
       sha256:
-          'ccb5c323eaf6cb6228f8a402391e80d40afc2fb013ed5f7f81ec8dcb48afc661',
-      sizeBytes: 881601,
+          'e5d40e6f282f1f60ef1fb5a0e158d8049d9dcb58e34f739f8ae4c88961851fd9',
+      sizeBytes: 1310548,
     ),
     ModelZooEntry(
       id: 'openhearth-kitchen-dereverb-int8',
@@ -261,17 +262,17 @@ abstract final class ModelZooCatalog {
       originBadge: 'Clean-Room USA',
       license: 'MIT',
       role: 'Causal kitchen dereverberation',
-      sizeLabel: '942 KB INT8',
+      sizeLabel: '441 KB INT8',
       ramFootprint: '< 16 MB RAM',
-      benchmarkSummary: '28.3x realtime · 32 ms causal · +3.30 dB SRMR',
+      benchmarkSummary: '28.7x realtime · 32 ms causal · +3.27 dB SRMR',
       downloadUrl:
-          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/kitchen_dereverb_int8.onnx',
+          'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/dereverb_int8.onnx',
       sharedBy: ['Peckish', 'Lullaby', 'Domovoi'],
       status: 'ready',
       defaultInstalled: false,
       sha256:
-          '652fd6c12ef3403be766ea2c28daa9d44cc9833550f8861b2dce4d42889e14d4',
-      sizeBytes: 964169,
+          '9901fed4074d13b7c84efad2a2a6b68f900f26df98f43f65c3cfd0ff8497d828',
+      sizeBytes: 451743,
     ),
     ModelZooEntry(
       id: 'openhearth-elder-eot-int8',
@@ -281,17 +282,17 @@ abstract final class ModelZooCatalog {
       originBadge: 'Clean-Room USA',
       license: 'MIT',
       role: 'Causal turn-taking guard',
-      sizeLabel: '232 KB INT8',
+      sizeLabel: '61.3 KB INT8',
       ramFootprint: '< 8 MB RAM',
-      benchmarkSummary: '3,430x realtime · 25 ms causal · 30% vs 95% VAD FI',
+      benchmarkSummary: '8,137x realtime · 25 ms causal · 8.3% vs 90% VAD FI',
       downloadUrl:
           'https://github.com/levitatingflyfisher/openhearth/releases/download/v0-models/elder_eot_int8.onnx',
       sharedBy: ['Lullaby', 'Trellis', 'Domovoi'],
       status: 'ready',
       defaultInstalled: false,
       sha256:
-          '4c6db2121335ddedb232bd4b4904a6f1ab1a080d6f8cdae17ebd1e8bbca3d801',
-      sizeBytes: 237858,
+          '5584a39051ffd914f61746ef1c3dc88fdcbd87e0659f1971d39c86e5e516faaa',
+      sizeBytes: 62794,
     ),
   ];
 }

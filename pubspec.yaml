@@ -11,6 +11,7 @@ workspace:
 - packages/elo_engine
 - packages/domovoi
 - packages/oh_domovoi_client
+- packages/oh_courier
 - apps/Bulwark
 - apps/Domovoi
 - apps/Folio

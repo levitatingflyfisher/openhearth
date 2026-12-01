@@ -1,0 +1,107 @@
+{
+  "@@locale": "en",
+  "appTitle": "OpenHearth Domovoi",
+  "tabModelVault": "Model Vault",
+  "tabCloudAssist": "Cloud Assist",
+  "tabSettings": "Settings",
+  "navVault": "Vault",
+  "navAssist": "Assist",
+  "navSettings": "Settings",
+  "modeOnDeviceOnly": "On-Device Only",
+  "modeCloudAssist": "Cloud Assist",
+  "onDeviceSummary": "Nothing leaves this device. All AI runs locally.",
+  "cloudAssistNotice": "Cloud Assist sends prompts to your chosen AI provider. Auto-redaction masks saved names and number patterns (cards, SSNs, phones, emails), but cannot catch everything.",
+  "idleMemoryGuard": "Idle Memory Guard",
+  "idleMbTag": "{mb} MB idle",
+  "@idleMbTag": {
+    "placeholders": {
+      "mb": {
+        "type": "int"
+      }
+    }
+  },
+  "lruUnloadTag": "{seconds}s LRU unload",
+  "@lruUnloadTag": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "onTrimMemoryReady": "onTrimMemory ready",
+  "unloadNow": "Unload now",
+  "modelZooHeader": "OpenHearth Model Zoo (v0-models)",
+  "statusTraining": "Training",
+  "statusReady": "Ready",
+  "statusNotInstalled": "Not installed",
+  "removeModel": "Remove model",
+  "installModel": "Install model",
+  "alwaysOnDevice": "Always On-Device",
+  "alwaysOnDeviceSummary": "Locked folders and vaults never leave this device.",
+  "zoneLucidaLocked": "Lucida Locked",
+  "zoneFolioVault": "Folio Vault",
+  "zoneBulwarkSecrets": "Bulwark Secrets",
+  "pathAKeyVault": "Path A: Key Vault",
+  "pathBShareBridge": "Path B: Share Bridge",
+  "pathCHomeStove": "Path C: Home Stove",
+  "storedInKeystore": "Stored encrypted in Android Keystore.",
+  "apiKeyLabel": "API key",
+  "cancelAction": "Cancel",
+  "saveKeyAction": "Save key",
+  "keySavedBadge": "{badge} · Key saved",
+  "@keySavedBadge": {
+    "placeholders": {
+      "badge": {
+        "type": "String"
+      }
+    }
+  },
+  "updateAction": "Update",
+  "addKeyAction": "Add key",
+  "removeAction": "Remove",
+  "reviewBeforeSending": "Review Before Sending",
+  "reviewBeforeSendingNotice": "Auto-redaction masks saved names and number patterns (cards, SSNs, phones, emails), but cannot catch everything. Review and trim the outbound text below.",
+  "approveAndShare": "Approve & Share",
+  "approveAndSend": "Approve & Send",
+  "approvedOutboundReady": "Approved outbound text ready ({count} chars).",
+  "@approvedOutboundReady": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "shareBridgeSummary": "$0 API key. Auto-redacts saved names and number patterns before sharing to Claude, ChatGPT, or Gemini, then restores saved names locally.",
+  "textToReviewAndRedact": "Text to review & redact",
+  "reviewAndShare": "Review & Share",
+  "pasteReply": "Paste reply",
+  "restoreNames": "Restore names",
+  "noJsonBlockFound": "No ---OH-JSON--- block found in pasted text.",
+  "portTag": "Port {port}",
+  "@portTag": {
+    "placeholders": {
+      "port": {
+        "type": "int"
+      }
+    }
+  },
+  "pairedStatus": "Paired",
+  "notPairedStatus": "Not paired",
+  "stoveQrOrIp": "Stove QR or IP",
+  "householdPhraseOptional": "Household phrase (optional)",
+  "pairStove": "Pair Stove",
+  "unpairAction": "Unpair",
+  "exactOutboundPreview": "Exact outbound preview",
+  "editOrTrimOutbound": "Edit or trim outbound text",
+  "appearanceTitle": "Appearance",
+  "themeSystem": "System",
+  "themeLight": "Light",
+  "themeDark": "Dark",
+  "familyDictionaryTitle": "Family Dictionary",
+  "familyNamesNotice": "Saved names auto-masked to [PERSON_N] before sending.",
+  "addFamilyNameLabel": "Add family name",
+  "addNameAction": "Add name",
+  "storeAliasesNotice": "Saved store names auto-masked to [STORE_N] before sending.",
+  "addStoreAliasLabel": "Add store alias",
+  "addStoreAction": "Add store"
+}
