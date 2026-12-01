@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +18,7 @@ import '../services/library_storage.dart';
 import '../services/locked_folder_service.dart';
 import '../services/memory_search_service.dart';
 import '../services/punctum_bridge.dart';
+import '../services/video_thumbnail_cache.dart';
 
 const String _kThemePrefKey = 'lucida.theme_mode.v1';
 
@@ -410,20 +413,62 @@ class LucidaState {
 
 /// Primary state controller for OpenHearth Lucida Photo Vault.
 class LucidaNotifier extends Notifier<LucidaState> {
+  Future<void>? _initFuture;
+
   @override
   LucidaState build() {
     Future.microtask(initialize);
     return const LucidaState();
   }
 
-  Future<void> initialize() async {
-    if (state.isInitialized) return;
+  Future<void> initialize() {
+    if (state.isInitialized && state.error == null) {
+      return Future<void>.value();
+    }
+    final existing = _initFuture;
+    if (existing != null) return existing;
+    final future = _runInitialize();
+    _initFuture = future;
+    return future;
+  }
+
+  Future<void> _runInitialize() async {
     try {
       await ref.read(lucidaLibraryServiceProvider).load();
       await ref.read(lucidaLockedFolderServiceProvider).loadStatus();
       _sync(isInitialized: true, clearError: true);
     } catch (e) {
       state = state.copyWith(isInitialized: true, error: e);
+    } finally {
+      _initFuture = null;
+    }
+  }
+
+  /// Called on `AppLifecycleState.paused`, `hidden`, or `detached`.
+  ///
+  /// Cancels in-flight decrypt and video thumbnail queues, zeroizes unlocked
+  /// Private Vault keys/bytes, and clears image caches in O(1) without any
+  /// blocking I/O so returning to the app never freezes.
+  void handleAppBackgrounded() {
+    VideoThumbnailCache.instance.cancelAllPending();
+    final lockedSvc = ref.read(lucidaLockedFolderServiceProvider);
+    if (lockedSvc.isUnlocked ||
+        lockedSvc.pendingDecryptCount > 0 ||
+        lockedSvc.activeDecryptCount > 0) {
+      lockedSvc.lock();
+      _syncLockedFolderOnly(clearError: true);
+    } else {
+      lockedSvc.cancelPendingDecrypts();
+    }
+  }
+
+  /// Called on `AppLifecycleState.resumed`.
+  ///
+  /// Never runs blocking synchronous I/O or full disk scans; simply ensures
+  /// startup initialization completed cleanly if interrupted before finishing.
+  void handleAppResumed() {
+    if (!state.isInitialized || state.error != null) {
+      unawaited(initialize());
     }
   }
 

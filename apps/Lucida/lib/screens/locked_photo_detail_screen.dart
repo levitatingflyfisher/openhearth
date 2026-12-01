@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
@@ -154,6 +153,77 @@ class _LockedPhotoDetailScreenState
         LockedDetailActionResult.deleted(
           asset: removed.entry.asset,
           bytes: removed.bytes,
+        ),
+      );
+    } on Object catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ohFriendlyErrorMessage(e))),
+      );
+    }
+  }
+
+  Future<void> _openFolioHandoff(PhotoAsset asset) async {
+    try {
+      final handoff = await ref
+          .read(lucidaProvider.notifier)
+          .buildFolioVitalExport(asset.id);
+      if (!mounted) return;
+      final jsonText = handoff.toPrettyJson(includeBase64Bytes: false);
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          child: Padding(
+            padding: OhSpacing.insetMd,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'OpenHearth Folio Handoff',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: OhSpacing.xs),
+                  Text(
+                    'Suggested Category: ${handoff.suggestedCategory}',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: OhSpacing.sm),
+                  Container(
+                    padding: OhSpacing.insetSm,
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                      borderRadius: OhRadii.sm,
+                    ),
+                    child: SelectableText(
+                      jsonText,
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(height: OhSpacing.md),
+                  FilledButton.icon(
+                    key: const Key('copy_folio_handoff_button'),
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      await Clipboard.setData(ClipboardData(text: jsonText));
+                      if (!ctx.mounted) return;
+                      Navigator.of(ctx).pop();
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text('Copied Folio handoff')),
+                      );
+                    },
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    icon: const Icon(Icons.copy_outlined),
+                    label: const Text('Copy Handoff'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       );
     } on Object catch (e) {
@@ -444,6 +514,21 @@ class _LockedPhotoDetailScreenState
                             color: Colors.white,
                           ),
                           label: const Text('Info'),
+                        ),
+                        TextButton.icon(
+                          key: const Key('locked_detail_folio_handoff_button'),
+                          onPressed: () => _openFolioHandoff(currentAsset),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          icon: const Icon(
+                            Icons.folder_shared_outlined,
+                            size: 20,
+                            color: Colors.white,
+                          ),
+                          label: const Text('Folio'),
                         ),
                         TextButton.icon(
                           onPressed: () => _unlockToLibrary(currentAsset),

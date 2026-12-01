@@ -6,11 +6,7 @@ import '../state/lucida_providers.dart';
 import '../widgets/photo_thumbnail_card.dart';
 import 'photo_detail_screen.dart';
 
-/// Dedicated Out-of-Sight Archived shelf.
-///
-/// Archived photos stay intact in-place on local or NAS storage (never deleted
-/// and never re-encrypted), while staying out of the main Library grid, default
-/// Search results, Smart Burst Stacks, and "On This Day" Throwbacks.
+/// Dedicated Archived shelf (out of main Photos grid, intact on disk).
 class ArchivedScreen extends ConsumerStatefulWidget {
   const ArchivedScreen({super.key});
 
@@ -59,7 +55,7 @@ class _ArchivedScreenState extends ConsumerState<ArchivedScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Archived (Out of Sight)'),
+        title: const Text('Archived'),
         actions: [
           if (archived.isNotEmpty)
             OhBarActions(
@@ -80,127 +76,79 @@ class _ArchivedScreenState extends ConsumerState<ArchivedScreen> {
           Expanded(
             child: OhPage(
               child: archived.isEmpty
-                  ? ListView(
+                  ? Center(
                       key: const Key('archived_list_view'),
-                      padding: const EdgeInsets.only(
-                        top: OhSpacing.sm,
-                        bottom: OhSpacing.xl,
-                      ),
-                      children: [
-                        Card(
-                          child: Padding(
-                            padding: OhSpacing.insetLg,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.archive_outlined,
-                                  size: 44,
-                                  color: theme.colorScheme.primary,
-                                ),
-                                const SizedBox(height: OhSpacing.sm),
-                                Text(
-                                  'No Archived Photos',
-                                  style: theme.textTheme.titleMedium,
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
-                            ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.archive_outlined,
+                            size: 44,
+                            color: theme.colorScheme.primary,
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: OhSpacing.sm),
+                          Text(
+                            'No Archived Photos',
+                            style: theme.textTheme.titleMedium,
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
                     )
-                  : ListView.builder(
+                  : ListView.separated(
                       key: const Key('archived_list_view'),
                       padding: const EdgeInsets.only(
-                        top: OhSpacing.sm,
+                        top: OhSpacing.xs,
                         bottom: OhSpacing.xl,
                       ),
                       itemCount: archived.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
                       itemBuilder: (ctx, index) {
                         final asset = archived[index];
-                        return Card(
+                        return ListTile(
                           key: Key('archived_card_${asset.id}'),
-                          margin: const EdgeInsets.only(bottom: OhSpacing.sm),
-                          child: Padding(
-                            padding: OhSpacing.insetMd,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                InkWell(
-                                  borderRadius: OhRadii.sm,
-                                  onTap: () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute<void>(
-                                        builder: (_) => PhotoDetailScreen(
-                                          assetId: asset.id,
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        width: 56,
-                                        height: 56,
-                                        child: ClipRRect(
-                                          borderRadius: OhRadii.sm,
-                                          child: PhotoCanvasView(
-                                            asset: asset,
-                                            compact: true,
-                                            blurPreview:
-                                                state.blurPreviewThumbnails,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: OhSpacing.sm),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              asset.displayTitle,
-                                              style:
-                                                  theme.textTheme.titleMedium,
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              '${asset.dayKey}${asset.exif.placeLabel.isNotEmpty ? ' | ${asset.exif.placeLabel}' : ''}',
-                                              style: theme.textTheme.bodySmall,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: OhSpacing.sm),
-                                Wrap(
-                                  spacing: OhSpacing.sm,
-                                  runSpacing: OhSpacing.sm,
-                                  children: [
-                                    FilledButton.tonalIcon(
-                                      key: Key('unarchive_${asset.id}'),
-                                      onPressed: () => _restoreAsset(
-                                        asset.id,
-                                        asset.displayTitle,
-                                      ),
-                                      style: FilledButton.styleFrom(
-                                        minimumSize: const Size(48, 48),
-                                      ),
-                                      icon: const Icon(
-                                        Icons.unarchive_outlined,
-                                      ),
-                                      label: const Text('Restore to Library'),
-                                    ),
-                                  ],
-                                ),
-                              ],
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: OhSpacing.xs,
+                          ),
+                          leading: SizedBox(
+                            width: 52,
+                            height: 52,
+                            child: ClipRRect(
+                              borderRadius: OhRadii.sm,
+                              child: PhotoCanvasView(
+                                asset: asset,
+                                compact: true,
+                                blurPreview: state.blurPreviewThumbnails,
+                              ),
                             ),
                           ),
+                          title: Text(
+                            asset.displayTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            asset.dayKey,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: TextButton(
+                            key: Key('unarchive_${asset.id}'),
+                            onPressed: () =>
+                                _restoreAsset(asset.id, asset.displayTitle),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                            ),
+                            child: const Text('Restore'),
+                          ),
+                          onTap: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    PhotoDetailScreen(assetId: asset.id),
+                              ),
+                            );
+                          },
                         );
                       },
                     ),

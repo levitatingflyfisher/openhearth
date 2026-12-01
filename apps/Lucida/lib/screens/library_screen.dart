@@ -14,6 +14,7 @@ import 'archived_screen.dart';
 import 'locked_folder_screen.dart';
 import 'memory_mutes_screen.dart';
 import 'photo_detail_screen.dart';
+import 'settings_screen.dart';
 
 /// Primary Library destination combining Instagram's crisp 3-column grid,
 /// Apple Photos stepped timeline zoom & burst stacks, Snapchat-style local
@@ -119,9 +120,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  void _openLockedFolder() {
+  void _openSettings() {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const LockedFolderScreen()),
+      MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
     );
   }
 
@@ -302,6 +303,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   label: 'Add',
                   onPressed: _showAddPhotosSheet,
                 ),
+                OhBarAction(
+                  key: const Key('open_settings_button'),
+                  icon: Icons.settings_outlined,
+                  label: 'Settings',
+                  onPressed: _openSettings,
+                ),
                 OhBarOverflow<String>(
                   label: 'More',
                   onSelected: (choice) {
@@ -313,8 +320,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       _openArchived();
                     } else if (choice == 'open_mutes') {
                       _openMemoryMutes();
-                    } else if (choice == 'open_locked') {
-                      _openLockedFolder();
+                    } else if (choice == 'open_settings') {
+                      _openSettings();
                     } else if (choice == 'remove_sample') {
                       _removeExamples();
                     } else if (choice == 'load_sample') {
@@ -343,8 +350,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       child: Text('Memory Mutes'),
                     ),
                     const PopupMenuItem(
-                      value: 'open_locked',
-                      child: Text('Locked'),
+                      value: 'open_settings',
+                      child: Text('Settings'),
                     ),
                     if (state.hasSamplePhotos)
                       const PopupMenuItem(
@@ -368,14 +375,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           Expanded(
             child: !state.isInitialized
                 ? const Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircularProgressIndicator(),
-                        SizedBox(height: OhSpacing.sm),
-                        Text('Opening local photo catalog...'),
-                      ],
-                    ),
+                    child: CircularProgressIndicator(),
                   )
                 : state.error != null
                     ? OhErrorState.fromError(
@@ -594,20 +594,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                           top: OhSpacing.sm,
                                           bottom: OhSpacing.xs,
                                         ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              section.title,
-                                              style:
-                                                  theme.textTheme.titleMedium,
-                                            ),
-                                            Text(
-                                              section.subtitle,
-                                              style: theme.textTheme.bodySmall,
-                                            ),
-                                          ],
+                                        child: Text(
+                                          section.title,
+                                          style: theme.textTheme.titleMedium,
                                         ),
                                       ),
                                     ),
@@ -1068,47 +1057,37 @@ class _AddPhotosSheetState extends ConsumerState<_AddPhotosSheet> {
               const SizedBox(height: OhSpacing.xs),
 
               // Compact Dual-Mode Originals Switcher
-              Card(
+              SegmentedButton<LibraryStorageMode>(
                 key: const Key('import_mode_card'),
-                margin: EdgeInsets.zero,
-                color: scheme.surfaceContainerHighest,
-                child: Padding(
-                  padding: OhSpacing.insetSm,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Wrap(
-                        spacing: OhSpacing.xs,
-                        runSpacing: OhSpacing.xs,
-                        children: [
-                          ChoiceChip(
-                            key: const Key('import_mode_index_in_place'),
-                            selected: state.storageMode ==
-                                LibraryStorageMode.indexInPlace,
-                            label: const Text('Keep in place'),
-                            onSelected: (_) => notifier
-                                .setStorageMode(LibraryStorageMode.indexInPlace),
-                          ),
-                          ChoiceChip(
-                            key: const Key('import_mode_managed_versioned'),
-                            selected: state.storageMode ==
-                                LibraryStorageMode.managedVersioned,
-                            label: const Text('Organize copies'),
-                            onSelected: (_) => notifier.setStorageMode(
-                              LibraryStorageMode.managedVersioned,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: OhSpacing.xs),
-                      Text(
-                        state.storageMode.description,
-                        key: const Key('import_active_mode_badge'),
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment<LibraryStorageMode>(
+                    value: LibraryStorageMode.indexInPlace,
+                    label: Text(
+                      'Keep in place',
+                      key: Key('import_mode_index_in_place'),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
+                  ButtonSegment<LibraryStorageMode>(
+                    value: LibraryStorageMode.managedVersioned,
+                    label: Text(
+                      'Organize copies',
+                      key: Key('import_mode_managed_versioned'),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                selected: {state.storageMode},
+                onSelectionChanged: (selection) {
+                  if (selection.isNotEmpty) {
+                    notifier.setStorageMode(selection.first);
+                  }
+                },
               ),
               const SizedBox(height: OhSpacing.md),
 
@@ -1288,11 +1267,6 @@ class _EmptyLibraryView extends StatelessWidget {
                 ),
                 icon: const Icon(Icons.auto_awesome_outlined, size: 18),
                 label: const Text('Try examples'),
-              ),
-              Text(
-                'Removable in 1 tap',
-                style: theme.textTheme.bodySmall,
-                textAlign: TextAlign.center,
               ),
             ],
           ),

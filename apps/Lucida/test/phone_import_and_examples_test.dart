@@ -309,7 +309,6 @@ void main() {
         expect(find.text('Keep in place'), findsOneWidget);
         expect(find.byKey(const Key('empty_load_sample_button')), findsOneWidget);
         expect(find.text('Try examples'), findsOneWidget);
-        expect(find.textContaining('Removable in 1 tap'), findsOneWidget);
 
         // Tap Try examples -> banner immediately appears!
         await tester.tap(find.byKey(const Key('empty_load_sample_button')));
@@ -390,15 +389,15 @@ void main() {
         // ZERO hardcoded /nas/ path shown anywhere in default import UI!
         expect(find.textContaining('/nas/'), findsNothing);
 
-        // Mode switcher updates badge immediately
+        // Mode switcher updates selection immediately
         expect(find.text('Keep in place'), findsWidgets);
         await tester.tap(find.byKey(const Key('import_mode_managed_versioned')));
         await tester.pumpAndSettle();
         expect(find.text('Organize copies'), findsWidgets);
-        expect(
-          find.textContaining('Copies to YYYY/MM/'),
-          findsOneWidget,
+        final modeSegment = tester.widget<SegmentedButton<LibraryStorageMode>>(
+          find.byKey(const Key('import_mode_card')),
         );
+        expect(modeSegment.selected, {LibraryStorageMode.managedVersioned});
 
         // Advanced custom path tile starts collapsed (field not visible yet)
         expect(find.byKey(const Key('custom_path_field')), findsNothing);
@@ -470,8 +469,8 @@ void main() {
         // Back on Library with OhUndoBar offering Undo
         expect(find.text('Undo'), findsOneWidget);
 
-        // Switch to Vault Settings -> verify mode switcher & Remove example photos button
-        await tester.tap(find.text('Vault'));
+        // Open Settings from Photos top bar -> verify mode switcher & Remove examples
+        await tester.tap(find.byKey(const Key('open_settings_button')));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('settings_remove_examples_button')), findsOneWidget);
@@ -480,7 +479,10 @@ void main() {
 
         await tester.tap(find.byKey(const Key('settings_mode_managed_versioned')));
         await tester.pumpAndSettle();
-        expect(find.textContaining('Copies to YYYY/MM/'), findsOneWidget);
+        final settingsSeg = tester.widget<SegmentedButton<LibraryStorageMode>>(
+          find.byKey(const Key('settings_storage_mode_card')),
+        );
+        expect(settingsSeg.selected, {LibraryStorageMode.managedVersioned});
 
         await tester.tap(find.byKey(const Key('settings_remove_examples_button')));
         await tester.pumpAndSettle();

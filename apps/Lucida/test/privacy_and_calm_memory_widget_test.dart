@@ -68,7 +68,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Archived (Out of Sight)'), findsOneWidget);
+    expect(find.text('Archived'), findsOneWidget);
     expect(find.text(target.displayTitle), findsOneWidget);
 
     // Restore to Library -> shows non-expiring OhUndoBar!
@@ -177,20 +177,11 @@ void main() {
     // Verify passport does NOT appear in Library!
     expect(find.text('Family Passport Scan'), findsNothing);
 
-    // Go to Vault tab and scroll to Locked Folder
+    // Go directly to dedicated Vault tab (clean Private Vault, zero Settings clutter!)
     await tester.tap(find.text('Vault'));
     await tester.pumpAndSettle();
-    final settingsList = find.byKey(const Key('settings_list_view'));
-    await tester.dragUntilVisible(
-      find.byKey(const Key('settings_open_locked_folder')),
-      settingsList,
-      const Offset(0, -180),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
-    await tester.pumpAndSettle();
 
-    expect(find.text('Locked Folder Is Sealed'), findsOneWidget);
+    expect(find.text('Private Vault'), findsOneWidget);
 
     // Enter wrong PIN -> rejected cleanly
     await tester.enterText(
@@ -201,7 +192,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('locked_unlock_error')), findsOneWidget);
 
-    // Enter right PIN -> unlocks and shows locked item
+    // Enter right PIN -> unlocks and shows visual photo tile
     await tester.enterText(
       find.byKey(const Key('locked_unlock_pin_field')),
       '2468',
@@ -209,43 +200,45 @@ void main() {
     await tester.tap(find.byKey(const Key('locked_unlock_submit_button')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Family Passport Scan'), findsOneWidget);
+    expect(find.byKey(Key('locked_photo_tap_${passport.id}')), findsOneWidget);
 
-    // Open Folio Handoff sheet
-    await tester.tap(find.byKey(Key('locked_folio_handoff_${passport.id}')));
+    // Tap photo tile to open full-screen LockedPhotoDetailScreen & Folio Handoff sheet
+    await tester.tap(find.byKey(Key('locked_photo_tap_${passport.id}')));
+    await tester.pumpAndSettle();
+    expect(find.text('Family Passport Scan'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('locked_detail_folio_handoff_button')));
     await tester.pumpAndSettle();
     expect(find.text('OpenHearth Folio Handoff'), findsOneWidget);
     expect(find.textContaining('Suggested Category: identity'), findsOneWidget);
     Navigator.of(tester.element(find.text('OpenHearth Folio Handoff'))).pop();
     await tester.pumpAndSettle();
 
-    // Pop back to Vault Settings -> MUST auto-lock immediately!
-    await tester.pageBack();
+    // Return to Vault grid and switch to Photos tab -> MUST auto-lock immediately!
+    await tester.tap(find.byKey(const Key('locked_lightbox_back_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Photos'));
     await tester.pumpAndSettle();
 
-    // Re-open Locked Folder -> MUST show the Locked Gate again!
-    await tester.dragUntilVisible(
-      find.byKey(const Key('settings_open_locked_folder')),
-      settingsList,
-      const Offset(0, -180),
-    );
+    // Return to Vault tab -> MUST show the Locked Gate again!
+    await tester.tap(find.text('Vault'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
-    await tester.pumpAndSettle();
-    expect(find.text('Locked Folder Is Sealed'), findsOneWidget);
-    expect(find.text('Family Passport Scan'), findsNothing);
+    expect(find.text('Private Vault'), findsOneWidget);
+    expect(find.byKey(Key('locked_photo_tap_${passport.id}')), findsNothing);
 
-    // Unlock again and restore to Library!
+    // Unlock again, open detail, and unlock photo back to Library!
     await tester.enterText(
       find.byKey(const Key('locked_unlock_pin_field')),
       '2468',
     );
     await tester.tap(find.byKey(const Key('locked_unlock_submit_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(Key('locked_restore_${passport.id}')));
+    await tester.tap(find.byKey(Key('locked_photo_tap_${passport.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('locked_detail_unlock_button')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Locked Folder Is Empty'), findsOneWidget);
+    expect(find.text('Vault is empty'), findsOneWidget);
   });
 
   testWidgets('LockedFolderScreen first-time PIN setup validates and unlocks cleanly', (tester) async {
@@ -255,7 +248,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Set Up Your Locked Folder'), findsOneWidget);
+    expect(find.text('Set Vault PIN'), findsOneWidget);
 
     // Too short PIN shows validation error
     await tester.enterText(find.byKey(const Key('locked_setup_pin_field')), '12');
@@ -279,11 +272,11 @@ void main() {
     await tester.tap(find.byKey(const Key('locked_setup_submit_button')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Locked Folder Is Empty'), findsOneWidget);
+    expect(find.text('Vault is empty'), findsOneWidget);
 
-    // Lock Now button locks immediately
+    // Lock button locks immediately
     await tester.tap(find.byKey(const Key('locked_lock_now_button')));
     await tester.pumpAndSettle();
-    expect(find.text('Locked Folder Is Sealed'), findsOneWidget);
+    expect(find.text('Private Vault'), findsOneWidget);
   });
 }

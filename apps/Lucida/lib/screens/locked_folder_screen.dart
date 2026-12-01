@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 
@@ -10,7 +9,7 @@ import '../widgets/memory_reel_player.dart';
 import '../widgets/photo_thumbnail_card.dart';
 import 'locked_photo_detail_screen.dart';
 
-/// Prompts the user to set up or unlock the Locked Folder when moving photos
+/// Prompts the user to set up or unlock the Private Vault when moving photos
 /// into it from Photo Detail or Library multi-select.
 Future<bool> ensureLockedFolderUnlocked(
   BuildContext context,
@@ -103,7 +102,7 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
   Widget build(BuildContext context) {
     final isConfigured = widget.isConfigured;
     return AlertDialog(
-      title: Text(isConfigured ? 'Unlock Folder' : 'Set Locked PIN'),
+      title: Text(isConfigured ? 'Unlock Vault' : 'Set Vault PIN'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -113,7 +112,7 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
               key: const Key('lock_dialog_pin_field'),
               controller: _pinCtrl,
               obscureText: true,
-              decoration: const InputDecoration(labelText: 'PIN or passphrase'),
+              decoration: const InputDecoration(labelText: 'PIN'),
             ),
             if (!isConfigured) ...[
               const SizedBox(height: OhSpacing.sm),
@@ -155,14 +154,17 @@ class _LockedFolderUnlockDialogState extends State<_LockedFolderUnlockDialog> {
 
 enum _LockedSubView { photos, memories }
 
-/// AEAD-encrypted Locked Folder with full unlocked parity (real decrypted photo
-/// grid, pinch-zoom detail editor, search/favorites filter, and parallel
-/// animated Locked Memories) and ZERO Share buttons.
+/// Dedicated AEAD-encrypted Private Photos Vault with full unlocked parity
+/// (3-column visual photo grid, pinch-zoom detail editor, Folio handoff,
+/// search/favorites filter, and animated Private Memories) and ZERO Share
+/// buttons.
 ///
 /// Automatically locks and zeros all in-memory keys and decrypted image bytes
-/// as soon as the user leaves the screen.
+/// whenever the user switches tabs, leaves the screen, or backgrounds the app.
 class LockedFolderScreen extends ConsumerStatefulWidget {
-  const LockedFolderScreen({super.key});
+  const LockedFolderScreen({super.key, this.embeddedInShell = false});
+
+  final bool embeddedInShell;
 
   @override
   ConsumerState<LockedFolderScreen> createState() => _LockedFolderScreenState();
@@ -284,21 +286,6 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     });
   }
 
-  Future<void> _restoreEntry(LockedFolderEntry entry) async {
-    try {
-      await _notifier.restoreFromLockedFolder(entry.asset.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unlocked "${entry.asset.displayTitle}"')),
-      );
-    } on Object catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ohFriendlyErrorMessage(e))),
-      );
-    }
-  }
-
   Future<void> _openLockedDetail(
     String assetId, {
     List<String>? assetIds,
@@ -317,6 +304,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
         SnackBar(content: Text('Unlocked "${result.asset.displayTitle}"')),
       );
     } else {
+      ScaffoldMessenger.of(context).clearSnackBars();
       final deletedAsset = result.asset;
       final deletedBytes = result.bytes;
       _undoController.show(
@@ -369,75 +357,6 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     );
   }
 
-  Future<void> _openFolioHandoff(LockedFolderEntry entry) async {
-    try {
-      final handoff = await _notifier.buildFolioVitalExport(entry.asset.id);
-      if (!mounted) return;
-      final jsonText = handoff.toPrettyJson(includeBase64Bytes: false);
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (ctx) => SafeArea(
-          child: Padding(
-            padding: OhSpacing.insetMd,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'OpenHearth Folio Handoff',
-                    style: Theme.of(ctx).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: OhSpacing.xs),
-                  Text(
-                    'Suggested Category: ${handoff.suggestedCategory}',
-                    style: Theme.of(ctx).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: OhSpacing.sm),
-                  Container(
-                    padding: OhSpacing.insetSm,
-                    decoration: BoxDecoration(
-                      color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
-                      borderRadius: OhRadii.sm,
-                    ),
-                    child: SelectableText(
-                      jsonText,
-                      style: Theme.of(ctx).textTheme.bodySmall,
-                    ),
-                  ),
-                  const SizedBox(height: OhSpacing.md),
-                  FilledButton.icon(
-                    key: const Key('copy_folio_handoff_button'),
-                    onPressed: () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      await Clipboard.setData(ClipboardData(text: jsonText));
-                      if (!ctx.mounted) return;
-                      Navigator.of(ctx).pop();
-                      messenger.showSnackBar(
-                        const SnackBar(content: Text('Copied Folio handoff')),
-                      );
-                    },
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    icon: const Icon(Icons.copy_outlined),
-                    label: const Text('Copy Handoff'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    } on Object catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ohFriendlyErrorMessage(e))),
-      );
-    }
-  }
-
   List<LockedFolderEntry> _filteredEntries(List<LockedFolderEntry> entries) {
     final q = _searchQuery.trim().toLowerCase();
     return entries.where((entry) {
@@ -462,6 +381,41 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
 
+    final scaffold = Scaffold(
+      key: const Key('private_vault_screen'),
+      appBar: AppBar(
+        title: const Text('Vault'),
+        actions: [
+          if (state.lockedFolderUnlocked)
+            OhBarActions(
+              children: [
+                OhBarAction(
+                  key: const Key('locked_new_reel_button'),
+                  icon: Icons.movie_creation_outlined,
+                  label: 'New Reel',
+                  onPressed: state.lockedEntries.isEmpty
+                      ? null
+                      : () => _createLockedReel(state),
+                ),
+                OhBarAction(
+                  key: const Key('locked_lock_now_button'),
+                  icon: Icons.lock_outline,
+                  label: 'Lock',
+                  onPressed: _lockNow,
+                ),
+              ],
+            ),
+        ],
+      ),
+      body: !state.lockedFolderUnlocked
+          ? _buildLockedGate(context, state, theme, roles)
+          : _buildUnlockedView(context, state, theme, roles),
+    );
+
+    if (widget.embeddedInShell) {
+      return scaffold;
+    }
+
     return PopScope(
       onPopInvokedWithResult: (_, _) {
         if (_lockedService.isUnlocked) {
@@ -469,35 +423,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
           _notifier.lockLockedFolder();
         }
       },
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(state.lockedFolderUnlocked ? 'Locked' : 'Locked Folder'),
-          actions: [
-            if (state.lockedFolderUnlocked)
-              OhBarActions(
-                children: [
-                  OhBarAction(
-                    key: const Key('locked_new_reel_button'),
-                    icon: Icons.movie_creation_outlined,
-                    label: 'New Reel',
-                    onPressed: state.lockedEntries.isEmpty
-                        ? null
-                        : () => _createLockedReel(state),
-                  ),
-                  OhBarAction(
-                    key: const Key('locked_lock_now_button'),
-                    icon: Icons.lock_outline,
-                    label: 'Lock',
-                    onPressed: _lockNow,
-                  ),
-                ],
-              ),
-          ],
-        ),
-        body: !state.lockedFolderUnlocked
-            ? _buildLockedGate(context, state, theme, roles)
-            : _buildUnlockedView(context, state, theme, roles),
-      ),
+      child: scaffold,
     );
   }
 
@@ -512,100 +438,87 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
       child: ListView(
         key: const Key('locked_gate_list_view'),
         padding: const EdgeInsets.only(
-          top: OhSpacing.md,
+          top: OhSpacing.xl,
           bottom: OhSpacing.xl,
         ),
         children: [
-          Card(
-            child: Padding(
-              padding: OhSpacing.insetLg,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Icon(
-                    configured
-                        ? Icons.lock_outline
-                        : Icons.enhanced_encryption_outlined,
-                    size: 44,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(height: OhSpacing.sm),
-                  Text(
-                    configured
-                        ? 'Locked Folder Is Sealed'
-                        : 'Set Up Your Locked Folder',
-                    style: theme.textTheme.headlineSmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: OhSpacing.xs),
-                  Text(
-                    configured
-                        ? '${state.lockedFolderCount} encrypted '
-                            '${state.lockedFolderCount == 1 ? 'item' : 'items'}'
-                        : '4+ character local PIN',
-                    style: theme.textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: OhSpacing.md),
-                  TextField(
-                    key: Key(
-                      configured
-                          ? 'locked_unlock_pin_field'
-                          : 'locked_setup_pin_field',
-                    ),
-                    controller: _pinCtrl,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: configured ? 'PIN' : 'Create PIN',
-                    ),
-                    onSubmitted: (_) =>
-                        configured ? _handleUnlock() : _handleSetup(),
-                  ),
-                  if (!configured) ...[
-                    const SizedBox(height: OhSpacing.sm),
-                    TextField(
-                      key: const Key('locked_setup_confirm_field'),
-                      controller: _confirmCtrl,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Confirm PIN',
-                      ),
-                      onSubmitted: (_) => _handleSetup(),
-                    ),
-                  ],
-                  if (_errorText != null) ...[
-                    const SizedBox(height: OhSpacing.sm),
-                    Text(
-                      _errorText!,
-                      key: const Key('locked_unlock_error'),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: roles.urgency,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: OhSpacing.md),
-                  FilledButton.icon(
-                    key: Key(
-                      configured
-                          ? 'locked_unlock_submit_button'
-                          : 'locked_setup_submit_button',
-                    ),
-                    onPressed: _busy
-                        ? null
-                        : (configured ? _handleUnlock : _handleSetup),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    icon: Icon(
-                      configured
-                          ? Icons.lock_open_outlined
-                          : Icons.shield_outlined,
-                    ),
-                    label: Text(configured ? 'Unlock' : 'Set PIN'),
-                  ),
-                ],
+          Icon(
+            configured
+                ? Icons.lock_outline
+                : Icons.enhanced_encryption_outlined,
+            size: 44,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(height: OhSpacing.sm),
+          Text(
+            configured ? 'Private Vault' : 'Set Vault PIN',
+            style: theme.textTheme.headlineSmall,
+            textAlign: TextAlign.center,
+          ),
+          if (configured && state.lockedFolderCount > 0) ...[
+            const SizedBox(height: OhSpacing.xs),
+            Text(
+              '${state.lockedFolderCount} '
+              '${state.lockedFolderCount == 1 ? 'item' : 'items'}',
+              style: theme.textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ],
+          const SizedBox(height: OhSpacing.lg),
+          TextField(
+            key: Key(
+              configured
+                  ? 'locked_unlock_pin_field'
+                  : 'locked_setup_pin_field',
+            ),
+            controller: _pinCtrl,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: configured ? 'PIN' : 'Create PIN',
+            ),
+            onSubmitted: (_) => configured ? _handleUnlock() : _handleSetup(),
+          ),
+          if (!configured) ...[
+            const SizedBox(height: OhSpacing.sm),
+            TextField(
+              key: const Key('locked_setup_confirm_field'),
+              controller: _confirmCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Confirm PIN',
+              ),
+              onSubmitted: (_) => _handleSetup(),
+            ),
+          ],
+          if (_errorText != null) ...[
+            const SizedBox(height: OhSpacing.sm),
+            Text(
+              _errorText!,
+              key: const Key('locked_unlock_error'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: roles.urgency,
               ),
             ),
+          ],
+          const SizedBox(height: OhSpacing.md),
+          FilledButton.icon(
+            key: Key(
+              configured
+                  ? 'locked_unlock_submit_button'
+                  : 'locked_setup_submit_button',
+            ),
+            onPressed: _busy
+                ? null
+                : (configured ? _handleUnlock : _handleSetup),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(48, 48),
+            ),
+            icon: Icon(
+              configured
+                  ? Icons.lock_open_outlined
+                  : Icons.shield_outlined,
+            ),
+            label: Text(configured ? 'Unlock' : 'Set PIN'),
           ),
         ],
       ),
@@ -629,6 +542,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
           child: OhPage(
             child: CustomScrollView(
               key: const Key('locked_unlocked_list_view'),
+              cacheExtent: 100,
               slivers: [
                 SliverToBoxAdapter(
                   child: Padding(
@@ -636,64 +550,63 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                       top: OhSpacing.xs,
                       bottom: OhSpacing.sm,
                     ),
-                    child: Wrap(
-                      spacing: OhSpacing.xs,
-                      runSpacing: OhSpacing.xs,
-                      children: [
-                        ChoiceChip(
-                          key: const Key('locked_tab_photos'),
-                          selected: _subView == _LockedSubView.photos,
-                          avatar: const Icon(
-                            Icons.photo_library_outlined,
-                            size: 16,
+                    child: SegmentedButton<_LockedSubView>(
+                      showSelectedIcon: false,
+                      segments: [
+                        ButtonSegment<_LockedSubView>(
+                          value: _LockedSubView.photos,
+                          label: Text(
+                            'Photos (${entries.length})',
+                            key: const Key('locked_tab_photos'),
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          label: Text('Photos (${entries.length})'),
-                          onSelected: (_) =>
-                              setState(() => _subView = _LockedSubView.photos),
                         ),
-                        ChoiceChip(
-                          key: const Key('locked_tab_memories'),
-                          selected: _subView == _LockedSubView.memories,
-                          avatar: const Icon(
-                            Icons.auto_stories_outlined,
-                            size: 16,
-                          ),
-                          label: Text('Memories (${reels.length})'),
-                          onSelected: (_) => setState(
-                            () => _subView = _LockedSubView.memories,
+                        ButtonSegment<_LockedSubView>(
+                          value: _LockedSubView.memories,
+                          label: Text(
+                            'Memories (${reels.length})',
+                            key: const Key('locked_tab_memories'),
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       ],
+                      selected: {_subView},
+                      onSelectionChanged: (sel) {
+                        if (sel.isNotEmpty) {
+                          setState(() => _subView = sel.first);
+                        }
+                      },
                     ),
                   ),
                 ),
 
                 if (entries.isEmpty)
-                  SliverToBoxAdapter(
-                    child: Card(
-                      child: Padding(
-                        padding: OhSpacing.insetLg,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.lock_outline,
-                              size: 44,
-                              color: theme.colorScheme.primary,
-                            ),
-                            const SizedBox(height: OhSpacing.sm),
-                            Text(
-                              'Locked Folder Is Empty',
-                              style: theme.textTheme.titleMedium,
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.lock_outline,
+                            size: 44,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(height: OhSpacing.sm),
+                          Text(
+                            'Vault is empty',
+                            style: theme.textTheme.titleMedium,
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
                       ),
                     ),
                   )
                 else if (_subView == _LockedSubView.photos) ...[
-                  // Parallel search & favorites filter strictly inside Locked Vault
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.only(bottom: OhSpacing.sm),
@@ -705,12 +618,12 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                               controller: _searchCtrl,
                               decoration: InputDecoration(
                                 isDense: true,
-                                hintText: 'Search locked',
+                                hintText: 'Search vault',
                                 prefixIcon: const Icon(Icons.search, size: 20),
                                 suffixIcon: _searchQuery.isEmpty
                                     ? null
                                     : IconButton(
-                                        tooltip: 'Clear locked search',
+                                        tooltip: 'Clear vault search',
                                         onPressed: () {
                                           _searchCtrl.clear();
                                           setState(() => _searchQuery = '');
@@ -749,7 +662,7 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                         ),
                         child: Center(
                           child: Text(
-                            'No matching locked photos',
+                            'No matching photos',
                             style: theme.textTheme.bodyMedium,
                           ),
                         ),
@@ -760,112 +673,88 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                       key: const Key('locked_photos_grid'),
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                        childAspectRatio: 0.82,
+                        crossAxisCount: 3,
+                        mainAxisSpacing: 3,
+                        crossAxisSpacing: 3,
+                        childAspectRatio: 1.0,
                       ),
                       delegate: SliverChildBuilderDelegate(
                         (ctx, i) {
                           final entry = filtered[i];
                           final asset = entry.asset;
-                          return Card(
-                            key: Key('locked_entry_card_${asset.id}'),
-                            clipBehavior: Clip.antiAlias,
-                            margin: EdgeInsets.zero,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  child: InkWell(
-                                    key: Key('locked_photo_tap_${asset.id}'),
-                                    onTap: () => _openLockedDetail(
-                                      asset.id,
-                                      assetIds: [
-                                        for (final item in filtered)
-                                          item.asset.id,
-                                      ],
+                          return Semantics(
+                            button: true,
+                            label: asset.displayTitle,
+                            child: Material(
+                              key: Key('locked_entry_card_${asset.id}'),
+                              clipBehavior: Clip.antiAlias,
+                              borderRadius: OhRadii.sm,
+                              child: InkWell(
+                                key: Key('locked_photo_tap_${asset.id}'),
+                                onTap: () => _openLockedDetail(
+                                  asset.id,
+                                  assetIds: [
+                                    for (final item in filtered) item.asset.id,
+                                  ],
+                                ),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    LazyLockedPhotoView(
+                                      lockedService: _lockedService,
+                                      entry: entry,
+                                      compact: true,
+                                      showDateStampOverlay: false,
+                                      blurPreview: blurPreviews,
                                     ),
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        LazyLockedPhotoView(
-                                          lockedService: _lockedService,
-                                          entry: entry,
-                                          compact: true,
-                                          showDateStampOverlay: false,
-                                          blurPreview: blurPreviews,
-                                        ),
-                                        if (asset.isFavorite)
-                                          Positioned(
-                                            top: 6,
-                                            right: 6,
-                                            child: Container(
-                                              padding: const EdgeInsets.all(4),
-                                              decoration: BoxDecoration(
-                                                color: Colors.black.withValues(
-                                                  alpha: 0.65,
-                                                ),
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                              ),
-                                              child: const Icon(
-                                                Icons.favorite,
-                                                size: 14,
-                                                color: Colors.white,
-                                              ),
+                                    if (asset.isVideo)
+                                      Positioned(
+                                        top: 4,
+                                        right: 4,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 5,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.72),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            asset.formattedDuration,
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 10,
                                             ),
                                           ),
-                                      ],
-                                    ),
-                                  ),
+                                        ),
+                                      ),
+                                    if (asset.isFavorite)
+                                      Positioned(
+                                        bottom: 4,
+                                        left: 4,
+                                        child: Container(
+                                          padding: const EdgeInsets.all(3),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.65),
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                          ),
+                                          child: const Icon(
+                                            Icons.favorite,
+                                            size: 13,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
-                                Padding(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(8, 4, 4, 2),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          asset.displayTitle,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.labelMedium,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        key: Key('locked_restore_${asset.id}'),
-                                        tooltip: 'Unlock to Photos',
-                                        constraints: const BoxConstraints(
-                                          minWidth: 48,
-                                          minHeight: 48,
-                                        ),
-                                        onPressed: () => _restoreEntry(entry),
-                                        icon: const Icon(
-                                          Icons.lock_open_outlined,
-                                          size: 18,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        key: Key(
-                                          'locked_folio_handoff_${asset.id}',
-                                        ),
-                                        tooltip: 'Folio Handoff',
-                                        constraints: const BoxConstraints(
-                                          minWidth: 48,
-                                          minHeight: 48,
-                                        ),
-                                        onPressed: () =>
-                                            _openFolioHandoff(entry),
-                                        icon: const Icon(
-                                          Icons.folder_shared_outlined,
-                                          size: 18,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
                           );
                         },
@@ -873,35 +762,33 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
                       ),
                     ),
                 ] else ...[
-                  // Locked Memories: parallel auto + custom short animated reels
                   if (reels.isEmpty && state.dismissedLockedReelIds.isNotEmpty)
                     SliverToBoxAdapter(
-                      child: Card(
-                        child: Padding(
-                          padding: OhSpacing.insetMd,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'No locked memories shown',
-                                style: theme.textTheme.titleSmall,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: OhSpacing.md,
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              'No memories shown',
+                              style: theme.textTheme.titleSmall,
+                            ),
+                            const SizedBox(height: OhSpacing.xs),
+                            OutlinedButton.icon(
+                              key: const Key(
+                                'restore_dismissed_locked_reels_button',
                               ),
-                              const SizedBox(height: OhSpacing.xs),
-                              OutlinedButton.icon(
-                                key: const Key(
-                                  'restore_dismissed_locked_reels_button',
-                                ),
-                                onPressed: _notifier.restoreDismissedLockedReels,
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(48, 48),
-                                ),
-                                icon: const Icon(Icons.restore),
-                                label: Text(
-                                  'Restore dismissed memories (${state.dismissedLockedReelIds.length})',
-                                ),
+                              onPressed: _notifier.restoreDismissedLockedReels,
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(48, 48),
                               ),
-                            ],
-                          ),
+                              icon: const Icon(Icons.restore),
+                              label: Text(
+                                'Restore (${state.dismissedLockedReelIds.length})',
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -1042,28 +929,6 @@ class _LockedFolderScreenState extends ConsumerState<LockedFolderScreen> {
           ),
         ),
         OhUndoBar(controller: _undoController),
-        Material(
-          color: theme.colorScheme.surfaceContainerHigh,
-          elevation: 4,
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: OhSpacing.insetSm,
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  key: const Key('locked_bottom_lock_now_button'),
-                  onPressed: _lockNow,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                  icon: const Icon(Icons.lock_outline),
-                  label: const Text('Lock Now'),
-                ),
-              ),
-            ),
-          ),
-        ),
       ],
     );
   }

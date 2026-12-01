@@ -135,56 +135,58 @@ void main() {
     expect(find.textContaining('EXIF & GPS Stripped:'), findsOneWidget);
   });
 
-  testWidgets('Search & DAM integrity audit and Vault settings toggles work', (tester) async {
+  testWidgets('Search stays focused on discovery and Settings exposes integrity audit & toggles', (tester) async {
     final storage = await buildSeededStorage();
     await tester.pumpWidget(wrapApp(storage));
     await tester.pumpAndSettle();
 
-    // Switch to Search
+    // Switch to Search: clean Smart Albums with numeric counts, zero mixed utilities
     await tester.tap(find.text('Search'));
     await tester.pumpAndSettle();
+    expect(find.text('Smart Albums'), findsOneWidget);
+    expect(find.byKey(const Key('run_integrity_audit_button')), findsNothing);
+    expect(find.byKey(const Key('search_open_locked_folder')), findsNothing);
 
-    // Singular grammar and plain-English smart album subtitle checks
-    expect(find.textContaining('1 match |'), findsWidgets);
-    expect(find.textContaining('1 matches'), findsNothing);
+    // Return to Photos and open Settings from top bar
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
 
-    final searchList = find.byKey(const Key('search_dam_list'));
+    final settingsList = find.byKey(const Key('settings_list_view'));
+    expect(find.text('Settings'), findsOneWidget);
+
+    await tester.dragUntilVisible(
+      find.byKey(const Key('offline_ml_toggle')),
+      settingsList,
+      const Offset(0, -150),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('On-device search'), findsOneWidget);
+    expect(find.byKey(const Key('offline_ml_toggle')), findsOneWidget);
+
     await tester.dragUntilVisible(
       find.byKey(const Key('run_integrity_audit_button')),
-      searchList,
-      const Offset(0, -250),
+      settingsList,
+      const Offset(0, -150),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('run_integrity_audit_button')));
     await tester.pumpAndSettle();
-
     expect(find.textContaining('Integrity sweep complete:'), findsOneWidget);
 
-    // Switch to Vault Settings
-    await tester.tap(find.text('Vault'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Private Local Photo Vault'), findsOneWidget);
-    await tester.dragUntilVisible(
-      find.byKey(const Key('offline_ml_toggle')),
-      find.byKey(const Key('settings_list_view')),
-      const Offset(0, -150),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('On-device face & text search'), findsOneWidget);
-    expect(find.byKey(const Key('offline_ml_toggle')), findsOneWidget);
     await tester.dragUntilVisible(
       find.byKey(const Key('punctum_bridge_toggle')),
-      find.byKey(const Key('settings_list_view')),
+      settingsList,
       const Offset(0, -150),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Punctum Temporis Day Link'), findsOneWidget);
+    expect(find.text('Punctum Temporis'), findsOneWidget);
     expect(find.byKey(const Key('punctum_bridge_toggle')), findsOneWidget);
 
     await tester.dragUntilVisible(
       find.text('Encrypted Catalog & Edits Backup (.ohbk)'),
-      find.byKey(const Key('settings_list_view')),
+      settingsList,
       const Offset(0, -200),
     );
     await tester.pumpAndSettle();

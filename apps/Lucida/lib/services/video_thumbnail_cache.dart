@@ -5,7 +5,59 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// LRU-bounded in-memory cache of extracted video key-frame JPEG thumbnails.
+/// Cancellable handle for a queued video key-frame extraction.
+class VideoThumbTask {
+  VideoThumbTask({
+    required this.future,
+    required VoidCallback onCancel,
+  }) : _onCancel = onCancel;
+
+  final Future<Uint8List?> future;
+  final VoidCallback _onCancel;
+  bool _cancelled = false;
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _onCancel();
+  }
+}
+
+class _VideoThumbJob {
+  _VideoThumbJob({
+    required this.key,
+    required this.sourcePath,
+    required this.videoBytes,
+    required this.maxWidth,
+    required this.isLocked,
+    required this.epoch,
+  });
+
+  final String key;
+  final String? sourcePath;
+  final Uint8List? videoBytes;
+  final int maxWidth;
+  final bool isLocked;
+  final int epoch;
+  final Completer<Uint8List?> completer = Completer<Uint8List?>();
+  int activeWaiters = 0;
+  bool started = false;
+  bool completed = false;
+
+  void completeSafe(Uint8List? value) {
+    if (completed) return;
+    completed = true;
+    if (!completer.isCompleted) {
+      completer.complete(value);
+    }
+  }
+}
+
+/// LRU-bounded in-memory cache of extracted video key-frame JPEG thumbnails
+/// with bounded concurrency, LIFO viewport priority, and off-screen
+/// cancellation.
 ///
 /// Uses Lucida's zero-dependency Android `MediaMetadataRetriever` bridge on
 /// `com.openhearth.lucida/video_texture` (`extractVideoKeyFrame`), executing
@@ -23,13 +75,37 @@ class VideoThumbnailCache {
 
   static const int maxEntries = 64;
   static const int maxTotalBytes = 16 * 1024 * 1024; // 16 MiB
+  static const int maxConcurrentExtractions = 2;
 
   final LinkedHashMap<String, _CachedThumb> _cache =
       LinkedHashMap<String, _CachedThumb>();
-  final Map<String, Future<Uint8List?>> _inFlight =
-      <String, Future<Uint8List?>>{};
+  final Map<String, _VideoThumbJob> _inFlight = <String, _VideoThumbJob>{};
+  final List<_VideoThumbJob> _pendingQueue = <_VideoThumbJob>[];
+  int _activeCount = 0;
+  int _peakConcurrent = 0;
+  int _cancelledCount = 0;
+  bool _pumpScheduled = false;
   int _totalBytes = 0;
   int _lockedEpoch = 0;
+  int _globalEpoch = 0;
+
+  @visibleForTesting
+  Future<Uint8List?> Function({
+    String? sourcePath,
+    Uint8List? videoBytes,
+    required int maxWidth,
+  })? extractorOverrideForTest;
+
+  int get activeExtractionCount => _activeCount;
+  int get pendingExtractionCount => _pendingQueue.length;
+  int get peakConcurrentExtractions => _peakConcurrent;
+  int get cancelledExtractionCount => _cancelledCount;
+
+  @visibleForTesting
+  void resetMetrics() {
+    _peakConcurrent = _activeCount;
+    _cancelledCount = 0;
+  }
 
   static String _cacheKey(String assetId, int maxWidth, bool isLocked) =>
       '${isLocked ? 'L' : 'O'}:$assetId:$maxWidth';
@@ -47,6 +123,80 @@ class VideoThumbnailCache {
     return entry.bytes;
   }
 
+  /// Requests a cancellable key-frame JPEG extraction with bounded concurrency
+  /// and LIFO viewport priority.
+  VideoThumbTask requestKeyFrame({
+    required String assetId,
+    String? sourcePath,
+    Uint8List? videoBytes,
+    int maxWidth = 320,
+    bool isLocked = false,
+  }) {
+    final cached = peek(assetId, maxWidth: maxWidth, isLocked: isLocked);
+    if (cached != null) {
+      return VideoThumbTask(
+        future: Future<Uint8List?>.value(cached),
+        onCancel: () {},
+      );
+    }
+
+    if (extractorOverrideForTest == null && (kIsWeb || !Platform.isAndroid)) {
+      return VideoThumbTask(
+        future: Future<Uint8List?>.value(null),
+        onCancel: () {},
+      );
+    }
+    if ((videoBytes == null || videoBytes.isEmpty) &&
+        (sourcePath == null || sourcePath.isEmpty)) {
+      return VideoThumbTask(
+        future: Future<Uint8List?>.value(null),
+        onCancel: () {},
+      );
+    }
+
+    final key = _cacheKey(assetId, maxWidth, isLocked);
+    final epoch = isLocked ? _lockedEpoch : _globalEpoch;
+    var job = _inFlight[key];
+    if (job != null && !job.completed && job.epoch == epoch) {
+      job.activeWaiters++;
+      if (!job.started) {
+        _pendingQueue.remove(job);
+        _pendingQueue.add(job);
+      }
+    } else {
+      job = _VideoThumbJob(
+        key: key,
+        sourcePath: videoBytes == null ? sourcePath : null,
+        videoBytes: videoBytes,
+        maxWidth: maxWidth,
+        isLocked: isLocked,
+        epoch: epoch,
+      )..activeWaiters = 1;
+      _inFlight[key] = job;
+      _pendingQueue.add(job);
+      _schedulePump();
+    }
+
+    final capturedJob = job;
+    return VideoThumbTask(
+      future: capturedJob.completer.future,
+      onCancel: () {
+        if (capturedJob.completed) return;
+        if (capturedJob.activeWaiters > 0) {
+          capturedJob.activeWaiters--;
+        }
+        if (capturedJob.activeWaiters == 0 && !capturedJob.started) {
+          _pendingQueue.remove(capturedJob);
+          if (identical(_inFlight[key], capturedJob)) {
+            _inFlight.remove(key);
+          }
+          _cancelledCount++;
+          capturedJob.completeSafe(null);
+        }
+      },
+    );
+  }
+
   /// Extracts (or returns cached) a key-frame JPEG for a local or decrypted
   /// video asset. Deduplicates concurrent requests per key.
   Future<Uint8List?> getKeyFrame({
@@ -55,43 +205,78 @@ class VideoThumbnailCache {
     Uint8List? videoBytes,
     int maxWidth = 320,
     bool isLocked = false,
-  }) async {
-    final cached = peek(assetId, maxWidth: maxWidth, isLocked: isLocked);
-    if (cached != null) return cached;
-
-    if (kIsWeb || !Platform.isAndroid) {
-      return null;
-    }
-    if ((videoBytes == null || videoBytes.isEmpty) &&
-        (sourcePath == null || sourcePath.isEmpty)) {
-      return null;
-    }
-
-    final key = _cacheKey(assetId, maxWidth, isLocked);
-    final existing = _inFlight[key];
-    if (existing != null) return existing;
-
-    final epoch = isLocked ? _lockedEpoch : 0;
-    final future = _extractNative(
-      sourcePath: videoBytes == null ? sourcePath : null,
+  }) {
+    return requestKeyFrame(
+      assetId: assetId,
+      sourcePath: sourcePath,
       videoBytes: videoBytes,
       maxWidth: maxWidth,
-    ).then((bytes) {
-      _inFlight.remove(key);
-      if (bytes == null || bytes.isEmpty) return null;
-      if (isLocked && epoch != _lockedEpoch) {
-        _zeroize(bytes);
-        return null;
-      }
-      _put(key, bytes, isLocked: isLocked);
-      return bytes;
-    }).catchError((Object _) {
-      _inFlight.remove(key);
-      return null;
-    });
+      isLocked: isLocked,
+    ).future;
+  }
 
-    _inFlight[key] = future;
-    return future;
+  void _schedulePump() {
+    if (_pumpScheduled) return;
+    _pumpScheduled = true;
+    scheduleMicrotask(() {
+      _pumpScheduled = false;
+      _pumpQueue();
+    });
+  }
+
+  void _pumpQueue() {
+    while (_activeCount < maxConcurrentExtractions && _pendingQueue.isNotEmpty) {
+      final job = _pendingQueue.removeLast();
+      if (job.completed) continue;
+      final currentEpoch = job.isLocked ? _lockedEpoch : _globalEpoch;
+      if (job.activeWaiters <= 0 || job.epoch != currentEpoch) {
+        if (identical(_inFlight[job.key], job)) {
+          _inFlight.remove(job.key);
+        }
+        if (job.activeWaiters <= 0) {
+          _cancelledCount++;
+        }
+        job.completeSafe(null);
+        continue;
+      }
+
+      job.started = true;
+      _activeCount++;
+      if (_activeCount > _peakConcurrent) {
+        _peakConcurrent = _activeCount;
+      }
+      unawaited(_runJob(job));
+    }
+  }
+
+  Future<void> _runJob(_VideoThumbJob job) async {
+    try {
+      final bytes = await _extractNative(
+        sourcePath: job.sourcePath,
+        videoBytes: job.videoBytes,
+        maxWidth: job.maxWidth,
+      );
+      final currentEpoch = job.isLocked ? _lockedEpoch : _globalEpoch;
+      if (bytes == null || bytes.isEmpty) {
+        job.completeSafe(null);
+        return;
+      }
+      if (job.epoch != currentEpoch) {
+        if (job.isLocked) _zeroize(bytes);
+        job.completeSafe(null);
+        return;
+      }
+      _put(job.key, bytes, isLocked: job.isLocked);
+      job.completeSafe(job.activeWaiters > 0 ? bytes : null);
+    } on Object {
+      job.completeSafe(null);
+    } finally {
+      if (identical(_inFlight[job.key], job)) {
+        _inFlight.remove(job.key);
+      }
+      _activeCount--;
+      _pumpQueue();
+    }
   }
 
   Future<Uint8List?> _extractNative({
@@ -99,6 +284,14 @@ class VideoThumbnailCache {
     Uint8List? videoBytes,
     required int maxWidth,
   }) async {
+    final override = extractorOverrideForTest;
+    if (override != null) {
+      return override(
+        sourcePath: sourcePath,
+        videoBytes: videoBytes,
+        maxWidth: maxWidth,
+      );
+    }
     try {
       return await _channel.invokeMethod<Uint8List>(
         'extractVideoKeyFrame',
@@ -153,6 +346,22 @@ class VideoThumbnailCache {
     _totalBytes += bytes.length;
   }
 
+  /// Cancels all queued video key-frame extractions cleanly (called on
+  /// background/pause so in-flight work never piles up across app resume).
+  void cancelAllPending() {
+    _globalEpoch++;
+    final queued = List<_VideoThumbJob>.from(_pendingQueue);
+    _pendingQueue.clear();
+    for (final job in queued) {
+      _cancelledCount++;
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+      if (identical(_inFlight[job.key], job)) {
+        _inFlight.remove(job.key);
+      }
+    }
+  }
+
   /// Immediately zeroizes and evicts all locked-vault video key-frame
   /// thumbnails and invalidates any in-flight locked extractions.
   void evictLockedEntries() {
@@ -168,17 +377,43 @@ class VideoThumbnailCache {
         _zeroize(removed.bytes);
       }
     }
-    _inFlight.removeWhere((k, _) => k.startsWith('L:'));
+    _pendingQueue.removeWhere((job) {
+      if (!job.isLocked) return false;
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+      return true;
+    });
+    final lockedInFlight = <String>[
+      for (final entry in _inFlight.entries)
+        if (entry.value.isLocked) entry.key,
+    ];
+    for (final key in lockedInFlight) {
+      final job = _inFlight.remove(key);
+      job?.activeWaiters = 0;
+      job?.completeSafe(null);
+    }
   }
 
   /// Clears the entire video thumbnail cache (for tests or memory pressure).
   void clearAll() {
     _lockedEpoch++;
+    _globalEpoch++;
     for (final entry in _cache.values) {
       if (entry.isLocked) _zeroize(entry.bytes);
     }
     _cache.clear();
+    final queued = List<_VideoThumbJob>.from(_pendingQueue);
+    _pendingQueue.clear();
+    for (final job in queued) {
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+    }
+    final active = List<_VideoThumbJob>.from(_inFlight.values);
     _inFlight.clear();
+    for (final job in active) {
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+    }
     _totalBytes = 0;
   }
 

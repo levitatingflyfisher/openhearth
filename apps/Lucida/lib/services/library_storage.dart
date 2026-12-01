@@ -60,7 +60,14 @@ class FileLucidaStorage implements LucidaStorageBackend {
   Future<Directory>? _cachedLockedDirFuture;
 
   Future<Directory> _rootDir() {
-    return _cachedRootDirFuture ??= _resolveRootDir();
+    final existing = _cachedRootDirFuture;
+    if (existing != null) return existing;
+    final future = _resolveRootDir().catchError((Object err, StackTrace st) {
+      _cachedRootDirFuture = null;
+      Error.throwWithStackTrace(err, st);
+    });
+    _cachedRootDirFuture = future;
+    return future;
   }
 
   Future<Directory> _resolveRootDir() async {
@@ -79,7 +86,14 @@ class FileLucidaStorage implements LucidaStorageBackend {
   }
 
   Future<Directory> _lockedDir() {
-    return _cachedLockedDirFuture ??= _resolveLockedDir();
+    final existing = _cachedLockedDirFuture;
+    if (existing != null) return existing;
+    final future = _resolveLockedDir().catchError((Object err, StackTrace st) {
+      _cachedLockedDirFuture = null;
+      Error.throwWithStackTrace(err, st);
+    });
+    _cachedLockedDirFuture = future;
+    return future;
   }
 
   Future<Directory> _resolveLockedDir() async {

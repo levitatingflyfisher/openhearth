@@ -635,8 +635,8 @@ void main() {
         expect(find.byKey(Key('blurred_preview_${openPhoto.id}')), findsNothing);
         expect(find.byKey(Key('blurred_preview_${openVideo.id}')), findsNothing);
 
-        // Open Vault Settings and enable Blurred preview thumbnails.
-        await tester.tap(find.text('Vault'));
+        // Open Settings from Photos AppBar and enable Blurred previews.
+        await tester.tap(find.byKey(const Key('open_settings_button')));
         await tester.pumpAndSettle();
         final settingsList = find.byKey(const Key('settings_list_view'));
         await tester.dragUntilVisible(
@@ -653,12 +653,16 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.text('Blurred previews in photo & video grids until opened'),
-          findsOneWidget,
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const Key('settings_thumbnail_preview_blur_toggle')),
+              )
+              .value,
+          isTrue,
         );
 
         // Return to Photos grid -> BOTH photo and video thumbnails are blurred!
-        await tester.tap(find.text('Photos'));
+        await tester.pageBack();
         await tester.pumpAndSettle();
         expect(find.byKey(Key('blurred_preview_${openPhoto.id}')), findsOneWidget);
         expect(find.byKey(Key('blurred_preview_${openVideo.id}')), findsOneWidget);
@@ -677,19 +681,8 @@ void main() {
         await tester.tap(find.byKey(const Key('lightbox_back_button')));
         await tester.pumpAndSettle();
 
-        // Verify Locked Folder grid ALSO respects Blurred preview thumbnails!
+        // Verify dedicated Private Vault tab ALSO respects Blurred previews!
         await tester.tap(find.text('Vault'));
-        await tester.pumpAndSettle();
-        await tester.dragUntilVisible(
-          find.byKey(const Key('settings_open_locked_folder')),
-          settingsList,
-          const Offset(0, -180),
-        );
-        await tester.ensureVisible(
-          find.byKey(const Key('settings_open_locked_folder')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
         await tester.pumpAndSettle();
 
         await tester.enterText(

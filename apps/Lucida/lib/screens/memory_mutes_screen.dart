@@ -6,12 +6,8 @@ import '../models/memory_mute.dart';
 import '../state/lucida_providers.dart';
 import '../widgets/photo_thumbnail_card.dart';
 
-/// Dedicated Calm-Memory Mutes screen.
-///
-/// Lets household members suppress specific people, date chapters (with
-/// optional yearly anniversary suppression), or individual photos from
-/// "On This Day" and "This Week Highlights" without archiving or deleting the
-/// photos from the Library or Search.
+/// Dedicated Memory Mutes screen for suppressing specific people, date ranges,
+/// or photos from Memories without deleting or archiving them.
 class MemoryMutesScreen extends ConsumerStatefulWidget {
   const MemoryMutesScreen({super.key});
 
@@ -61,7 +57,6 @@ class _MemoryMutesScreenState extends ConsumerState<MemoryMutesScreen> {
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
 
-    // Combine all known people in the library with any custom muted names.
     final knownPeopleMap = <String, String>{};
     for (final cluster in state.peopleClusters) {
       knownPeopleMap[cluster.name.toLowerCase()] = cluster.name;
@@ -101,240 +96,152 @@ class _MemoryMutesScreenState extends ConsumerState<MemoryMutesScreen> {
             bottom: OhSpacing.xl,
           ),
           children: [
-            // Section 1: Muted People
             Text(
               'Muted People (${mutes.mutedPeople.length})',
               style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: OhSpacing.xs),
-            Card(
-              child: Padding(
-                padding: OhSpacing.insetSm,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (allPeople.isEmpty)
-                      Text(
-                        'No people tagged',
-                        style: theme.textTheme.bodySmall,
-                      )
-                    else
-                      Wrap(
-                        spacing: OhSpacing.xs,
-                        runSpacing: OhSpacing.xs,
-                        children: [
-                          for (final person in allPeople)
-                            FilterChip(
-                              key: Key('mute_person_chip_$person'),
-                              selected: mutes.isPersonMuted(person),
-                              avatar: Icon(
-                                mutes.isPersonMuted(person)
-                                    ? Icons.notifications_off_outlined
-                                    : Icons.person_outline,
-                                size: 18,
-                              ),
-                              label: Text(person),
-                              onSelected: (selected) => notifier
-                                  .setPersonMutedInMemories(person, selected),
-                            ),
-                        ],
+            if (allPeople.isNotEmpty) ...[
+              Wrap(
+                spacing: OhSpacing.xs,
+                runSpacing: OhSpacing.xs,
+                children: [
+                  for (final person in allPeople)
+                    FilterChip(
+                      key: Key('mute_person_chip_$person'),
+                      selected: mutes.isPersonMuted(person),
+                      avatar: Icon(
+                        mutes.isPersonMuted(person)
+                            ? Icons.notifications_off_outlined
+                            : Icons.person_outline,
+                        size: 18,
                       ),
-                    const SizedBox(height: OhSpacing.sm),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            key: const Key('custom_mute_person_field'),
-                            controller: _customPersonCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Mute another person by name',
-                            ),
-                            onSubmitted: (_) => _addCustomMutedPerson(),
-                          ),
-                        ),
-                        const SizedBox(width: OhSpacing.xs),
-                        OutlinedButton(
-                          key: const Key('custom_mute_person_button'),
-                          onPressed: _addCustomMutedPerson,
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          child: const Text('Mute'),
-                        ),
-                      ],
+                      label: Text(person),
+                      onSelected: (selected) =>
+                          notifier.setPersonMutedInMemories(person, selected),
                     ),
-                  ],
-                ),
+                ],
               ),
+              const SizedBox(height: OhSpacing.sm),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('custom_mute_person_field'),
+                    controller: _customPersonCtrl,
+                    decoration: const InputDecoration(labelText: 'Add person'),
+                    onSubmitted: (_) => _addCustomMutedPerson(),
+                  ),
+                ),
+                const SizedBox(width: OhSpacing.xs),
+                OutlinedButton(
+                  key: const Key('custom_mute_person_button'),
+                  onPressed: _addCustomMutedPerson,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  child: const Text('Mute'),
+                ),
+              ],
             ),
             const SizedBox(height: OhSpacing.md),
+            const Divider(height: 1),
+            const SizedBox(height: OhSpacing.md),
 
-            // Section 2: Muted Date Ranges
             Text(
               'Muted Date Ranges (${mutes.mutedDateRanges.length})',
               style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: OhSpacing.xs),
-            if (mutes.mutedDateRanges.isEmpty)
-              Card(
-                child: Padding(
-                  padding: OhSpacing.insetSm,
-                  child: OutlinedButton.icon(
-                    key: const Key('add_muted_date_button'),
-                    onPressed: _showAddDateRangeDialog,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    icon: const Icon(Icons.date_range_outlined),
-                    label: const Text('Mute dates'),
-                  ),
+            for (final range in mutes.mutedDateRanges) ...[
+              ListTile(
+                key: Key('muted_range_${range.id}'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(range.label),
+                subtitle: Text(
+                  '${range.startDay} to ${range.endDay}'
+                  '${range.muteAnniversaries ? ' | Anniversaries muted' : ''}',
                 ),
-              )
-            else ...[
-              for (final range in mutes.mutedDateRanges)
-                Card(
-                  key: Key('muted_range_${range.id}'),
-                  margin: const EdgeInsets.only(bottom: OhSpacing.xs),
-                  child: Padding(
-                    padding: OhSpacing.insetMd,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          range.label,
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${range.startDay} to ${range.endDay} | '
-                          '${range.muteAnniversaries ? 'Anniversaries muted' : 'Exact dates only'}',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        const SizedBox(height: OhSpacing.xs),
-                        TextButton.icon(
-                          key: Key('remove_muted_range_${range.id}'),
-                          onPressed: () =>
-                              notifier.removeMutedDateRange(range.id),
-                          style: TextButton.styleFrom(
-                            foregroundColor: roles.urgency,
-                            minimumSize: const Size(48, 48),
-                          ),
-                          icon: const Icon(Icons.delete_outline),
-                          label: const Text('Remove Mute'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  key: const Key('add_muted_date_button'),
-                  onPressed: _showAddDateRangeDialog,
-                  style: OutlinedButton.styleFrom(
+                trailing: TextButton(
+                  key: Key('remove_muted_range_${range.id}'),
+                  onPressed: () => notifier.removeMutedDateRange(range.id),
+                  style: TextButton.styleFrom(
+                    foregroundColor: roles.urgency,
                     minimumSize: const Size(48, 48),
                   ),
-                  icon: const Icon(Icons.date_range_outlined),
-                  label: const Text('Add Another Date Range'),
+                  child: const Text('Remove'),
                 ),
               ),
+              const Divider(height: 1),
             ],
+            const SizedBox(height: OhSpacing.xs),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const Key('add_muted_date_button'),
+                onPressed: _showAddDateRangeDialog,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(Icons.date_range_outlined),
+                label: const Text('Mute dates'),
+              ),
+            ),
+            const SizedBox(height: OhSpacing.md),
+            const Divider(height: 1),
             const SizedBox(height: OhSpacing.md),
 
-            // Section 3: Individually Muted Photos
             Text(
               'Muted Photos (${mutes.mutedAssetIds.length})',
               style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: OhSpacing.xs),
             if (mutedAssets.isEmpty)
-              Card(
-                child: Padding(
-                  padding: OhSpacing.insetSm,
-                  child: Text(
-                    'None muted',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
-              )
+              Text('None', style: theme.textTheme.bodySmall)
             else
-              for (final asset in mutedAssets)
-                Card(
+              for (final asset in mutedAssets) ...[
+                ListTile(
                   key: Key('muted_photo_card_${asset.id}'),
-                  margin: const EdgeInsets.only(bottom: OhSpacing.xs),
-                  child: Padding(
-                    padding: OhSpacing.insetMd,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: 52,
-                              height: 52,
-                              child: ClipRRect(
-                                borderRadius: OhRadii.sm,
-                                child: PhotoCanvasView(
-                                  asset: asset,
-                                  compact: true,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: OhSpacing.sm),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    asset.displayTitle,
-                                    style: theme.textTheme.titleSmall,
-                                  ),
-                                  Text(
-                                    asset.dayKey,
-                                    style: theme.textTheme.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: OhSpacing.xs),
-                        OutlinedButton.icon(
-                          key: Key('unmute_photo_${asset.id}'),
-                          onPressed: () =>
-                              notifier.setAssetMutedInMemories(asset.id, false),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          icon: const Icon(Icons.visibility_outlined),
-                          label: const Text('Allow in Memories'),
-                        ),
-                      ],
+                  contentPadding: EdgeInsets.zero,
+                  leading: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: ClipRRect(
+                      borderRadius: OhRadii.sm,
+                      child: PhotoCanvasView(asset: asset, compact: true),
                     ),
                   ),
+                  title: Text(
+                    asset.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(asset.dayKey),
+                  trailing: TextButton(
+                    key: Key('unmute_photo_${asset.id}'),
+                    onPressed: () =>
+                        notifier.setAssetMutedInMemories(asset.id, false),
+                    style:
+                        TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                    child: const Text('Allow'),
+                  ),
                 ),
+                const Divider(height: 1),
+              ],
             if (state.dismissedOpenReelIds.isNotEmpty) ...[
               const SizedBox(height: OhSpacing.md),
-              Text(
-                'Dismissed Memories (${state.dismissedOpenReelIds.length})',
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: OhSpacing.xs),
-              Card(
-                child: Padding(
-                  padding: OhSpacing.insetSm,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton.icon(
-                      key: const Key('mutes_restore_dismissed_reels_button'),
-                      onPressed: notifier.restoreDismissedOpenReels,
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(48, 48),
-                      ),
-                      icon: const Icon(Icons.restore),
-                      label: const Text('Restore dismissed memories'),
-                    ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  key: const Key('mutes_restore_dismissed_reels_button'),
+                  onPressed: notifier.restoreDismissedOpenReels,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  icon: const Icon(Icons.restore),
+                  label: Text(
+                    'Restore dismissed (${state.dismissedOpenReelIds.length})',
                   ),
                 ),
               ),
@@ -374,7 +281,7 @@ class _AddMutedDateRangeDialogState extends State<_AddMutedDateRangeDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Mute Date Range in Memories'),
+      title: const Text('Mute Dates'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -384,8 +291,8 @@ class _AddMutedDateRangeDialogState extends State<_AddMutedDateRangeDialog> {
               key: const Key('mute_range_label_field'),
               controller: _labelCtrl,
               decoration: const InputDecoration(
-                labelText: 'Label (optional)',
-                hintText: 'e.g. Hospital Week',
+                labelText: 'Label',
+                hintText: 'Optional',
               ),
             ),
             const SizedBox(height: OhSpacing.sm),
@@ -393,7 +300,7 @@ class _AddMutedDateRangeDialogState extends State<_AddMutedDateRangeDialog> {
               key: const Key('mute_range_start_field'),
               controller: _startCtrl,
               decoration: const InputDecoration(
-                labelText: 'Start date (YYYY-MM-DD)',
+                labelText: 'Start (YYYY-MM-DD)',
               ),
             ),
             const SizedBox(height: OhSpacing.sm),
@@ -401,17 +308,14 @@ class _AddMutedDateRangeDialogState extends State<_AddMutedDateRangeDialog> {
               key: const Key('mute_range_end_field'),
               controller: _endCtrl,
               decoration: const InputDecoration(
-                labelText: 'End date (YYYY-MM-DD)',
+                labelText: 'End (YYYY-MM-DD)',
               ),
             ),
             const SizedBox(height: OhSpacing.xs),
             SwitchListTile(
               key: const Key('mute_range_anniversary_switch'),
               contentPadding: EdgeInsets.zero,
-              title: const Text('Also mute yearly anniversaries'),
-              subtitle: const Text(
-                'Suppresses "1 Year Ago / 2 Years Ago" throwbacks for these dates.',
-              ),
+              title: const Text('Mute yearly anniversaries'),
               value: _muteAnniversaries,
               onChanged: (v) => setState(() => _muteAnniversaries = v),
             ),
@@ -441,8 +345,7 @@ class _AddMutedDateRangeDialogState extends State<_AddMutedDateRangeDialog> {
             if (!MutedDateRange.isValidDay(s) ||
                 !MutedDateRange.isValidDay(e)) {
               setState(() {
-                _validationError =
-                    'Enter valid calendar dates in YYYY-MM-DD format.';
+                _validationError = 'Use YYYY-MM-DD format.';
               });
               return;
             }
@@ -454,7 +357,7 @@ class _AddMutedDateRangeDialogState extends State<_AddMutedDateRangeDialog> {
             ));
           },
           style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-          child: const Text('Mute Dates'),
+          child: const Text('Save'),
         ),
       ],
     );

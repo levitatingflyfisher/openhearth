@@ -19,19 +19,68 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.openhearth.lucida/media_permissions"
         private const val VIDEO_TEXTURE_CHANNEL = "com.openhearth.lucida/video_texture"
         private const val MEDIA_PERMISSION_REQUEST_CODE = 4201
+        private const val MAX_QUEUED_THUMBNAIL_TASKS = 8
     }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private val videoSessions = mutableMapOf<Long, LucidaVideoTextureSession>()
-    private val thumbnailExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val mediaReleaseExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val lifecycleEpoch = AtomicInteger(0)
+
+    @Volatile
+    private var engineAttached = false
+
+    @Volatile
+    private var activityPaused = false
+
+    private var videoChannel: MethodChannel? = null
+    private var permissionChannel: MethodChannel? = null
+
+    private class CancellableThumbnailTask(
+        private val action: () -> Unit,
+        private val onDrop: () -> Unit,
+    ) : Runnable {
+        private val dropped = AtomicBoolean(false)
+
+        override fun run() {
+            if (dropped.get()) return
+            action()
+        }
+
+        fun drop() {
+            if (dropped.compareAndSet(false, true)) {
+                onDrop()
+            }
+        }
+    }
+
+    // LIFO deque-backed bounded pool so fast scrolls decode the newest visible
+    // video tiles first and drop stale off-screen requests automatically.
+    private val thumbnailQueue = object : LinkedBlockingDeque<Runnable>() {
+        override fun offer(e: Runnable): Boolean = offerFirst(e)
+    }
+    private val thumbnailExecutor = ThreadPoolExecutor(
+        2,
+        2,
+        15L,
+        TimeUnit.SECONDS,
+        thumbnailQueue,
+    )
 
     private fun requiredReadMediaPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -44,19 +93,63 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun replyOnce(
+        replied: AtomicBoolean,
+        result: MethodChannel.Result,
+        value: Any?,
+    ) {
+        if (!replied.compareAndSet(false, true)) return
+        if (!engineAttached || isFinishing || isDestroyed) return
+        try {
+            result.success(value)
+        } catch (_: Exception) {
+            // Engine detached between check and reply.
+        }
+    }
+
+    private fun drainQueuedThumbnailTasks() {
+        while (true) {
+            val pending = thumbnailQueue.pollFirst() ?: break
+            if (pending is CancellableThumbnailTask) {
+                pending.drop()
+            }
+        }
+    }
+
+    private fun enqueueThumbnailTask(task: CancellableThumbnailTask) {
+        // Trim oldest queued tasks when scrolling rapidly so the native queue
+        // stays small and LIFO-prioritized.
+        while (thumbnailQueue.size >= MAX_QUEUED_THUMBNAIL_TASKS) {
+            val stale = thumbnailQueue.pollLast() ?: break
+            if (stale is CancellableThumbnailTask) {
+                stale.drop()
+            }
+        }
+        try {
+            thumbnailExecutor.execute(task)
+        } catch (_: RejectedExecutionException) {
+            task.drop()
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        engineAttached = true
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val textureRegistry = flutterEngine.renderer
 
-        MethodChannel(messenger, VIDEO_TEXTURE_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        videoChannel = MethodChannel(messenger, VIDEO_TEXTURE_CHANNEL).also { channel ->
+            channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "create" -> {
                         @Suppress("UNCHECKED_CAST")
                         val params = call.arguments as? Map<String, Any?> ?: emptyMap()
-                        val session = LucidaVideoTextureSession(textureRegistry, params)
-                        if (!session.start()) {
+                        val session = LucidaVideoTextureSession(
+                            textureRegistry = textureRegistry,
+                            params = params,
+                            releaseExecutor = mediaReleaseExecutor,
+                        )
+                        if (!session.start(startPaused = activityPaused)) {
                             session.dispose()
                             result.success(null)
                             return@setMethodCallHandler
@@ -118,20 +211,53 @@ class MainActivity : FlutterActivity() {
                         val sourcePath = args["sourcePath"] as? String
                         val videoBytes = (args["videoBytes"] as? ByteArray)?.copyOf()
                         val maxWidth = ((args["maxWidth"] as? Number)?.toInt() ?: 320).coerceIn(64, 960)
-                        thumbnailExecutor.execute {
-                            val jpeg = extractVideoKeyFrameBytes(sourcePath, videoBytes, maxWidth)
+                        val epochAtEnqueue = lifecycleEpoch.get()
+                        val replied = AtomicBoolean(false)
+
+                        if (activityPaused || !engineAttached) {
                             videoBytes?.fill(0)
-                            mainHandler.post {
-                                result.success(jpeg)
-                            }
+                            replyOnce(replied, result, null)
+                            return@setMethodCallHandler
                         }
+
+                        enqueueThumbnailTask(
+                            CancellableThumbnailTask(
+                                action = {
+                                    var jpeg: ByteArray? = null
+                                    try {
+                                        if (!activityPaused &&
+                                            engineAttached &&
+                                            lifecycleEpoch.get() == epochAtEnqueue
+                                        ) {
+                                            jpeg = extractVideoKeyFrameBytes(
+                                                sourcePath,
+                                                videoBytes,
+                                                maxWidth,
+                                            )
+                                        }
+                                    } finally {
+                                        videoBytes?.fill(0)
+                                    }
+                                    mainHandler.post {
+                                        replyOnce(replied, result, jpeg)
+                                    }
+                                },
+                                onDrop = {
+                                    videoBytes?.fill(0)
+                                    mainHandler.post {
+                                        replyOnce(replied, result, null)
+                                    }
+                                },
+                            ),
+                        )
                     }
                     else -> result.notImplemented()
                 }
             }
+        }
 
-        MethodChannel(messenger, CHANNEL)
-            .setMethodCallHandler { call, result ->
+        permissionChannel = MethodChannel(messenger, CHANNEL).also { channel ->
+            channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "requestReadImagesPermission" -> {
                         val permissions = requiredReadMediaPermissions()
@@ -157,16 +283,68 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        }
+    }
+
+    override fun onPause() {
+        activityPaused = true
+        lifecycleEpoch.incrementAndGet()
+        drainQueuedThumbnailTasks()
+        for (session in videoSessions.values) {
+            session.pauseForLifecycle()
+        }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        activityPaused = true
+        lifecycleEpoch.incrementAndGet()
+        drainQueuedThumbnailTasks()
+        for (session in videoSessions.values) {
+            session.pauseForLifecycle()
+        }
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activityPaused = false
+        for (session in videoSessions.values) {
+            session.resumeForLifecycle()
+        }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        engineAttached = false
+        lifecycleEpoch.incrementAndGet()
+        drainQueuedThumbnailTasks()
+        videoChannel?.setMethodCallHandler(null)
+        videoChannel = null
+        permissionChannel?.setMethodCallHandler(null)
+        permissionChannel = null
+        pendingPermissionResult = null
+        releaseAllVideoSessions()
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
+        engineAttached = false
+        activityPaused = true
+        lifecycleEpoch.incrementAndGet()
+        drainQueuedThumbnailTasks()
+        pendingPermissionResult = null
+        releaseAllVideoSessions()
         thumbnailExecutor.shutdownNow()
+        mediaReleaseExecutor.shutdown()
+        super.onDestroy()
+    }
+
+    private fun releaseAllVideoSessions() {
         val sessions = videoSessions.values.toList()
         videoSessions.clear()
         for (session in sessions) {
             session.dispose()
         }
-        super.onDestroy()
     }
 
     private fun extractVideoKeyFrameBytes(
@@ -237,7 +415,7 @@ class MainActivity : FlutterActivity() {
         if (requestCode == MEDIA_PERMISSION_REQUEST_CODE) {
             val callback = pendingPermissionResult
             pendingPermissionResult = null
-            if (callback != null) {
+            if (callback != null && engineAttached) {
                 val anyGranted = grantResults.any { it == PackageManager.PERMISSION_GRANTED }
                 if (anyGranted) {
                     callback.success("granted")
@@ -277,6 +455,7 @@ private class ByteArrayMediaDataSource(
 private class LucidaVideoTextureSession(
     textureRegistry: TextureRegistry,
     params: Map<String, Any?>,
+    private val releaseExecutor: ExecutorService,
 ) {
     private val textureEntry: TextureRegistry.SurfaceTextureEntry =
         textureRegistry.createSurfaceTexture()
@@ -293,53 +472,22 @@ private class LucidaVideoTextureSession(
     private var dataSource: ByteArrayMediaDataSource? = null
     private var prepared = false
     private var disposed = false
-    private var rotationDegrees = 0
+    private var pausedByLifecycle = false
+    private var wasPlayingBeforeLifecyclePause = false
     private var rawWidth = 0
     private var rawHeight = 0
 
     val displayWidth: Int
-        get() = if (rotationDegrees == 90 || rotationDegrees == 270) rawHeight else rawWidth
+        get() = rawWidth
 
     val displayHeight: Int
-        get() = if (rotationDegrees == 90 || rotationDegrees == 270) rawWidth else rawHeight
+        get() = rawHeight
 
-    private fun probeRotationAndSize() {
-        val retriever = MediaMetadataRetriever()
-        try {
-            if (videoBytes != null && videoBytes.isNotEmpty()) {
-                retriever.setDataSource(ByteArrayMediaDataSource(videoBytes.copyOf()))
-            } else if (!sourcePath.isNullOrEmpty() && File(sourcePath).exists()) {
-                retriever.setDataSource(sourcePath)
-            } else {
-                return
-            }
-            rotationDegrees = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-                ?.toIntOrNull() ?: 0
-            rawWidth = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull() ?: 0
-            rawHeight = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull() ?: 0
-        } catch (_: Exception) {
-            // Fall back to MediaPlayer size callbacks when metadata is unavailable.
-        } finally {
-            try {
-                retriever.release()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    fun start(): Boolean {
+    fun start(startPaused: Boolean = false): Boolean {
         if (disposed) return false
-        probeRotationAndSize()
+        pausedByLifecycle = startPaused
 
         val st = textureEntry.surfaceTexture()
-        if (rawWidth > 0 && rawHeight > 0) {
-            st.setDefaultBufferSize(rawWidth, rawHeight)
-        }
         val boundSurface = Surface(st)
         surface = boundSurface
 
@@ -372,7 +520,7 @@ private class LucidaVideoTextureSession(
             }
             mp.setOnPreparedListener { player ->
                 if (disposed) {
-                    player.release()
+                    releasePlayerAsync(player, null)
                     return@setOnPreparedListener
                 }
                 prepared = true
@@ -382,8 +530,10 @@ private class LucidaVideoTextureSession(
                     textureEntry.surfaceTexture().setDefaultBufferSize(rawWidth, rawHeight)
                 }
                 applyVolume()
-                if (autoPlay) {
+                if (autoPlay && !pausedByLifecycle) {
                     player.start()
+                } else if (autoPlay && pausedByLifecycle) {
+                    wasPlayingBeforeLifecyclePause = true
                 }
             }
             mp.setOnErrorListener { _, _, _ ->
@@ -394,8 +544,38 @@ private class LucidaVideoTextureSession(
             mp.prepareAsync()
             true
         } catch (_: Exception) {
-            mp.release()
+            releasePlayerAsync(mp, dataSource)
+            dataSource = null
             false
+        }
+    }
+
+    fun pauseForLifecycle() {
+        if (disposed) return
+        pausedByLifecycle = true
+        val mp = mediaPlayer ?: return
+        if (!prepared) return
+        try {
+            if (mp.isPlaying) {
+                wasPlayingBeforeLifecyclePause = true
+                mp.pause()
+            }
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    fun resumeForLifecycle() {
+        if (disposed) return
+        pausedByLifecycle = false
+        if (!wasPlayingBeforeLifecyclePause) return
+        wasPlayingBeforeLifecyclePause = false
+        val mp = mediaPlayer ?: return
+        if (!prepared) return
+        try {
+            if (!mp.isPlaying) {
+                mp.start()
+            }
+        } catch (_: IllegalStateException) {
         }
     }
 
@@ -408,9 +588,10 @@ private class LucidaVideoTextureSession(
         val mp = mediaPlayer ?: return
         if (!prepared || disposed) return
         try {
-            if (play && !mp.isPlaying) {
+            if (play && !mp.isPlaying && !pausedByLifecycle) {
                 mp.start()
             } else if (!play && mp.isPlaying) {
+                wasPlayingBeforeLifecyclePause = false
                 mp.pause()
             }
         } catch (_: IllegalStateException) {
@@ -474,28 +655,46 @@ private class LucidaVideoTextureSession(
         }
     }
 
+    private fun releasePlayerAsync(
+        player: MediaPlayer?,
+        ds: ByteArrayMediaDataSource?,
+    ) {
+        if (player == null && ds == null) return
+        val cleanup = Runnable {
+            try {
+                player?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                player?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                ds?.close()
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            releaseExecutor.execute(cleanup)
+        } catch (_: RejectedExecutionException) {
+            cleanup.run()
+        }
+    }
+
     fun dispose() {
         if (disposed) return
         disposed = true
         prepared = false
-        try {
-            mediaPlayer?.setSurface(null)
-        } catch (_: Exception) {
-        }
-        try {
-            mediaPlayer?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            mediaPlayer?.release()
-        } catch (_: Exception) {
-        }
+        pausedByLifecycle = true
+        wasPlayingBeforeLifecyclePause = false
+        val player = mediaPlayer
         mediaPlayer = null
+        val ds = dataSource
+        dataSource = null
         try {
-            dataSource?.close()
+            player?.setSurface(null)
         } catch (_: Exception) {
         }
-        dataSource = null
         try {
             surface?.release()
         } catch (_: Exception) {
@@ -506,5 +705,6 @@ private class LucidaVideoTextureSession(
         } catch (_: Exception) {
         }
         videoBytes?.fill(0)
+        releasePlayerAsync(player, ds)
     }
 }

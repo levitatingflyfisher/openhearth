@@ -137,17 +137,17 @@ void main() {
       await tester.tap(find.byKey(const Key('locked_unlock_submit_button')));
       await tester.pumpAndSettle();
 
-      // Real decrypted grid rendered (Image.memory used inside PhotoCanvasView)
+      // Real decrypted visual-first grid rendered (Image used inside PhotoCanvasView)
       expect(find.byKey(const Key('locked_photos_grid')), findsOneWidget);
       expect(find.byType(Image), findsWidgets);
-      expect(find.text('Private Cabin Sunrise'), findsOneWidget);
-      expect(find.text('Private Harbor Walk'), findsOneWidget);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId1}')), findsOneWidget);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId2}')), findsOneWidget);
 
       // Parallel search & favorite filter strictly inside Locked Folder
       await tester.tap(find.byKey(const Key('locked_filter_favorites')));
       await tester.pumpAndSettle();
-      expect(find.text('Private Harbor Walk'), findsOneWidget);
-      expect(find.text('Private Cabin Sunrise'), findsNothing);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId2}')), findsOneWidget);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId1}')), findsNothing);
       await tester.tap(find.byKey(const Key('locked_filter_favorites')));
       await tester.pumpAndSettle();
 
@@ -156,8 +156,8 @@ void main() {
         'Cabin',
       );
       await tester.pumpAndSettle();
-      expect(find.text('Private Cabin Sunrise'), findsOneWidget);
-      expect(find.text('Private Harbor Walk'), findsNothing);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId1}')), findsOneWidget);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId2}')), findsNothing);
 
       // Tap locked photo to open full-screen LockedPhotoDetailScreen
       await tester.tap(find.byKey(Key('locked_photo_tap_${setup.lockedId1}')));
@@ -222,12 +222,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Undo'), findsOneWidget);
-      expect(find.text('Private Cabin Sunrise'), findsNothing);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId1}')), findsNothing);
 
       // Tap Undo -> restores locked photo right back inside Locked Folder!
       await tester.tap(find.text('Undo'));
       await tester.pumpAndSettle();
-      expect(find.text('Private Cabin Sunrise'), findsOneWidget);
+      expect(find.byKey(Key('locked_photo_tap_${setup.lockedId1}')), findsOneWidget);
     },
   );
 
@@ -256,19 +256,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Open Vault -> Locked Folder
+      // Open dedicated Vault tab directly
       await tester.tap(find.text('Vault'));
-      await tester.pumpAndSettle();
-      await tester.dragUntilVisible(
-        find.byKey(const Key('settings_open_locked_folder')),
-        find.byKey(const Key('settings_list_view')),
-        const Offset(0, -180),
-      );
-      await tester.ensureVisible(
-        find.byKey(const Key('settings_open_locked_folder')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('settings_open_locked_folder')));
       await tester.pumpAndSettle();
 
       // Unlock
@@ -318,11 +307,8 @@ void main() {
       // Lock folder and return to main app -> ZERO leak anywhere!
       await tester.tap(find.byKey(const Key('locked_lock_now_button')));
       await tester.pumpAndSettle();
-      expect(find.text('Locked Folder Is Sealed'), findsOneWidget);
+      expect(find.text('Private Vault'), findsOneWidget);
       expect(find.text('Secret Weekend'), findsNothing);
-
-      await tester.pageBack();
-      await tester.pumpAndSettle();
 
       // Check Main Memories tab -> zero locked photos & zero locked reels!
       await tester.tap(find.text('Memories'));

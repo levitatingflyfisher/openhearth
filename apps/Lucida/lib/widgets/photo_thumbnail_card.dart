@@ -88,14 +88,21 @@ class PhotoCanvasView extends StatefulWidget {
 class _PhotoCanvasViewState extends State<PhotoCanvasView> {
   bool? _fileExists;
   Uint8List? _videoKeyFrame;
+  VideoThumbTask? _videoThumbTask;
+  ValueNotifier<bool>? _scrollNotifier;
+  bool _deferredPending = false;
+  bool _initialResolved = false;
 
   int get _videoThumbMaxWidth =>
       widget.blurPreview ? 128 : (widget.compact ? 320 : 640);
 
   @override
-  void initState() {
-    super.initState();
-    _resolveAsyncSources();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initialResolved) {
+      _initialResolved = true;
+      _resolveAsyncSources();
+    }
   }
 
   @override
@@ -107,10 +114,55 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
         oldWidget.imageBytes != widget.imageBytes ||
         oldWidget.blurPreview != widget.blurPreview ||
         oldWidget.isLockedVault != widget.isLockedVault) {
+      _cancelPendingWork();
       _fileExists = null;
       _videoKeyFrame = null;
       _resolveAsyncSources();
     }
+  }
+
+  @override
+  void dispose() {
+    _cancelPendingWork();
+    super.dispose();
+  }
+
+  void _cancelPendingWork() {
+    _videoThumbTask?.cancel();
+    _videoThumbTask = null;
+    _detachScrollListener();
+    _deferredPending = false;
+  }
+
+  void _detachScrollListener() {
+    _scrollNotifier?.removeListener(_onScrollStateChanged);
+    _scrollNotifier = null;
+  }
+
+  void _onScrollStateChanged() {
+    if (!mounted || !_deferredPending) return;
+    if (!Scrollable.recommendDeferredLoadingForContext(context)) {
+      _detachScrollListener();
+      _deferredPending = false;
+      _resolveAsyncSources();
+    }
+  }
+
+  bool _deferIfFastFlinging() {
+    if (!widget.compact) return false;
+    if (!Scrollable.recommendDeferredLoadingForContext(context)) {
+      return false;
+    }
+    final scrollable = Scrollable.maybeOf(context);
+    final notifier = scrollable?.position.isScrollingNotifier;
+    if (notifier == null) return false;
+    _deferredPending = true;
+    if (!identical(_scrollNotifier, notifier)) {
+      _detachScrollListener();
+      _scrollNotifier = notifier;
+      notifier.addListener(_onScrollStateChanged);
+    }
+    return true;
   }
 
   void _resolveAsyncSources() {
@@ -127,18 +179,22 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
       }
       if (!widget.isLockedVault ||
           (widget.imageBytes != null && widget.imageBytes!.isNotEmpty)) {
+        if (_deferIfFastFlinging()) return;
         final targetId = asset.id;
+        _videoThumbTask?.cancel();
+        final task = VideoThumbnailCache.instance.requestKeyFrame(
+          assetId: asset.id,
+          sourcePath: widget.isLockedVault ? null : asset.sourcePath,
+          videoBytes: widget.imageBytes,
+          maxWidth: _videoThumbMaxWidth,
+          isLocked: widget.isLockedVault,
+        );
+        _videoThumbTask = task;
         unawaited(
-          VideoThumbnailCache.instance
-              .getKeyFrame(
-                assetId: asset.id,
-                sourcePath: widget.isLockedVault ? null : asset.sourcePath,
-                videoBytes: widget.imageBytes,
-                maxWidth: _videoThumbMaxWidth,
-                isLocked: widget.isLockedVault,
-              )
-              .then((frame) {
-            if (!mounted || widget.asset.id != targetId) return;
+          task.future.then((frame) {
+            if (!mounted || task.isCancelled || widget.asset.id != targetId) {
+              return;
+            }
             if (frame != null && frame.isNotEmpty) {
               setState(() => _videoKeyFrame = frame);
             }
@@ -159,6 +215,8 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
       _fileExists = cachedExists;
       return;
     }
+
+    if (_deferIfFastFlinging()) return;
 
     final targetPath = asset.sourcePath;
     unawaited(
@@ -217,6 +275,16 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
     return null;
   }
 
+  ImageProvider _boundedProvider(ImageProvider base, int? maxDim) {
+    if (maxDim == null) return base;
+    return ResizeImage(
+      base,
+      width: maxDim,
+      height: maxDim,
+      policy: ResizeImagePolicy.fit,
+    );
+  }
+
   Widget _buildBaseImage(BuildContext context) {
     final asset = widget.asset;
     final cacheWidth = _resolveCacheWidth(context);
@@ -224,11 +292,10 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
     if (asset.isVideo) {
       final keyFrame = _videoKeyFrame;
       if (keyFrame != null && keyFrame.isNotEmpty) {
-        return Image.memory(
-          keyFrame,
+        return Image(
+          image: _boundedProvider(MemoryImage(keyFrame), cacheWidth),
           key: Key('video_keyframe_${asset.id}'),
           fit: widget.fit,
-          cacheWidth: cacheWidth,
           gaplessPlayback: true,
           filterQuality:
               widget.blurPreview ? FilterQuality.low : FilterQuality.medium,
@@ -239,10 +306,9 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
     }
 
     if (widget.imageBytes != null && widget.imageBytes!.isNotEmpty) {
-      return Image.memory(
-        widget.imageBytes!,
+      return Image(
+        image: _boundedProvider(MemoryImage(widget.imageBytes!), cacheWidth),
         fit: widget.fit,
-        cacheWidth: cacheWidth,
         gaplessPlayback: true,
         filterQuality:
             widget.blurPreview ? FilterQuality.low : FilterQuality.medium,
@@ -251,10 +317,9 @@ class _PhotoCanvasViewState extends State<PhotoCanvasView> {
     }
 
     if (_fileExists == true && asset.byteSize > 128) {
-      return Image.file(
-        File(asset.sourcePath),
+      return Image(
+        image: _boundedProvider(FileImage(File(asset.sourcePath)), cacheWidth),
         fit: widget.fit,
-        cacheWidth: cacheWidth,
         gaplessPlayback: true,
         filterQuality:
             widget.blurPreview ? FilterQuality.low : FilterQuality.medium,
@@ -469,11 +534,18 @@ class LazyLockedPhotoView extends StatefulWidget {
 
 class _LazyLockedPhotoViewState extends State<LazyLockedPhotoView> {
   Uint8List? _bytes;
+  LockedDecryptTask? _decryptTask;
+  ValueNotifier<bool>? _scrollNotifier;
+  bool _deferredPending = false;
+  bool _initialResolved = false;
 
   @override
-  void initState() {
-    super.initState();
-    _loadIfNeeded();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initialResolved) {
+      _initialResolved = true;
+      _loadIfNeeded();
+    }
   }
 
   @override
@@ -481,9 +553,54 @@ class _LazyLockedPhotoViewState extends State<LazyLockedPhotoView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.entry.asset.id != widget.entry.asset.id ||
         oldWidget.lockedService != widget.lockedService) {
+      _cancelPendingDecrypt();
       _bytes = null;
       _loadIfNeeded();
     }
+  }
+
+  @override
+  void dispose() {
+    _cancelPendingDecrypt();
+    super.dispose();
+  }
+
+  void _cancelPendingDecrypt() {
+    _decryptTask?.cancel();
+    _decryptTask = null;
+    _detachScrollListener();
+    _deferredPending = false;
+  }
+
+  void _detachScrollListener() {
+    _scrollNotifier?.removeListener(_onScrollStateChanged);
+    _scrollNotifier = null;
+  }
+
+  void _onScrollStateChanged() {
+    if (!mounted || !_deferredPending) return;
+    if (!Scrollable.recommendDeferredLoadingForContext(context)) {
+      _detachScrollListener();
+      _deferredPending = false;
+      _loadIfNeeded();
+    }
+  }
+
+  bool _deferIfFastFlinging() {
+    if (!widget.compact) return false;
+    if (!Scrollable.recommendDeferredLoadingForContext(context)) {
+      return false;
+    }
+    final scrollable = Scrollable.maybeOf(context);
+    final notifier = scrollable?.position.isScrollingNotifier;
+    if (notifier == null) return false;
+    _deferredPending = true;
+    if (!identical(_scrollNotifier, notifier)) {
+      _detachScrollListener();
+      _scrollNotifier = notifier;
+      notifier.addListener(_onScrollStateChanged);
+    }
+    return true;
   }
 
   void _loadIfNeeded() {
@@ -497,9 +614,16 @@ class _LazyLockedPhotoViewState extends State<LazyLockedPhotoView> {
       return;
     }
 
+    if (_deferIfFastFlinging()) return;
+
+    _decryptTask?.cancel();
+    final task = svc.requestDecryptedBytes(assetId);
+    _decryptTask = task;
     unawaited(
-      svc.getDecryptedBytes(assetId).then((bytes) {
-        if (!mounted || widget.entry.asset.id != assetId) return;
+      task.future.then((bytes) {
+        if (!mounted || task.isCancelled || widget.entry.asset.id != assetId) {
+          return;
+        }
         if (bytes != null && svc.isUnlocked) {
           setState(() => _bytes = bytes);
         }
@@ -511,8 +635,10 @@ class _LazyLockedPhotoViewState extends State<LazyLockedPhotoView> {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveBytes =
-        _bytes ?? widget.lockedService.peekDecryptedBytes(widget.entry.asset.id);
+    final svc = widget.lockedService;
+    final effectiveBytes = svc.isUnlocked
+        ? (_bytes ?? svc.peekDecryptedBytes(widget.entry.asset.id))
+        : null;
     return PhotoCanvasView(
       asset: widget.entry.asset,
       imageBytes: effectiveBytes,

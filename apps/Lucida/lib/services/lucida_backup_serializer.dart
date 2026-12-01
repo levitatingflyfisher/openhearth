@@ -1,10 +1,44 @@
-import 'dart:typed_data';
-
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
 
 import 'library_service.dart';
 import 'locked_folder_service.dart';
+
+bool _isBackupWidgetTestHost() {
+  if (kReleaseMode || kProfileMode || kIsWeb) return false;
+  try {
+    return SchedulerBinding.instance.runtimeType
+        .toString()
+        .contains('TestWidgetsFlutterBinding');
+  } on Object {
+    return false;
+  }
+}
+
+class _WrapBackupRequest {
+  const _WrapBackupRequest({
+    required this.appId,
+    required this.schemaVersion,
+    required this.createdAtUtc,
+    required this.payload,
+  });
+
+  final String appId;
+  final int schemaVersion;
+  final DateTime createdAtUtc;
+  final Map<String, Object?> payload;
+}
+
+Uint8List _wrapBackupWorker(_WrapBackupRequest req) {
+  return BackupEnvelope.wrap(
+    appId: req.appId,
+    schemaVersion: req.schemaVersion,
+    createdAt: req.createdAtUtc,
+    payload: req.payload,
+  );
+}
 
 /// Conformant OpenHearth `.ohbk` backup serializer wrapping Lucida's
 /// metadata, DAM ratings, non-destructive edit recipes, smart albums,
@@ -29,16 +63,30 @@ class LucidaBackupSerializer
   @override
   Future<Uint8List> dumpAll() async {
     final payload = _library.exportBackupMap();
+    var hasLockedBlobs = false;
     if (_lockedFolder != null) {
       final lockedBlobs = await _lockedFolder.exportEncryptedBackupBlobs();
       if (lockedBlobs.isNotEmpty) {
         payload['lockedFolderBlobs'] = lockedBlobs;
+        hasLockedBlobs = true;
       }
+    }
+    final now = _clock.now().toUtc();
+    if (!kIsWeb && !_isBackupWidgetTestHost() && hasLockedBlobs) {
+      return compute(
+        _wrapBackupWorker,
+        _WrapBackupRequest(
+          appId: appId,
+          schemaVersion: currentSchemaVersion,
+          createdAtUtc: now,
+          payload: payload,
+        ),
+      );
     }
     return BackupEnvelope.wrap(
       appId: appId,
       schemaVersion: currentSchemaVersion,
-      createdAt: _clock.now().toUtc(),
+      createdAt: now,
       payload: payload,
     );
   }

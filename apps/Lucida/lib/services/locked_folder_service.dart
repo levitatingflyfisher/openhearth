@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:sanctuary_auth_core/sanctuary_auth_core.dart';
 import 'package:uuid/uuid.dart';
@@ -565,6 +566,63 @@ Future<_DecryptAssetResult> _decryptAssetWorker(_DecryptAssetRequest req) async 
   return _DecryptAssetResult(meta: parsed.meta, bytes: parsed.bytes);
 }
 
+String _encodeBase64Worker(Uint8List raw) => base64Encode(raw);
+
+/// Cancellable handle returned by [LockedFolderService.requestDecryptedBytes].
+///
+/// Calling [cancel] when a grid tile scrolls off-screen drops any queued
+/// decryption before touching disk or crypto workers.
+class LockedDecryptTask {
+  LockedDecryptTask({
+    required this.future,
+    required VoidCallback onCancel,
+  }) : _onCancel = onCancel;
+
+  final Future<Uint8List?> future;
+  final VoidCallback _onCancel;
+  bool _cancelled = false;
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _onCancel();
+  }
+}
+
+class _DecryptJob {
+  _DecryptJob({
+    required this.assetId,
+    required this.epoch,
+  });
+
+  final String assetId;
+  final int epoch;
+  final Completer<Uint8List?> completer = Completer<Uint8List?>();
+  int activeWaiters = 0;
+  bool started = false;
+  bool completed = false;
+
+  void completeSafe(Uint8List? value) {
+    if (completed) return;
+    completed = true;
+    if (!completer.isCompleted) {
+      completer.complete(value);
+    }
+  }
+}
+
+void _clearFlutterImageCacheSafely() {
+  try {
+    final cache = PaintingBinding.instance.imageCache;
+    cache.clear();
+    cache.clearLiveImages();
+  } on Object {
+    // Pure Dart unit tests without WidgetsBinding skip PaintingBinding cleanup.
+  }
+}
+
 bool _isFlutterWidgetTestHost() {
   if (kReleaseMode || kProfileMode || kIsWeb) return false;
   try {
@@ -599,6 +657,7 @@ class LockedFolderService {
     int pbkdf2Iterations = defaultPbkdf2Iterations,
     int maxCachedEntries = defaultMaxCachedEntries,
     int maxCachedBytes = defaultMaxCachedBytes,
+    int maxConcurrentDecrypts = defaultMaxConcurrentDecrypts,
     bool? useBackgroundIsolates,
   })  : _storage = storage,
         _cipher = cipher ?? EnvelopeCipher(),
@@ -608,13 +667,17 @@ class LockedFolderService {
         _clock = lockedClock ?? const Clock(),
         _pbkdf2Iterations = pbkdf2Iterations,
         _maxCachedEntries = maxCachedEntries,
-        _maxCachedBytes = maxCachedBytes;
+        _maxCachedBytes = maxCachedBytes,
+        _maxConcurrentDecrypts = maxConcurrentDecrypts < 1
+            ? 1
+            : maxConcurrentDecrypts;
 
   static const String appDomain = 'lucida_locked';
   static const int minPassphraseLength = 4;
   static const int defaultPbkdf2Iterations = 4096;
   static const int defaultMaxCachedEntries = 32;
   static const int defaultMaxCachedBytes = 32 * 1024 * 1024; // 32 MiB
+  static const int defaultMaxConcurrentDecrypts = 2;
 
   static const String metaBlobKey = 'locked/meta.json';
   static const String indexBlobKey = 'locked/index.lclock';
@@ -626,6 +689,7 @@ class LockedFolderService {
   final int _pbkdf2Iterations;
   final int _maxCachedEntries;
   final int _maxCachedBytes;
+  final int _maxConcurrentDecrypts;
   final Uuid _uuid = const Uuid();
 
   bool _isConfigured = false;
@@ -636,8 +700,12 @@ class LockedFolderService {
   final Map<String, LockedFolderEntry> _entries = <String, LockedFolderEntry>{};
   final LinkedHashMap<String, Uint8List> _decryptedBytesCache =
       LinkedHashMap<String, Uint8List>();
-  final Map<String, Future<Uint8List?>> _inFlightDecrypts =
-      <String, Future<Uint8List?>>{};
+  final Map<String, _DecryptJob> _inFlightDecryptJobs = <String, _DecryptJob>{};
+  final List<_DecryptJob> _pendingDecryptQueue = <_DecryptJob>[];
+  int _activeDecryptCount = 0;
+  int _peakConcurrentDecrypts = 0;
+  int _cancelledDecryptCount = 0;
+  bool _pumpScheduled = false;
   int _cachedBytesTotal = 0;
   final List<MemoryReel> _customLockedReels = <MemoryReel>[];
   final Set<String> _dismissedLockedReelIds = <String>{};
@@ -647,6 +715,17 @@ class LockedFolderService {
   int get lockedItemCount => isUnlocked ? _entries.length : _lockedItemCount;
   int get cachedDecryptedEntryCount => _decryptedBytesCache.length;
   int get cachedDecryptedBytesTotal => _cachedBytesTotal;
+  int get maxConcurrentDecrypts => _maxConcurrentDecrypts;
+  int get activeDecryptCount => _activeDecryptCount;
+  int get pendingDecryptCount => _pendingDecryptQueue.length;
+  int get peakConcurrentDecrypts => _peakConcurrentDecrypts;
+  int get cancelledDecryptCount => _cancelledDecryptCount;
+
+  @visibleForTesting
+  void resetDecryptMetrics() {
+    _peakConcurrentDecrypts = _activeDecryptCount;
+    _cancelledDecryptCount = 0;
+  }
 
   /// Decrypted locked entries sorted newest-locked first. Empty when locked.
   List<LockedFolderEntry> get lockedEntries {
@@ -769,10 +848,10 @@ class LockedFolderService {
     );
 
     _sessionEpoch++;
+    _cancelAllDecryptJobs();
     _zeroizeBytes(_blobKey);
     _zeroizeBytes(_indexKey);
     _clearDecryptedBytesCache();
-    _inFlightDecrypts.clear();
     _blobKey = keys.blobKey;
     _indexKey = keys.indexKey;
     _entries.clear();
@@ -869,10 +948,10 @@ class LockedFolderService {
     }
 
     _sessionEpoch++;
+    _cancelAllDecryptJobs();
     _zeroizeBytes(_blobKey);
     _zeroizeBytes(_indexKey);
     _clearDecryptedBytesCache();
-    _inFlightDecrypts.clear();
     _blobKey = unlockResult.blobKey;
     _indexKey = unlockResult.indexKey;
     _entries
@@ -952,22 +1031,53 @@ class LockedFolderService {
     }
   }
 
-  /// Immediately zeros all in-memory cryptographic keys and clears the bounded
-  /// LRU decrypted byte cache, locked video key-frame cache, metadata entries,
-  /// and locked reels in O(1) constant time with zero disk I/O.
+  /// Immediately zeros all in-memory cryptographic keys, cancels all queued
+  /// decryptions, and clears the bounded LRU decrypted byte cache, locked
+  /// video key-frame cache, Flutter image cache, metadata entries, and locked
+  /// reels in O(1) constant time with zero disk I/O.
   void lock() {
+    final hadSensitiveState =
+        isUnlocked ||
+        _decryptedBytesCache.isNotEmpty ||
+        _inFlightDecryptJobs.isNotEmpty ||
+        _pendingDecryptQueue.isNotEmpty;
     _sessionEpoch++;
+    _cancelAllDecryptJobs();
     _zeroizeBytes(_blobKey);
     _zeroizeBytes(_indexKey);
     _clearDecryptedBytesCache();
-    _inFlightDecrypts.clear();
     VideoThumbnailCache.instance.evictLockedEntries();
+    if (hadSensitiveState) {
+      _clearFlutterImageCacheSafely();
+    }
     _blobKey = null;
     _indexKey = null;
     _lockedItemCount = _entries.isNotEmpty ? _entries.length : _lockedItemCount;
     _entries.clear();
     _customLockedReels.clear();
     _dismissedLockedReelIds.clear();
+  }
+
+  /// Drops all queued decryption work cleanly (for example when backgrounding
+  /// the app) without leaving any awaiting Future hanging.
+  void cancelPendingDecrypts() {
+    _cancelAllDecryptJobs();
+  }
+
+  void _cancelAllDecryptJobs() {
+    final queued = List<_DecryptJob>.from(_pendingDecryptQueue);
+    _pendingDecryptQueue.clear();
+    for (final job in queued) {
+      _cancelledDecryptCount++;
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+    }
+    final inFlight = List<_DecryptJob>.from(_inFlightDecryptJobs.values);
+    _inFlightDecryptJobs.clear();
+    for (final job in inFlight) {
+      job.activeWaiters = 0;
+      job.completeSafe(null);
+    }
   }
 
   void _clearDecryptedBytesCache() {
@@ -1015,31 +1125,125 @@ class LockedFolderService {
     }
   }
 
-  /// Lazily decrypts and caches image/video bytes for [assetId] in a background
-  /// isolate while unlocked. Concurrent calls for the same [assetId] share a
-  /// single in-flight decryption future; if [lock] is called before decryption
-  /// finishes, the stale plaintext buffer is zeroized and discarded.
-  Future<Uint8List?> getDecryptedBytes(String assetId) async {
-    _requireUnlocked();
+  /// Requests lazy bounded-concurrency decryption for [assetId] with LIFO
+  /// viewport priority and cancellation support.
+  ///
+  /// When a grid tile scrolls off-screen, calling [LockedDecryptTask.cancel]
+  /// removes queued work before touching disk or crypto workers.
+  LockedDecryptTask requestDecryptedBytes(String assetId) {
+    if (!isUnlocked) {
+      return LockedDecryptTask(
+        future: Future<Uint8List?>.value(null),
+        onCancel: () {},
+      );
+    }
     final cached = peekDecryptedBytes(assetId);
-    if (cached != null) return cached;
+    if (cached != null) {
+      return LockedDecryptTask(
+        future: Future<Uint8List?>.value(cached),
+        onCancel: () {},
+      );
+    }
 
-    final existingFuture = _inFlightDecrypts[assetId];
-    if (existingFuture != null) return existingFuture;
-
-    final epoch = _sessionEpoch;
-    final future = _decryptBytesForCache(assetId, epoch);
-    _inFlightDecrypts[assetId] = future;
-    try {
-      return await future;
-    } finally {
-      if (identical(_inFlightDecrypts[assetId], future)) {
-        _inFlightDecrypts.remove(assetId);
+    var job = _inFlightDecryptJobs[assetId];
+    if (job != null && !job.completed && job.epoch == _sessionEpoch) {
+      job.activeWaiters++;
+      if (!job.started) {
+        // Promote to top of LIFO stack so newly visible tiles decrypt first.
+        _pendingDecryptQueue.remove(job);
+        _pendingDecryptQueue.add(job);
       }
+    } else {
+      job = _DecryptJob(assetId: assetId, epoch: _sessionEpoch)
+        ..activeWaiters = 1;
+      _inFlightDecryptJobs[assetId] = job;
+      _pendingDecryptQueue.add(job);
+      _scheduleDecryptPump();
+    }
+
+    final capturedJob = job;
+    return LockedDecryptTask(
+      future: capturedJob.completer.future,
+      onCancel: () {
+        if (capturedJob.completed) return;
+        if (capturedJob.activeWaiters > 0) {
+          capturedJob.activeWaiters--;
+        }
+        if (capturedJob.activeWaiters == 0 && !capturedJob.started) {
+          _pendingDecryptQueue.remove(capturedJob);
+          if (identical(_inFlightDecryptJobs[assetId], capturedJob)) {
+            _inFlightDecryptJobs.remove(assetId);
+          }
+          _cancelledDecryptCount++;
+          capturedJob.completeSafe(null);
+        }
+      },
+    );
+  }
+
+  /// Lazily decrypts and caches image/video bytes for [assetId] in a background
+  /// isolate while unlocked using bounded concurrency and LIFO viewport order.
+  Future<Uint8List?> getDecryptedBytes(String assetId) {
+    _requireUnlocked();
+    return requestDecryptedBytes(assetId).future;
+  }
+
+  void _scheduleDecryptPump() {
+    if (_pumpScheduled) return;
+    _pumpScheduled = true;
+    scheduleMicrotask(() {
+      _pumpScheduled = false;
+      _pumpDecryptQueue();
+    });
+  }
+
+  void _pumpDecryptQueue() {
+    while (_activeDecryptCount < _maxConcurrentDecrypts &&
+        _pendingDecryptQueue.isNotEmpty) {
+      // Pop from the end (LIFO) so tiles currently in the viewport win.
+      final job = _pendingDecryptQueue.removeLast();
+      if (job.completed) continue;
+      if (job.activeWaiters <= 0 || !isUnlocked || job.epoch != _sessionEpoch) {
+        if (identical(_inFlightDecryptJobs[job.assetId], job)) {
+          _inFlightDecryptJobs.remove(job.assetId);
+        }
+        if (job.activeWaiters <= 0) {
+          _cancelledDecryptCount++;
+        }
+        job.completeSafe(null);
+        continue;
+      }
+
+      job.started = true;
+      _activeDecryptCount++;
+      if (_activeDecryptCount > _peakConcurrentDecrypts) {
+        _peakConcurrentDecrypts = _activeDecryptCount;
+      }
+      unawaited(_runDecryptJob(job));
+    }
+  }
+
+  Future<void> _runDecryptJob(_DecryptJob job) async {
+    try {
+      final bytes = await _decryptBytesForCache(job.assetId, job.epoch);
+      if (job.activeWaiters <= 0 || !isUnlocked || job.epoch != _sessionEpoch) {
+        job.completeSafe(null);
+      } else {
+        job.completeSafe(bytes);
+      }
+    } on Object {
+      job.completeSafe(null);
+    } finally {
+      if (identical(_inFlightDecryptJobs[job.assetId], job)) {
+        _inFlightDecryptJobs.remove(job.assetId);
+      }
+      _activeDecryptCount--;
+      _pumpDecryptQueue();
     }
   }
 
   Future<Uint8List?> _decryptBytesForCache(String assetId, int epoch) async {
+    if (!isUnlocked || _sessionEpoch != epoch) return null;
     final decrypted = await decryptLockedAsset(assetId);
     final bytes = decrypted.bytes;
     if (bytes == null) return null;
@@ -1496,7 +1700,9 @@ class LockedFolderService {
     for (final key in keys) {
       final raw = await _storage.readLockedBlob(key);
       if (raw != null) {
-        out[key] = base64Encode(raw);
+        out[key] = (_useIsolateCrypto && raw.length >= 64 * 1024)
+            ? await compute(_encodeBase64Worker, raw)
+            : base64Encode(raw);
       }
     }
     return out;

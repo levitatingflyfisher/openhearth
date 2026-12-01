@@ -43,7 +43,8 @@ class LocalVideoPlayerWidget extends StatefulWidget {
   State<LocalVideoPlayerWidget> createState() => _LocalVideoPlayerWidgetState();
 }
 
-class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
+class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget>
+    with WidgetsBindingObserver {
   static const MethodChannel _channel = MethodChannel(
     'com.openhearth.lucida/video_texture',
   );
@@ -54,6 +55,8 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
   int _videoHeight = 0;
   late bool _isPlaying;
   late bool _isMuted;
+  bool _wasPlayingBeforeBackground = false;
+  bool _syncInFlight = false;
   int _positionMs = 0;
   late int _durationMs;
 
@@ -75,11 +78,37 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _isPlaying = widget.externalPlaying ?? widget.autoPlay;
     _isMuted = widget.externalMuted ?? widget.startMuted;
     _durationMs = widget.asset.durationMs ?? 0;
     if (_hasNativePlayableSource) {
       unawaited(_initNativeTexture());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      if (_isPlaying) {
+        _wasPlayingBeforeBackground = true;
+        unawaited(_setPlaying(false));
+      }
+    } else if (state == AppLifecycleState.resumed && mounted) {
+      if (_textureId != null && _pollTimer == null) {
+        _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+          _syncFromNative();
+        });
+      }
+      if (_wasPlayingBeforeBackground) {
+        _wasPlayingBeforeBackground = false;
+        unawaited(_setPlaying(true));
+      }
     }
   }
 
@@ -112,6 +141,7 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
     unawaited(_disposeNativeTexture());
     super.dispose();
@@ -178,7 +208,8 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
 
   Future<void> _syncFromNative() async {
     final id = _textureId;
-    if (id == null || !mounted) return;
+    if (id == null || !mounted || _syncInFlight) return;
+    _syncInFlight = true;
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>(
         'getPlaybackState',
@@ -212,6 +243,8 @@ class _LocalVideoPlayerWidgetState extends State<LocalVideoPlayerWidget> {
       // Ignore transient teardown ticks.
     } on MissingPluginException {
       _pollTimer?.cancel();
+    } finally {
+      _syncInFlight = false;
     }
   }
 
