@@ -317,9 +317,9 @@ Directions:
       expect(res.notice, isNotNull);
     });
 
-    test('RapidOnnxOcrAdapter invokes local bytes reader and ONNX callback',
+    test('DocTrOnnxOcrAdapter invokes local bytes reader and ONNX callback',
         () async {
-      final adapter = RapidOnnxOcrAdapter(
+      final adapter = DocTrOnnxOcrAdapter(
         readImageBytes: (_) async => Uint8List.fromList([1, 2, 3]),
         runOnnxOcr: (bytes) async =>
             bytes.length == 3 ? 'Apple Pie\n2 cups apples' : '',
@@ -328,7 +328,7 @@ Directions:
       final res = await adapter.extractText('/tmp/pie.jpg');
       expect(res.hasText, isTrue);
       expect(res.text, contains('Apple Pie'));
-      expect(res.engineName, 'RapidOCR ONNX');
+      expect(res.engineName, 'DocTR / Tesseract-5');
     });
   });
 

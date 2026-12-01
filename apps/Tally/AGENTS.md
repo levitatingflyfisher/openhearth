@@ -13,7 +13,7 @@ apps/Tally/
     models/
       receipt.dart                # Immutable Receipt, ReceiptLineItem, MathCheckResult, integer-cent helpers
     services/
-      ocr_engine.dart             # Pluggable offline ReceiptOcrEngine (local text + ONNX RapidOCR adapter)
+      ocr_engine.dart             # Pluggable offline ReceiptOcrEngine (local text + DocTR / Tesseract-5 adapter)
       receipt_parser.dart         # Deterministic thermal receipt OCR parser & category classifier
       hledger_exporter.dart       # Balanced Glean hledger .journal generator + journal verifier
       receipt_repository.dart     # SharedPreferences JSON persistence + JournalFileWriter

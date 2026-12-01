@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Domovoi</string>
+    <string name="perm_use_domovoi_label">Use OpenHearth Domovoi</string>
+    <string name="perm_use_domovoi_desc">Allows signed OpenHearth family apps to bind to shared local models and the opt-in Family Data Airlock.</string>
+</resources>

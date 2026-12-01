@@ -23,31 +23,31 @@ abstract class OcrExtractor {
   });
 }
 
-/// Optional callback hook for a local RapidOCR / ONNX Runtime bridge.
-typedef RapidOcrOnnxDelegate = Future<String> Function(
+/// Optional callback hook for a local DocTR / Tesseract-5 ONNX Runtime bridge.
+typedef DocTrOcrDelegate = Future<String> Function(
   Uint8List imageBytes, {
   required String mimeType,
 });
 
 /// Pluggable offline extractor combining plain-text/multi-page PDF extraction
-/// (including FlateDecode streams) with an optional RapidOCR/ONNX delegate.
+/// (including FlateDecode streams) with an optional DocTR / Tesseract-5 delegate.
 class LocalOcrExtractor implements OcrExtractor {
   const LocalOcrExtractor({
-    this.rapidOcrDelegate,
+    this.docTrOcrDelegate,
     this.pdfParser = const PureDartPdfParser(),
   });
 
-  /// When provided by a native ONNX RapidOCR runner, images are OCR'd locally.
-  final RapidOcrOnnxDelegate? rapidOcrDelegate;
+  /// When provided by a native DocTR / Tesseract-5 runner, images are OCR'd locally.
+  final DocTrOcrDelegate? docTrOcrDelegate;
   final PureDartPdfParser pdfParser;
 
   @override
-  String get engineName => rapidOcrDelegate != null
-      ? 'RapidOCR ONNX (local)'
-      : 'Built-in Multi-Page PDF & Text Extractor (RapidOCR hook ready)';
+  String get engineName => docTrOcrDelegate != null
+      ? 'DocTR / Tesseract-5 (local)'
+      : 'Built-in Multi-Page PDF & Text Extractor (DocTR / Tesseract-5 hook ready)';
 
   @override
-  bool get supportsImageOcr => rapidOcrDelegate != null;
+  bool get supportsImageOcr => docTrOcrDelegate != null;
 
   @override
   Future<String> extractText(
@@ -75,8 +75,8 @@ class LocalOcrExtractor implements OcrExtractor {
       return parsed.fullText.trim();
     }
 
-    if (lowerMime.startsWith('image/') && rapidOcrDelegate != null) {
-      return (await rapidOcrDelegate!(bytes, mimeType: mimeType)).trim();
+    if (lowerMime.startsWith('image/') && docTrOcrDelegate != null) {
+      return (await docTrOcrDelegate!(bytes, mimeType: mimeType)).trim();
     }
 
     return '';

@@ -15,7 +15,7 @@
 - `lib/models/signature_model.dart` - `SignaturePoint`, `SignatureStroke`, `SavedSignature`, `PdfStampKind`, `PdfPlacedStamp`.
 - `lib/services/vault_storage.dart` - `VaultStorageBackend`, `InMemoryVaultStorage`, `FileVaultStorage`.
 - `lib/services/vault_service.dart` - Encrypted local vault engine (ChaCha20-Poly1305 AEAD, HKDF domain separation, SHA-256 verification, linked revision history, page bookmarks, vital card metadata, soft-delete, expiration alerts, saved signatures).
-- `lib/services/ocr_extractor.dart` - Offline `OcrExtractor`, `LocalOcrExtractor`, `OcrAutoSuggester`, and `RapidOcrOnnxDelegate` hook.
+- `lib/services/ocr_extractor.dart` - Offline `OcrExtractor`, `LocalOcrExtractor`, `OcrAutoSuggester`, and `DocTrOcrDelegate` hook.
 - `lib/services/search_index.dart` - Local BM25 inverted search index (`VaultSearchIndex`).
 - `lib/services/pdf_parser.dart` - Pure-Dart multi-page PDF 1.4+ parser (`PureDartPdfParser`) with FlateDecode decompression, literal/hex text extraction, MediaBox/rotation support, and cross-page text search.
 - `lib/services/pdf_signer.dart` - Standards-compliant pure-Dart PDF 1.4 multi-page assembler, vector ink & form stamper, and diagonal verification watermark exporter (`PureDartPdfSigner`).

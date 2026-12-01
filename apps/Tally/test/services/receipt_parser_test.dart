@@ -329,8 +329,8 @@ TOTAL SALE:                      18.62
       expect(result.confidence, greaterThan(0.9));
     });
 
-    test('OnnxRapidOcrEngine reports unavailable cleanly when weights absent', () async {
-      const engine = OnnxRapidOcrEngine();
+    test('DocTrOcrEngine reports unavailable cleanly when weights absent', () async {
+      const engine = DocTrOcrEngine();
       expect(engine.isModelReady, isFalse);
       await expectLater(
         () => engine.extractTextFromImage('/tmp/nonexistent.jpg'),

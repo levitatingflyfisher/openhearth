@@ -1,0 +1,81 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Signature-level permission: only apps signed with the OpenHearth key
+         can bind to Domovoi. Third-party apps are rejected by the Android kernel. -->
+    <permission
+        android:name="com.openhearth.permission.USE_DOMOVOI"
+        android:protectionLevel="signature"
+        android:label="@string/perm_use_domovoi_label"
+        android:description="@string/perm_use_domovoi_desc" />
+
+    <!-- Only Domovoi itself declares INTERNET (strictly for user-initiated model
+         downloads, LAN Stove pairing on port 4663, or opt-in Cloud Airlock). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="@string/app_name"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Local-only bound inference daemon (:inference). Unloads idle models after 60s. -->
+        <service
+            android:name=".service.DomovoiLocalService"
+            android:process=":inference"
+            android:exported="true"
+            android:permission="com.openhearth.permission.USE_DOMOVOI">
+            <intent-filter>
+                <action android:name="com.openhearth.domovoi.ACTION_BIND_LOCAL" />
+            </intent-filter>
+        </service>
+
+        <!-- Opt-in Airlock and Home Stove relay service (:airlock). Master Switch defaults OFF. -->
+        <service
+            android:name=".service.DomovoiAirlockRelayService"
+            android:process=":airlock"
+            android:exported="true"
+            android:permission="com.openhearth.permission.USE_DOMOVOI">
+            <intent-filter>
+                <action android:name="com.openhearth.domovoi.ACTION_BIND_AIRLOCK" />
+            </intent-filter>
+        </service>
+
+        <!-- Read-only ParcelFileDescriptor model vault for zero-copy mmap access. -->
+        <provider
+            android:name=".vault.ModelVaultProvider"
+            android:authorities="com.openhearth.domovoi.vault"
+            android:exported="true"
+            android:readPermission="com.openhearth.permission.USE_DOMOVOI"
+            android:grantUriPermissions="false" />
+
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+</manifest>

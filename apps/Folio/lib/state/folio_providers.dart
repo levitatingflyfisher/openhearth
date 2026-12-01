@@ -30,7 +30,7 @@ final vaultStorageProvider = Provider<VaultStorageBackend>(
 /// Clock provider for deterministic expiry alerts and timestamps in tests.
 final folioClockProvider = Provider<Clock>((_) => const Clock());
 
-/// Offline OCR / text extractor hook (pluggable RapidOCR ONNX delegate).
+/// Offline OCR / text extractor hook (pluggable DocTR / Tesseract-5 delegate).
 final ocrExtractorProvider = Provider<OcrExtractor>(
   (_) => const LocalOcrExtractor(),
 );

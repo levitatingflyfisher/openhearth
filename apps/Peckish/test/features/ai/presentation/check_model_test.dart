@@ -134,7 +134,7 @@ void main() {
       ok: true,
       elapsed: Duration(milliseconds: 42),
       backend: 'gpu',
-      modelId: 'qwen-2.5-0.5b-it',
+      modelId: 'gemma-4-e2b-it',
       abi: 'android_arm64',
     ));
     await tester.pumpWidget(host(brain));
@@ -157,7 +157,7 @@ void main() {
     expect(find.textContaining('pass: true'), findsOneWidget);
     expect(find.textContaining('elapsed: 42ms'), findsOneWidget);
     expect(find.textContaining('backend: gpu'), findsOneWidget);
-    expect(find.textContaining('model: qwen-2.5-0.5b-it'), findsOneWidget);
+    expect(find.textContaining('model: gemma-4-e2b-it'), findsOneWidget);
     expect(find.textContaining('abi: android_arm64'), findsOneWidget);
     await unmount(tester);
   });
@@ -169,7 +169,7 @@ void main() {
       ok: false,
       elapsed: Duration(milliseconds: 12),
       backend: 'cpu-fallback',
-      modelId: 'qwen-2.5-0.5b-it',
+      modelId: 'gemma-4-e2b-it',
       abi: 'android_arm64',
       error: 'Exception: native crash',
     ));

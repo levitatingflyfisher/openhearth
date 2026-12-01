@@ -19,7 +19,9 @@
 ///   - [ChallengeStore] — single-use TTL replay protection
 library;
 
+export 'src/airlock_scrubber.dart';
 export 'src/brain.dart';
+export 'src/model/domovoi_model_ids.dart';
 export 'src/model/model_spec.dart';
 export 'src/model/model_trust.dart';
 export 'src/transfer/resumable_transfer.dart';

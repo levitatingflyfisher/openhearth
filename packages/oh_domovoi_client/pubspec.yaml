@@ -1,0 +1,27 @@
+name: oh_domovoi_client
+description: "Signature-locked Android AIDL and SharedMemory IPC client for OpenHearth Domovoi."
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  domovoi:
+    path: ../domovoi
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.openhearth.domovoi.client
+        pluginClass: DomovoiClientPlugin
+
+resolution: workspace

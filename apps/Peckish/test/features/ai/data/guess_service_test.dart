@@ -67,7 +67,7 @@ void main() {
     const config = AiConfig(
       backend: AiBackend.openaiCompat,
       baseUrl: 'http://localhost:8080',
-      model: 'qwen2.5:1.5b',
+      model: 'gemma4:e2b',
     );
 
     test('posts to /v1/chat/completions and reads the choice', () async {
@@ -104,7 +104,7 @@ void main() {
         config: const AiConfig(
           backend: AiBackend.openaiCompat,
           baseUrl: 'http://localhost:11434/v1',
-          model: 'qwen2.5:1.5b',
+          model: 'gemma4:e2b',
         ),
         httpClient: MockClient((r) async {
           seen = r;

@@ -200,7 +200,7 @@ class StoveServer {
         'messages': [
           {'role': 'user', 'content': prompt},
         ],
-        if (maxTokens != null) 'max_tokens': maxTokens,
+        'max_tokens': ?maxTokens,
       },
     );
     final choices = res.data!['choices'] as List<dynamic>;

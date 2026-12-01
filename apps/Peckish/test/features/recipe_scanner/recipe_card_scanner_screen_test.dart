@@ -168,7 +168,7 @@ Directions:
   testWidgets('pluggable OCR photo flow extracts and parses card text',
       (tester) async {
     final db = AppDatabase(NativeDatabase.memory());
-    final fakeOcr = RapidOnnxOcrAdapter(
+    final fakeOcr = DocTrOnnxOcrAdapter(
       readImageBytes: (_) async => Uint8List.fromList([7, 8, 9]),
       runOnnxOcr: (_) async => '''
 Skillet Cornbread

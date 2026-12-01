@@ -11,7 +11,7 @@ Organized using the Diataxis framework.
 
 - **Back up your vault:** Open **Vault** (top bar) -> **Encrypted Backup (.ohbk)** -> **Set up encrypted backup** to generate and verify 12 BIP39 recovery words, then tap **Export backup**.
 - **Restore a deleted document:** Tap **Undo** on the persistent bottom bar, or open **Vault** -> **Recently Deleted** -> **Restore**.
-- **Connect an on-device RapidOCR ONNX delegate:** Override `ocrExtractorProvider` with `LocalOcrExtractor(rapidOcrDelegate: yourLocalRunner)`.
+- **Connect an on-device DocTR / Tesseract-5 delegate:** Override `ocrExtractorProvider` with `LocalOcrExtractor(docTrOcrDelegate: yourLocalRunner)`.
 
 ## Reference
 

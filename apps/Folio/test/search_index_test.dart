@@ -98,7 +98,7 @@ void main() {
   });
 
   group('LocalOcrExtractor', () {
-    test('extracts plain text, uncompressed PDF literal strings, and RapidOCR delegate output', () async {
+    test('extracts plain text, uncompressed PDF literal strings, and DocTR delegate output', () async {
       const extractor = LocalOcrExtractor();
       final txt = await extractor.extractText(
         Uint8List.fromList(utf8.encode('Policy Number 88412')),
@@ -115,12 +115,12 @@ void main() {
       );
       expect(pdfText, contains('School Field Trip Consent'));
 
-      final withRapidOcr = LocalOcrExtractor(
-        rapidOcrDelegate: (bytes, {required mimeType}) async =>
+      final withDocTr = LocalOcrExtractor(
+        docTrOcrDelegate: (bytes, {required mimeType}) async =>
             'SCANNED RECEIPT TOTAL 42.50',
       );
-      expect(withRapidOcr.supportsImageOcr, isTrue);
-      final ocrOut = await withRapidOcr.extractText(
+      expect(withDocTr.supportsImageOcr, isTrue);
+      final ocrOut = await withDocTr.extractText(
         Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]),
         mimeType: 'image/png',
       );

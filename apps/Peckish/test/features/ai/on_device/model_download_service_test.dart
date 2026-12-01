@@ -68,7 +68,7 @@ void main() {
     if (tempDir.existsSync()) await tempDir.delete(recursive: true);
   });
 
-  const spec = PeckishModelSpec.qwen05;
+  const spec = PeckishModelSpec.gemma4E2b;
 
   File finalFile() => File('${tempDir.path}/${spec.fileName}');
 
@@ -127,7 +127,7 @@ void main() {
         fileName: 'test-model.task',
         downloadUrl: 'https://example.test/model',
         sizeBytes: payload.length,
-        modelType: 'qwen',
+        modelType: 'gemmaIt',
         description: 'test',
       );
     });

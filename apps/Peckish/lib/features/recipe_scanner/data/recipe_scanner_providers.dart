@@ -9,7 +9,7 @@ final recipeCardParserProvider =
     Provider.autoDispose<RecipeCardParser>((_) => const RecipeCardParser());
 
 /// Pluggable local OCR extractor (defaults to the offline manual fallback
-/// until a local RapidOCR ONNX engine is registered).
+/// until a local DocTR / Tesseract-5 engine is registered).
 final recipeCardOcrProvider = Provider.autoDispose<RecipeCardOcrExtractor>(
   (_) => const ManualFallbackOcrExtractor(),
 );

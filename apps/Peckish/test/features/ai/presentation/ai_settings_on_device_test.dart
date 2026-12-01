@@ -120,8 +120,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pumpAndSettle();
-    expect(find.textContaining('Qwen 2.5 0.5B'), findsOneWidget);
-    expect(find.textContaining('Qwen 2.5 1.5B'), findsOneWidget);
+    expect(find.textContaining('Gemma 4 E2B'), findsOneWidget);
+    expect(find.textContaining('Gemma 4 E4B'), findsOneWidget);
     expect(find.text('Download'), findsNWidgets(2));
 
     await tester.runAsync(() async {
@@ -139,7 +139,7 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await tester.runAsync(() async {
       // Pre-installed small model, so the radio is selectable on open.
-      await File('${tempDir.path}/qwen25-0-5b-it-q8.task')
+      await File('${tempDir.path}/gemma4-e2b-it-int4.task')
           .writeAsBytes(Uint8List(2 * 1024 * 1024));
     });
     await open(tester);
@@ -157,7 +157,7 @@ void main() {
 
     final saved = await tester.runAsync(() => repo.load());
     expect(saved!.backend, AiBackend.onDevice);
-    expect(saved.model, 'qwen-2.5-0.5b-it',
+    expect(saved.model, 'gemma-4-e2b-it',
         reason: 'the chosen spec id rides the config model slot');
     await unmount(tester);
   });
@@ -166,7 +166,7 @@ void main() {
       (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await tester.runAsync(() async {
-      await File('${tempDir.path}/qwen25-0-5b-it-q8.task.part')
+      await File('${tempDir.path}/gemma4-e2b-it-int4.task.part')
           .writeAsBytes(Uint8List(1024 * 1024));
     });
     await open(tester);
@@ -189,7 +189,7 @@ void main() {
   testWidgets('delete asks first, then the model is gone', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await tester.runAsync(() async {
-      await File('${tempDir.path}/qwen25-0-5b-it-q8.task')
+      await File('${tempDir.path}/gemma4-e2b-it-int4.task')
           .writeAsBytes(Uint8List(2 * 1024 * 1024));
     });
     await open(tester);

@@ -46,7 +46,7 @@ void main() {
     await repo.save(const AiConfig(
       backend: AiBackend.openaiCompat,
       baseUrl: 'http://localhost:8080',
-      model: 'qwen2.5:1.5b',
+      model: 'gemma4:e2b',
     ));
     loaded = await repo.load();
     expect(loaded.backend, AiBackend.openaiCompat);

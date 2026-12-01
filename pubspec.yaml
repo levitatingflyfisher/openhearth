@@ -10,7 +10,9 @@ workspace:
 - packages/oh_release_kit
 - packages/elo_engine
 - packages/domovoi
+- packages/oh_domovoi_client
 - apps/Bulwark
+- apps/Domovoi
 - apps/Folio
 - apps/Furrow
 - apps/Glass

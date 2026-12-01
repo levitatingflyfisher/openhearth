@@ -108,7 +108,7 @@ class _AiSettingsDialogState extends ConsumerState<_AiSettingsDialog> {
                       controller: _model,
                       decoration: const InputDecoration(
                         labelText: 'Model name',
-                        hintText: 'qwen2.5:1.5b',
+                        hintText: 'gemma4:e2b',
                       ),
                     ),
                     const SizedBox(height: AppSpacing.sm),

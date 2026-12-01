@@ -7,7 +7,7 @@ import 'package:test/test.dart';
 /// A spec that satisfies every trust law; each test breaks exactly one.
 ModelSpec spec({
   String downloadUrl =
-      'https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/'
+      'https://huggingface.co/litert-community/Gemma4-E2B-it/'
           'resolve/main/model.task',
   String fileName = 'model.task',
   bool requiresToken = false,
@@ -18,7 +18,7 @@ ModelSpec spec({
       fileName: fileName,
       downloadUrl: downloadUrl,
       sizeBytes: 1,
-      modelType: 'qwen',
+      modelType: 'gemmaIt',
       description: 'd',
     );
 
@@ -74,7 +74,7 @@ void main() {
         downloadUrl: 'https://huggingface.co/litert-community/M/'
             'resolve/main/model.task',
         sizeBytes: 1,
-        modelType: 'qwen',
+        modelType: 'gemmaIt',
         description: 'd',
         requiresToken: true,
       );
@@ -96,7 +96,7 @@ void main() {
         fileName: 'model.gguf',
         downloadUrl: 'http://example.com/google/M/resolve/main/model.gguf',
         sizeBytes: 1,
-        modelType: 'qwen',
+        modelType: 'gemmaIt',
         description: 'd',
         requiresToken: true,
       );

@@ -97,7 +97,7 @@ class LocalFaceClusterDelegate implements FaceClusterDelegate {
   }
 }
 
-/// Pluggable local OCR extractor hook (ready for RapidOCR ONNX).
+/// Pluggable local OCR extractor hook (ready for DocTR / Tesseract-5).
 abstract class PhotoOcrDelegate {
   String get modelName;
   String extractText(PhotoAsset asset, Uint8List? bytes);
@@ -107,7 +107,7 @@ class LocalPhotoOcrDelegate implements PhotoOcrDelegate {
   const LocalPhotoOcrDelegate();
 
   @override
-  String get modelName => 'RapidOCR-offline';
+  String get modelName => 'DocTR-Tesseract5-offline';
 
   @override
   String extractText(PhotoAsset asset, Uint8List? bytes) {

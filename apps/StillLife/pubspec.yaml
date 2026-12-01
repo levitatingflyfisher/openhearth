@@ -2,7 +2,7 @@ name: still_life
 description: Still Life - Home Inventory Management System. Offline-first, privacy-respecting
   home inventory with AI-powered video walkthrough analysis.
 publish_to: none
-version: 1.1.0+4
+version: 1.1.0+5
 environment:
   sdk: ^3.10.7
 dependencies:

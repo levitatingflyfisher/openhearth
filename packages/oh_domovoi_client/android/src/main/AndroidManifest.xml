@@ -1,0 +1,15 @@
+<!-- Ghost-tier client library manifest for OpenHearth Domovoi IPC.
+     ZERO android.permission.INTERNET declared or merged.
+     Only signature-locked local IPC to com.openhearth.domovoi. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="com.openhearth.permission.USE_DOMOVOI" />
+
+    <queries>
+        <package android:name="com.openhearth.domovoi" />
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+</manifest>

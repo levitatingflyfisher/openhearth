@@ -12,7 +12,7 @@ class RecipeCardOcrResult {
   /// Extracted plain text ready for `RecipeCardParser.parse`.
   final String text;
 
-  /// Human-readable engine label (for example `RapidOCR ONNX` or `Manual entry`).
+  /// Human-readable engine label (for example `DocTR / Tesseract-5` or `Manual entry`).
   final String engineName;
 
   /// Optional mean line recognition confidence in [0.0, 1.0].
@@ -37,7 +37,7 @@ abstract interface class RecipeCardOcrExtractor {
   Future<RecipeCardOcrResult> extractText(String imagePath);
 }
 
-/// Default offline extractor used when no local RapidOCR ONNX weights are
+/// Default offline extractor used when no local DocTR / Tesseract-5 weights are
 /// installed yet. Keeps the selected photo attached for reference and guides
 /// the user to paste, dictate, or type the card text below.
 class ManualFallbackOcrExtractor implements RecipeCardOcrExtractor {
@@ -59,13 +59,13 @@ class ManualFallbackOcrExtractor implements RecipeCardOcrExtractor {
       );
 }
 
-/// Pluggable adapter designed to wrap a local RapidOCR ONNX inference runner
+/// Pluggable adapter designed to wrap a local DocTR / Tesseract-5 inference runner
 /// without changing the scanner UI or parser.
-class RapidOnnxOcrAdapter implements RecipeCardOcrExtractor {
-  const RapidOnnxOcrAdapter({
+class DocTrOnnxOcrAdapter implements RecipeCardOcrExtractor {
+  const DocTrOnnxOcrAdapter({
     required Future<Uint8List> Function(String imagePath) readImageBytes,
     required Future<String> Function(Uint8List imageBytes) runOnnxOcr,
-    this.engineName = 'RapidOCR ONNX',
+    this.engineName = 'DocTR / Tesseract-5',
   })  : _readImageBytes = readImageBytes,
         _runOnnxOcr = runOnnxOcr;
 

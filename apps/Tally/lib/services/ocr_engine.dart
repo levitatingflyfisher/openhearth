@@ -31,7 +31,7 @@ class OcrEngineUnavailableException implements Exception {
 /// Pluggable local OCR interface.
 ///
 /// Every implementation must run strictly offline on-device with zero network
-/// calls. Swap in an ONNX Runtime / RapidOCR / PaddleOCR mobile runner without
+/// calls. Swap in an ONNX Runtime / DocTR / Tesseract-5 mobile runner without
 /// changing the parsing or export layers.
 abstract interface class ReceiptOcrEngine {
   String get engineName;
@@ -73,17 +73,17 @@ class LocalTextFileOcrEngine implements ReceiptOcrEngine {
       );
     }
     throw const OcrEngineUnavailableException(
-      'Image OCR weights are not bundled yet. Install local RapidOCR ONNX models or paste receipt text.',
+      'Image OCR weights are not bundled yet. Install local DocTR / Tesseract-5 models or paste receipt text.',
     );
   }
 }
 
-/// Pluggable local ONNX / RapidOCR engine adapter.
+/// Pluggable local DocTR / Tesseract-5 ONNX engine adapter.
 ///
 /// Checks for local detection and recognition `.onnx` model files on disk.
 /// Never downloads weights over the network (Ghost-tier zero-INTERNET).
-class OnnxRapidOcrEngine implements ReceiptOcrEngine {
-  const OnnxRapidOcrEngine({
+class DocTrOcrEngine implements ReceiptOcrEngine {
+  const DocTrOcrEngine({
     this.detModelPath,
     this.recModelPath,
   });
@@ -92,7 +92,7 @@ class OnnxRapidOcrEngine implements ReceiptOcrEngine {
   final String? recModelPath;
 
   @override
-  String get engineName => 'RapidOCR ONNX (local)';
+  String get engineName => 'DocTR / Tesseract-5 (local)';
 
   @override
   bool get isModelReady {
@@ -106,7 +106,7 @@ class OnnxRapidOcrEngine implements ReceiptOcrEngine {
   Future<OcrResult> extractTextFromImage(String imagePath) async {
     if (!isModelReady) {
       throw const OcrEngineUnavailableException(
-        'Local RapidOCR ONNX weights are not installed on this device. Paste OCR text or import a .txt capture instead.',
+        'Local DocTR / Tesseract-5 weights are not installed on this device. Paste OCR text or import a .txt capture instead.',
       );
     }
     final file = File(imagePath);

@@ -7,24 +7,24 @@ void main() {
   group('ModelSpec', () {
     test('is const-constructible and carries every field', () {
       const spec = ModelSpec(
-        id: 'qwen-2.5-0.5b-it',
-        displayName: 'Qwen 2.5 0.5B',
-        fileName: 'qwen25-0-5b-it-q8.task',
+        id: 'gemma-4-e2b-it',
+        displayName: 'Gemma 4 E2B',
+        fileName: 'gemma4-e2b-it-int4.task',
         downloadUrl:
-            'https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/'
+            'https://huggingface.co/litert-community/Gemma4-E2B-it/'
             'resolve/main/'
-            'Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task',
-        sizeBytes: 572000000,
-        modelType: 'qwen',
+            'gemma4-e2b-it-int4.task',
+        sizeBytes: 1550000000,
+        modelType: 'gemmaIt',
         description: 'Small and quick.',
       );
 
-      expect(spec.id, 'qwen-2.5-0.5b-it');
-      expect(spec.displayName, 'Qwen 2.5 0.5B');
-      expect(spec.fileName, 'qwen25-0-5b-it-q8.task');
+      expect(spec.id, 'gemma-4-e2b-it');
+      expect(spec.displayName, 'Gemma 4 E2B');
+      expect(spec.fileName, 'gemma4-e2b-it-int4.task');
       expect(spec.downloadUrl, contains('huggingface.co/litert-community/'));
-      expect(spec.sizeBytes, 572000000);
-      expect(spec.modelType, 'qwen');
+      expect(spec.sizeBytes, 1550000000);
+      expect(spec.modelType, 'gemmaIt');
       expect(spec.description, 'Small and quick.');
     });
 
@@ -36,7 +36,7 @@ void main() {
         fileName: 'x.task',
         downloadUrl: 'https://huggingface.co/litert-community/X/x.task',
         sizeBytes: 1,
-        modelType: 'qwen',
+        modelType: 'gemmaIt',
         description: 'd',
       );
       expect(spec.requiresToken, isFalse);
@@ -49,7 +49,7 @@ void main() {
         fileName: 'x.task',
         downloadUrl: 'https://huggingface.co/litert-community/X/x.task',
         sizeBytes: 1,
-        modelType: 'qwen',
+        modelType: 'gemmaIt',
         description: 'd',
         requiresToken: true,
       );

@@ -116,15 +116,15 @@ void main() {
   }
 
   test('a downloaded model answers, cool-headed and single-turn', () async {
-    await installFake(PeckishModelSpec.qwen05);
+    await installFake(PeckishModelSpec.gemma4E2b);
     var loads = 0;
     final fake = _FakeModel('{"foods":[{"name":"Toast","kcal":80}]}');
     final brain = GemmaLocalBrain(
       downloads: downloads,
-      modelId: () => 'qwen-2.5-0.5b-it',
+      modelId: () => 'gemma-4-e2b-it',
       modelLoader: (spec, backend) async {
         loads++;
-        expect(spec.id, 'qwen-2.5-0.5b-it');
+        expect(spec.id, 'gemma-4-e2b-it');
         expect(backend, PreferredBackend.gpu,
             reason: 'gpu is the first attempt, every session');
         return fake;
@@ -149,7 +149,7 @@ void main() {
     var loaderCalled = false;
     final brain = GemmaLocalBrain(
       downloads: downloads,
-      modelId: () => 'qwen-2.5-0.5b-it',
+      modelId: () => 'gemma-4-e2b-it',
       modelLoader: (_, _) async {
         loaderCalled = true;
         return _FakeModel('');
@@ -165,9 +165,9 @@ void main() {
   });
 
   test('switching models closes the old one and loads the new', () async {
-    await installFake(PeckishModelSpec.qwen05);
-    await installFake(PeckishModelSpec.qwen15);
-    var current = 'qwen-2.5-0.5b-it';
+    await installFake(PeckishModelSpec.gemma4E2b);
+    await installFake(PeckishModelSpec.gemma4E4b);
+    var current = 'gemma-4-e2b-it';
     final loaded = <String, _FakeModel>{};
     final brain = GemmaLocalBrain(
       downloads: downloads,
@@ -177,22 +177,22 @@ void main() {
     );
 
     await brain.complete('one');
-    current = 'qwen-2.5-1.5b-it';
+    current = 'gemma-4-e4b-it';
     await brain.complete('two');
 
-    expect(loaded.keys, ['qwen-2.5-0.5b-it', 'qwen-2.5-1.5b-it']);
-    expect(loaded['qwen-2.5-0.5b-it']!.closed, isTrue,
+    expect(loaded.keys, ['gemma-4-e2b-it', 'gemma-4-e4b-it']);
+    expect(loaded['gemma-4-e2b-it']!.closed, isTrue,
         reason: 'one resident model at a time — the old one is closed');
   });
 
   group('GPU-path resilience', () {
     test('a GPU load failure retries once on CPU, and that answers',
         () async {
-      await installFake(PeckishModelSpec.qwen05);
+      await installFake(PeckishModelSpec.gemma4E2b);
       final attempts = <PreferredBackend>[];
       final brain = GemmaLocalBrain(
         downloads: downloads,
-        modelId: () => 'qwen-2.5-0.5b-it',
+        modelId: () => 'gemma-4-e2b-it',
         modelLoader: (spec, backend) async {
           attempts.add(backend);
           if (backend == PreferredBackend.gpu) {
@@ -209,9 +209,9 @@ void main() {
 
     test('the CPU fallback is sticky: the next guess never retries GPU',
         () async {
-      await installFake(PeckishModelSpec.qwen05);
-      await installFake(PeckishModelSpec.qwen15);
-      var current = 'qwen-2.5-0.5b-it';
+      await installFake(PeckishModelSpec.gemma4E2b);
+      await installFake(PeckishModelSpec.gemma4E4b);
+      var current = 'gemma-4-e2b-it';
       var gpuAttempts = 0;
       final brain = GemmaLocalBrain(
         downloads: downloads,
@@ -226,7 +226,7 @@ void main() {
       );
 
       await brain.complete('one'); // gpu fails, cpu answers
-      current = 'qwen-2.5-1.5b-it'; // a DIFFERENT model, same session
+      current = 'gemma-4-e4b-it'; // a DIFFERENT model, same session
       await brain.complete('two');
 
       expect(gpuAttempts, 1,
@@ -236,10 +236,10 @@ void main() {
 
     test('both backends failing is one calm line, not a stack trace',
         () async {
-      await installFake(PeckishModelSpec.qwen05);
+      await installFake(PeckishModelSpec.gemma4E2b);
       final brain = GemmaLocalBrain(
         downloads: downloads,
-        modelId: () => 'qwen-2.5-0.5b-it',
+        modelId: () => 'gemma-4-e2b-it',
         modelLoader: (_, _) async => throw Exception('native crash'),
       );
 
@@ -256,10 +256,10 @@ void main() {
       () {
     test('a load stuck past its deadline is a calm timeout, both backends',
         () async {
-      await installFake(PeckishModelSpec.qwen05);
+      await installFake(PeckishModelSpec.gemma4E2b);
       final brain = GemmaLocalBrain(
         downloads: downloads,
-        modelId: () => 'qwen-2.5-0.5b-it',
+        modelId: () => 'gemma-4-e2b-it',
         initTimeout: const Duration(milliseconds: 30),
         modelLoader: (_, _) => Completer<InferenceModel>().future, // hangs
       );
@@ -271,10 +271,10 @@ void main() {
     });
 
     test('a guess stuck past its deadline is a calm timeout', () async {
-      await installFake(PeckishModelSpec.qwen05);
+      await installFake(PeckishModelSpec.gemma4E2b);
       final brain = GemmaLocalBrain(
         downloads: downloads,
-        modelId: () => 'qwen-2.5-0.5b-it',
+        modelId: () => 'gemma-4-e2b-it',
         completeTimeout: const Duration(milliseconds: 30),
         modelLoader: (_, _) async =>
             _FakeModel('unreachable', hangOnSession: true),
@@ -296,16 +296,16 @@ void main() {
   group('checkModel — the phone-test evidence line', () {
     test('a pass reports elapsed time, backend, model id, and the ABI',
         () async {
-      await installFake(PeckishModelSpec.qwen05);
+      await installFake(PeckishModelSpec.gemma4E2b);
       final brain = GemmaLocalBrain(
         downloads: downloads,
-        modelId: () => 'qwen-2.5-0.5b-it',
+        modelId: () => 'gemma-4-e2b-it',
         modelLoader: (_, _) async => _FakeModel('ok'),
       );
 
       final result = await brain.checkModel();
       expect(result.ok, isTrue);
-      expect(result.modelId, 'qwen-2.5-0.5b-it');
+      expect(result.modelId, 'gemma-4-e2b-it');
       expect(result.backend, 'gpu');
       expect(result.abi, isNotEmpty);
       expect(result.error, isNull);
@@ -315,7 +315,7 @@ void main() {
         () async {
       final brain = GemmaLocalBrain(
         downloads: downloads,
-        modelId: () => 'qwen-2.5-0.5b-it',
+        modelId: () => 'gemma-4-e2b-it',
         modelLoader: (_, _) async => _FakeModel(''),
       );
 
@@ -329,10 +329,10 @@ void main() {
 
     test('checkModel reports which backend actually answered after a '
         'fallback', () async {
-      await installFake(PeckishModelSpec.qwen05);
+      await installFake(PeckishModelSpec.gemma4E2b);
       final brain = GemmaLocalBrain(
         downloads: downloads,
-        modelId: () => 'qwen-2.5-0.5b-it',
+        modelId: () => 'gemma-4-e2b-it',
         modelLoader: (_, backend) async {
           if (backend == PreferredBackend.gpu) {
             throw Exception('delegate init failed');

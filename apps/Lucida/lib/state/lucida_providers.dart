@@ -171,7 +171,7 @@ class LucidaState {
       enabled: true,
       embeddingModel: 'SigLIP-2-base-offline',
       faceModel: 'YuNet-SFace-offline',
-      ocrModel: 'RapidOCR-offline',
+      ocrModel: 'DocTR-Tesseract5-offline',
       indexedCount: 0,
       pendingCount: 0,
     ),
