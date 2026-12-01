@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Camera-lucida viewfinder corner brackets -->
+    <path
+        android:pathData="M26,37 L26,30 Q26,26 30,26 L37,26 M71,26 L78,26 Q82,26 82,30 L82,37 M82,71 L82,78 Q82,82 78,82 L71,82 M37,82 L30,82 Q26,82 26,78 L26,71"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Arched photo frame outline -->
+    <path
+        android:pathData="M35.75,51 A18.25,18.25 0 0,1 72.25,51 L72.25,71.5 Q72.25,75.25 68.5,75.25 L39.5,75.25 Q35.75,75.25 35.75,71.5 Z"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="round" />
+
+    <!-- Clipped sun and rolling meadow silhouette -->
+    <group>
+        <clip-path android:pathData="M37.5,51 A16.5,16.5 0 0,1 70.5,51 L70.5,71 Q70.5,73.5 68,73.5 L40,73.5 Q37.5,73.5 37.5,71 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M60.5,42.2 A4.8,4.8 0 1,0 60.5,51.8 A4.8,4.8 0 1,0 60.5,42.2 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M36,63 C44,55 53,55.5 61,61.5 C66,65 69,63.5 72,61.5 L72,75 L36,75 Z" />
+    </group>
+</vector>

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:openhearth_design/openhearth_design.dart';
@@ -72,7 +73,18 @@ class _TallyAppState extends ConsumerState<TallyApp> {
       darkTheme: TallyTheme.dark,
       themeMode: themePref.themeMode,
       home: const HomeScreen(),
-      builder: ohWebDataNoticeBuilder,
+      builder: (context, child) {
+        final wrapped = ohWebDataNoticeBuilder(context, child);
+        final theme = Theme.of(context);
+        final overlay = theme.appBarTheme.systemOverlayStyle ??
+            (theme.brightness == Brightness.dark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark);
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlay,
+          child: wrapped,
+        );
+      },
     );
   }
 }

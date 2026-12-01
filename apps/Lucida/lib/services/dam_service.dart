@@ -9,18 +9,21 @@ class SmartAlbum {
     required this.id,
     required this.name,
     required this.queryExpression,
+    this.description = '',
     this.isBuiltIn = false,
   });
 
   final String id;
   final String name;
   final String queryExpression;
+  final String description;
   final bool isBuiltIn;
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         'queryExpression': queryExpression,
+        'description': description,
         'isBuiltIn': isBuiltIn,
       };
 
@@ -29,6 +32,7 @@ class SmartAlbum {
       id: json['id'] as String,
       name: json['name'] as String,
       queryExpression: json['queryExpression'] as String,
+      description: (json['description'] as String?) ?? '',
       isBuiltIn: (json['isBuiltIn'] as bool?) ?? false,
     );
   }
@@ -125,36 +129,42 @@ class DamService {
       name: 'Grandparents Safe (4★+)',
       queryExpression:
           'rating >= 4 AND (clearance == grandparentsOk OR clearance == printReady)',
+      description: '4+ stars, ready to share with family or print',
       isBuiltIn: true,
     ),
     SmartAlbum(
       id: 'smart_print_ready',
       name: 'Print Ready Selects',
       queryExpression: 'clearance == printReady AND flag == pick',
+      description: 'Picked photos cleared for printing',
       isBuiltIn: true,
     ),
     SmartAlbum(
       id: 'smart_picks',
       name: 'Curated Picks',
       queryExpression: 'flag == pick',
+      description: 'Photos flagged as picks',
       isBuiltIn: true,
     ),
     SmartAlbum(
       id: 'smart_rejects',
       name: 'Rejects Review',
       queryExpression: 'flag == reject',
+      description: 'Photos flagged for review or removal',
       isBuiltIn: true,
     ),
     SmartAlbum(
       id: 'smart_private',
       name: 'Private Vault Only',
       queryExpression: 'clearance == privateVault',
+      description: 'Photos kept private to this device',
       isBuiltIn: true,
     ),
     SmartAlbum(
       id: 'smart_punctum',
       name: 'Punctum Day Highlights',
       queryExpression: 'punctum == true',
+      description: 'Photos linked to a Punctum Temporis day',
       isBuiltIn: true,
     ),
   ];

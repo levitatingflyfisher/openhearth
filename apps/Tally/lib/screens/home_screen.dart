@@ -125,7 +125,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               controller: _searchController,
               decoration: InputDecoration(
                 prefixIcon: const Icon(Icons.search),
-                hintText: 'Search merchant, item, or category',
+                hintText: 'Search store, item, or category',
                 suffixIcon: filter.query.isEmpty
                     ? null
                     : IconButton(
@@ -140,42 +140,60 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               onChanged: (value) =>
                   ref.read(receiptFilterProvider.notifier).setQuery(value),
             ),
-            const SizedBox(height: OhSpacing.sm),
-            Wrap(
-              spacing: OhSpacing.xs,
-              runSpacing: OhSpacing.xs,
-              children: [
-                for (final status in ExportStatusFilter.values)
-                  _FilterButton(
-                    label: status.label,
-                    selected: filter.exportFilter == status,
-                    onPressed: () => ref
-                        .read(receiptFilterProvider.notifier)
-                        .setExportFilter(status),
-                  ),
-              ],
-            ),
-            const SizedBox(height: OhSpacing.xs),
-            Wrap(
-              spacing: OhSpacing.xs,
-              runSpacing: OhSpacing.xs,
-              children: [
-                _FilterButton(
-                  label: 'All categories',
-                  selected: filter.category == null,
-                  onPressed: () =>
-                      ref.read(receiptFilterProvider.notifier).setCategory(null),
+            if (activeCount > 0) ...[
+              const SizedBox(height: OhSpacing.sm),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.only(right: OhSpacing.md),
+                child: Row(
+                  children: [
+                    for (final status in ExportStatusFilter.values)
+                      Padding(
+                        padding: const EdgeInsets.only(right: OhSpacing.xs),
+                        child: _FilterButton(
+                          label: status.label,
+                          selected: filter.exportFilter == status,
+                          onPressed: () => ref
+                              .read(receiptFilterProvider.notifier)
+                              .setExportFilter(status),
+                        ),
+                      ),
+                  ],
                 ),
-                for (final cat in ExpenseCategories.selectable.take(5))
-                  _FilterButton(
-                    label: ExpenseCategories.shortLabel(cat),
-                    selected: filter.category == cat,
-                    onPressed: () => ref
-                        .read(receiptFilterProvider.notifier)
-                        .setCategory(filter.category == cat ? null : cat),
-                  ),
-              ],
-            ),
+              ),
+              const SizedBox(height: OhSpacing.xs),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.only(right: OhSpacing.md),
+                child: Row(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: OhSpacing.xs),
+                      child: _FilterButton(
+                        label: 'All categories',
+                        selected: filter.category == null,
+                        onPressed: () => ref
+                            .read(receiptFilterProvider.notifier)
+                            .setCategory(null),
+                      ),
+                    ),
+                    for (final cat in ExpenseCategories.selectable.take(5))
+                      Padding(
+                        padding: const EdgeInsets.only(right: OhSpacing.xs),
+                        child: _FilterButton(
+                          label: ExpenseCategories.shortLabel(cat),
+                          selected: filter.category == cat,
+                          onPressed: () => ref
+                              .read(receiptFilterProvider.notifier)
+                              .setCategory(
+                                filter.category == cat ? null : cat,
+                              ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: OhSpacing.md),
             if (receipts.isEmpty)
               _EmptyLedgerState(
@@ -201,7 +219,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             if (activeCount > 0) ...[
               const SizedBox(height: OhSpacing.sm),
               Text(
-                'Showing ${receipts.length} of $activeCount scanned receipt(s).',
+                'Showing ${receipts.length} of $activeCount '
+                '${activeCount == 1 ? 'receipt' : 'receipts'}.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: roles.textSecondary,
                 ),
@@ -300,9 +319,11 @@ class _MonthlySummaryCard extends StatelessWidget {
               children: [
                 _StatusBadge(
                   icon: Icons.receipt_outlined,
-                  label: '${summary.receiptCount} receipts',
-                  background: roles.attentionSurface,
-                  foreground: roles.attention,
+                  label: summary.receiptCount == 1
+                      ? '1 receipt'
+                      : '${summary.receiptCount} receipts',
+                  background: roles.successSurface,
+                  foreground: roles.success,
                 ),
                 if (summary.unexportedCount > 0)
                   _StatusBadge(
@@ -370,7 +391,8 @@ class _ReceiptCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '$dateStr - ${receipt.lineItems.length} item(s)',
+                          '$dateStr - ${receipt.lineItems.length} '
+                          '${receipt.lineItems.length == 1 ? 'item' : 'items'}',
                           style: theme.textTheme.bodySmall,
                         ),
                       ],
@@ -393,8 +415,12 @@ class _ReceiptCard extends StatelessWidget {
                     label: ExpenseCategories.shortLabel(
                       receipt.primaryCategory,
                     ),
-                    background: roles.attentionSurface,
-                    foreground: roles.attention,
+                    background: theme.brightness == Brightness.dark
+                        ? OhColors.darkSurfaceElevated
+                        : OhColors.hearth100,
+                    foreground: theme.brightness == Brightness.dark
+                        ? OhColors.hearth300
+                        : OhColors.hearth700,
                   ),
                   if (receipt.exportedToGlean)
                     _StatusBadge(
@@ -471,8 +497,14 @@ class _FilterButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final roles = OhColorRoles.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedBg =
+        isDark ? OhColors.darkSurfaceElevated : OhColors.hearth100;
+    final selectedFg = isDark ? OhColors.hearth300 : OhColors.hearth700;
+
     return OutlinedButton(
       onPressed: onPressed,
       style: OutlinedButton.styleFrom(
@@ -481,14 +513,18 @@ class _FilterButton extends StatelessWidget {
           horizontal: OhSpacing.md,
           vertical: OhSpacing.xs,
         ),
-        backgroundColor: selected ? roles.attentionSurface : null,
-        foregroundColor: selected ? roles.attention : scheme.onSurface,
+        backgroundColor: selected ? selectedBg : null,
+        foregroundColor: selected ? selectedFg : scheme.onSurface,
         side: BorderSide(
-          color: selected ? roles.attention : scheme.outline,
+          color: selected ? roles.warmth : scheme.outline,
           width: selected ? 1.5 : 1.0,
         ),
       ),
-      child: Text(label),
+      child: Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+      ),
     );
   }
 }
@@ -575,7 +611,7 @@ class _EmptyLedgerState extends StatelessWidget {
             Text(
               hasAnyReceipts
                   ? 'Clear your search or category filter to see your saved receipts.'
-                  : 'Tap Scan receipt below to paste OCR text, verify line-item math, and export balanced Glean hledger entries.',
+                  : 'Tap Scan receipt below to scan or enter a receipt, double-check the total, and send category splits to Glean.',
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: OhSpacing.md),

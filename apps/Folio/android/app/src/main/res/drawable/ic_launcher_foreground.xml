@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back folder tab and cover -->
+    <path
+        android:fillColor="#1B382D"
+        android:pathData="M29,35.2 Q29,32 32.2,32 L45.8,32 Q48,32 49.4,34 L51.5,37 L70.8,37 Q75,37 75,41.2 L75,67 Q75,70 72,70 L32,70 Q29,70 29,67 Z" />
+
+    <!-- Archival paper sheet edge -->
+    <path
+        android:fillColor="#FFFDF8"
+        android:pathData="M37,35.2 L69.5,35.2 Q71.5,35.2 71.5,37.2 L71.5,43 L35,43 L35,37.2 Q35,35.2 37,35.2 Z" />
+
+    <!-- Front folio cover -->
+    <path
+        android:fillColor="#24483A"
+        android:pathData="M33.5,40.5 L70.5,40.5 Q75,40.5 75,45 L75,70 Q75,74.5 70.5,74.5 L33.5,74.5 Q29,74.5 29,70 L29,45 Q29,40.5 33.5,40.5 Z" />
+
+    <!-- Spine crease -->
+    <path
+        android:pathData="M37.5,40.5 L37.5,74.5"
+        android:strokeColor="#1B382D"
+        android:strokeWidth="1.4" />
+
+    <!-- Spine stitching -->
+    <path
+        android:pathData="M33.3,45.5 L33.3,49.0 M33.3,52.5 L33.3,56.0 M33.3,59.5 L33.3,63.0 M33.3,66.5 L33.3,70.0"
+        android:strokeColor="#F2EADE"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round" />
+
+    <!-- Archival label lines -->
+    <path
+        android:pathData="M43.5,49.5 L64.5,49.5"
+        android:strokeColor="#F2EADE"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M43.5,55.8 L56.5,55.8"
+        android:strokeColor="#D9CBB6"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round" />
+
+    <!-- Terracotta wax seal with embossed inner ring -->
+    <path
+        android:fillColor="#F2EADE"
+        android:pathData="M67.5,54.8 A12.2,12.2 0 1,0 67.5,79.2 A12.2,12.2 0 1,0 67.5,54.8 Z" />
+    <path
+        android:fillColor="#B65132"
+        android:pathData="M67.5,57.0 A10.0,10.0 0 1,0 67.5,77.0 A10.0,10.0 0 1,0 67.5,57.0 Z" />
+    <path
+        android:pathData="M67.5,60.7 A6.3,6.3 0 1,0 67.5,73.3 A6.3,6.3 0 1,0 67.5,60.7 Z"
+        android:strokeColor="#F2EADE"
+        android:strokeWidth="1.6" />
+    <path
+        android:fillColor="#F2EADE"
+        android:pathData="M67.5,64.9 A2.1,2.1 0 1,0 67.5,69.1 A2.1,2.1 0 1,0 67.5,64.9 Z" />
+</vector>

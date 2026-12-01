@@ -18,7 +18,7 @@ enum DocumentCategory {
     id: 'insurance_legal',
     label: 'Insurance & Legal',
     shortLabel: 'Insurance',
-    icon: Icons.gavel_outlined,
+    icon: Icons.shield_outlined,
   ),
   medicalSchool(
     id: 'medical_school',

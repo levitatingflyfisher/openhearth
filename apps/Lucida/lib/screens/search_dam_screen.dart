@@ -43,7 +43,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Save Dynamic Smart Album'),
+        title: const Text('Save Smart Album'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -59,7 +59,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                 controller: exprCtrl,
                 maxLines: 2,
                 decoration: const InputDecoration(
-                  labelText: 'DAM Query Expression',
+                  labelText: 'Filter rule',
                 ),
               ),
             ],
@@ -97,14 +97,14 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Import PunctumTemporis Snapshot'),
+        title: const Text('Import Punctum Temporis Days'),
         content: SingleChildScrollView(
           child: TextField(
             key: const Key('punctum_import_json_field'),
             controller: ctrl,
             maxLines: 5,
             decoration: const InputDecoration(
-              labelText: 'Paste metadata.json or handoff JSON',
+              labelText: 'Paste day export JSON',
             ),
           ),
         ),
@@ -131,7 +131,10 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Linked ${days.length} PunctumTemporis day keys'),
+            content: Text(
+              'Linked ${days.length} Punctum Temporis '
+              '${days.length == 1 ? 'day' : 'days'}',
+            ),
           ),
         );
       } on Object catch (e) {
@@ -154,7 +157,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Search & DAM'),
+        title: const Text('Search'),
         actions: [
           OhBarActions(
             children: [
@@ -176,13 +179,13 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
             bottom: OhSpacing.xl,
           ),
           children: [
-            // Natural-Language + Structured Corporate DAM Search Box
+            // Search box for people, places, dates, or structured filters
             TextField(
               key: const Key('dam_search_field'),
               controller: _searchCtrl,
               decoration: InputDecoration(
-                labelText: 'Natural language or DAM query',
-                hintText: 'e.g. rating >= 4 AND person == "Leo"',
+                labelText: 'Search photos, people, places, or dates',
+                hintText: 'Try "Leo", "Lake Tahoe", or rating >= 4',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: state.searchQuery.isEmpty
                     ? null
@@ -200,7 +203,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
               runSpacing: OhSpacing.xs,
               children: [
                 ActionChip(
-                  label: const Text('rating >= 4'),
+                  label: const Text('4★ & up'),
                   onPressed: () => _applyQuery('rating >= 4'),
                 ),
                 ActionChip(
@@ -208,11 +211,11 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                   onPressed: () => _applyQuery('clearance == grandparentsOk'),
                 ),
                 ActionChip(
-                  label: const Text('flag == pick'),
+                  label: const Text('Picks'),
                   onPressed: () => _applyQuery('flag == pick'),
                 ),
                 ActionChip(
-                  label: const Text('tag:family'),
+                  label: const Text('Family'),
                   onPressed: () => _applyQuery('tag:family'),
                 ),
                 FilterChip(
@@ -238,7 +241,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                   child: Padding(
                     padding: OhSpacing.insetMd,
                     child: Text(
-                      'No photos matched "${state.searchQuery}". Try another keyword, person, place, or DAM filter.',
+                      'No photos matched "${state.searchQuery}". Try another keyword, person, place, or filter.',
                       style: theme.textTheme.bodyMedium,
                     ),
                   ),
@@ -281,29 +284,43 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
             ],
 
             // Saved Smart Albums
-            Text('Dynamic Smart Albums', style: theme.textTheme.titleMedium),
+            Text('Smart Albums', style: theme.textTheme.titleMedium),
             const SizedBox(height: OhSpacing.xs),
-            for (final album in state.smartAlbums)
-              Card(
-                margin: const EdgeInsets.only(bottom: OhSpacing.xs),
-                child: ListTile(
-                  key: Key('smart_album_${album.id}'),
-                  title: Text(album.name),
-                  subtitle: Text(
-                    '${DamService.filterByQuery(state.assets, album.queryExpression).length} matches | ${album.queryExpression}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: album.isBuiltIn
-                      ? const Icon(Icons.chevron_right)
-                      : IconButton(
-                          tooltip: 'Delete smart album',
-                          onPressed: () => notifier.deleteSmartAlbum(album.id),
-                          icon: const Icon(Icons.delete_outline),
-                        ),
-                  onTap: () => _applyQuery(album.queryExpression),
-                ),
+            for (final album in state.smartAlbums) ...[
+              Builder(
+                builder: (_) {
+                  final count = DamService.filterByQuery(
+                    state.assets,
+                    album.queryExpression,
+                  ).length;
+                  final countLabel = count == 1 ? '1 match' : '$count matches';
+                  final detail = album.description.isNotEmpty
+                      ? album.description
+                      : album.queryExpression;
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: OhSpacing.xs),
+                    child: ListTile(
+                      key: Key('smart_album_${album.id}'),
+                      title: Text(album.name),
+                      subtitle: Text(
+                        '$countLabel | $detail',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: album.isBuiltIn
+                          ? const Icon(Icons.chevron_right)
+                          : IconButton(
+                              tooltip: 'Delete smart album',
+                              onPressed: () =>
+                                  notifier.deleteSmartAlbum(album.id),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                      onTap: () => _applyQuery(album.queryExpression),
+                    ),
+                  );
+                },
               ),
+            ],
             const SizedBox(height: OhSpacing.md),
 
             // People & Pets Clusters
@@ -368,13 +385,13 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'PunctumTemporis Month Coverage (${coverage.year}-${coverage.month.toString().padLeft(2, '0')})',
+                        'Punctum Temporis Day Coverage (${coverage.year}-${coverage.month.toString().padLeft(2, '0')})',
                         style: theme.textTheme.titleSmall,
                       ),
                       const SizedBox(height: OhSpacing.xs),
                       Text(
                         '${coverage.coveredDayKeys.length} of ${coverage.totalDays} days highlighted | '
-                        '${coverage.gapDayKeys.length} open gaps',
+                        '${coverage.gapDayKeys.length} ${coverage.gapDayKeys.length == 1 ? 'open day' : 'open days'}',
                         style: theme.textTheme.bodySmall,
                       ),
                       const SizedBox(height: OhSpacing.sm),
@@ -429,7 +446,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                 title: const Text('Locked Folder'),
                 subtitle: Text(
                   !state.lockedFolderConfigured
-                      ? 'Set PIN for AEAD-encrypted sensitive photos (excluded from Search)'
+                      ? 'Set a PIN to hide and encrypt private photos (excluded from Search)'
                       : '${state.lockedFolderCount} encrypted '
                           '${state.lockedFolderCount == 1 ? 'item' : 'items'} '
                           'hidden from Search & Smart Albums',
@@ -454,7 +471,7 @@ class _SearchDamScreenState extends ConsumerState<SearchDamScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'SHA-256 Dedup & Bit-Rot Integrity Audit',
+                      'Duplicate & File Integrity Check',
                       style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: OhSpacing.xs),

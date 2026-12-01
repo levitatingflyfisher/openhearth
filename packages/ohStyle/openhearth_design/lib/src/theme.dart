@@ -1,5 +1,6 @@
 // packages/openhearth_design/lib/src/theme.dart
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'color_roles.dart';
 import 'colors.dart';
 import 'radii.dart';
@@ -177,6 +178,21 @@ abstract final class OhTheme {
     Color? textPrimaryOverride,
     Color? textSecondaryOverride,
   }) {
+    final overlayStyle = textThemeIsDark
+        ? SystemUiOverlayStyle.light.copyWith(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+            systemNavigationBarColor: scaffold,
+            systemNavigationBarIconBrightness: Brightness.light,
+          )
+        : SystemUiOverlayStyle.dark.copyWith(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.dark,
+            statusBarBrightness: Brightness.light,
+            systemNavigationBarColor: scaffold,
+            systemNavigationBarIconBrightness: Brightness.dark,
+          );
     return ThemeData(
       useMaterial3: true,
       colorScheme: cs,
@@ -193,6 +209,7 @@ abstract final class OhTheme {
         centerTitle: false,
         foregroundColor: onSurfaceForChrome,
         titleTextStyle: OhTypography.titleSm(color: onSurfaceForChrome),
+        systemOverlayStyle: overlayStyle,
       ),
       cardTheme: CardThemeData(
         color: cardColor,

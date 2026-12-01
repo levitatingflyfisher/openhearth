@@ -135,9 +135,13 @@ void main() {
     await tester.pumpWidget(wrapApp(storage));
     await tester.pumpAndSettle();
 
-    // Switch to Search & DAM
+    // Switch to Search
     await tester.tap(find.text('Search'));
     await tester.pumpAndSettle();
+
+    // Singular grammar and plain-English smart album subtitle checks
+    expect(find.textContaining('1 match |'), findsWidgets);
+    expect(find.textContaining('1 matches'), findsNothing);
 
     final searchList = find.byKey(const Key('search_dam_list'));
     await tester.dragUntilVisible(
@@ -155,8 +159,16 @@ void main() {
     await tester.tap(find.text('Vault'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Ghost-Tier Sovereign Photo Vault'), findsOneWidget);
+    expect(find.text('Private Local Photo Vault'), findsOneWidget);
+    expect(find.text('On-device face & text search'), findsOneWidget);
     expect(find.byKey(const Key('offline_ml_toggle')), findsOneWidget);
+    await tester.dragUntilVisible(
+      find.byKey(const Key('punctum_bridge_toggle')),
+      find.byKey(const Key('settings_list_view')),
+      const Offset(0, -150),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Punctum Temporis Day Link'), findsOneWidget);
     expect(find.byKey(const Key('punctum_bridge_toggle')), findsOneWidget);
 
     await tester.dragUntilVisible(

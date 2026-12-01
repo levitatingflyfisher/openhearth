@@ -15,11 +15,13 @@ class PhotoCanvasView extends StatelessWidget {
     required this.asset,
     this.compact = false,
     this.applyAspectCrop = false,
+    this.showDateStampOverlay = true,
   });
 
   final PhotoAsset asset;
   final bool compact;
   final bool applyAspectCrop;
+  final bool showDateStampOverlay;
 
   static List<Color> _paletteForSeed(int seed) {
     final palettes = <List<Color>>[
@@ -103,7 +105,7 @@ class PhotoCanvasView extends StatelessWidget {
               color: Colors.white.withValues(alpha: 0.85),
             ),
           ),
-          if (!compact)
+          if (!compact && asset.editRecipe.quickCaption.isEmpty)
             Positioned(
               left: OhSpacing.md,
               right: OhSpacing.md,
@@ -164,16 +166,16 @@ class PhotoCanvasView extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         content,
-        // Snapchat-style quick caption bar overlay
+        // Quick caption strip pinned cleanly to the bottom edge so it never covers the subject
         if (recipe.quickCaption.isNotEmpty)
           Align(
-            alignment: Alignment.center,
+            alignment: Alignment.bottomCenter,
             child: Container(
               width: double.infinity,
-              color: Colors.black.withValues(alpha: 0.56),
+              color: Colors.black.withValues(alpha: 0.62),
               padding: EdgeInsets.symmetric(
-                horizontal: compact ? 4 : OhSpacing.md,
-                vertical: compact ? 2 : OhSpacing.xs,
+                horizontal: compact ? 6 : OhSpacing.md,
+                vertical: compact ? 3 : OhSpacing.xs,
               ),
               child: Text(
                 recipe.quickCaption,
@@ -187,11 +189,13 @@ class PhotoCanvasView extends StatelessWidget {
               ),
             ),
           ),
-        // Classic film camera date-stamp overlay
-        if (recipe.showDateStamp)
+        // Classic film camera date-stamp overlay (full-size canvas or when enabled)
+        if (recipe.showDateStamp && showDateStampOverlay)
           Positioned(
             right: compact ? 4 : OhSpacing.sm,
-            bottom: compact ? 4 : OhSpacing.sm,
+            bottom: recipe.quickCaption.isNotEmpty
+                ? (compact ? 24 : 40)
+                : (compact ? 4 : OhSpacing.sm),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
               decoration: BoxDecoration(
@@ -254,7 +258,11 @@ class PhotoGridTile extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              PhotoCanvasView(asset: asset, compact: true),
+              PhotoCanvasView(
+                asset: asset,
+                compact: true,
+                showDateStampOverlay: false,
+              ),
               // Top-left: selection circle or burst stack count
               Positioned(
                 top: 4,
@@ -326,61 +334,108 @@ class PhotoGridTile extends StatelessWidget {
                   ],
                 ),
               ),
-              // Bottom-left: Pick / Reject / Favorite / Star rating pill
+              // Bottom row: cleanly separated left badges (max 2) and optional compact date stamp
               Positioned(
                 left: 4,
-                bottom: 4,
+                right: 4,
+                bottom: asset.editRecipe.quickCaption.isNotEmpty ? 26 : 4,
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    if (asset.isFavorite)
-                      const _MiniBadge(
-                        icon: Icons.favorite,
-                        bg: Color.fromARGB(185, 0, 0, 0),
-                        fg: Colors.white,
-                      ),
-                    if (asset.cullFlag == CullFlag.pick)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 2),
-                        child: _MiniBadge(
-                          icon: Icons.flag,
-                          bg: roles.success,
-                          fg: Colors.white,
-                        ),
-                      ),
-                    if (asset.cullFlag == CullFlag.reject)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 2),
-                        child: _MiniBadge(
-                          icon: Icons.close,
-                          bg: roles.urgency,
-                          fg: Colors.white,
-                        ),
-                      ),
-                    if (asset.rating > 0)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 2),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.65),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            '${asset.rating}★',
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
-                                ?.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (asset.isFavorite)
+                              const _MiniBadge(
+                                icon: Icons.favorite,
+                                bg: Color.fromARGB(185, 0, 0, 0),
+                                fg: Colors.white,
+                              )
+                            else if (asset.cullFlag == CullFlag.pick)
+                              _MiniBadge(
+                                icon: Icons.flag,
+                                bg: roles.success,
+                                fg: Colors.white,
+                              )
+                            else if (asset.cullFlag == CullFlag.reject)
+                              _MiniBadge(
+                                icon: Icons.close,
+                                bg: roles.urgency,
+                                fg: Colors.white,
+                              ),
+                            if (asset.rating > 0)
+                              Padding(
+                                padding: EdgeInsets.only(
+                                  left: (asset.isFavorite ||
+                                          asset.cullFlag != CullFlag.unflagged)
+                                      ? 2
+                                      : 0,
                                 ),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.65),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '${asset.rating}★',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (asset.editRecipe.showDateStamp) ...[
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              _compactDateLabel(asset.dayKey),
+                              maxLines: 1,
+                              softWrap: false,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(
+                                    color:
+                                        const Color.fromARGB(255, 255, 198, 92),
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10,
+                                  ),
+                            ),
                           ),
                         ),
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -423,4 +478,30 @@ class _MiniBadge extends StatelessWidget {
       child: Icon(icon, size: 12, color: fg),
     );
   }
+}
+
+/// Formats `YYYY-MM-DD` as a compact grid-tile label like `Dec 3`.
+String _compactDateLabel(String dayKey) {
+  final parts = dayKey.split('-');
+  if (parts.length != 3) return dayKey;
+  final month = int.tryParse(parts[1]);
+  final day = int.tryParse(parts[2]);
+  if (month == null || day == null || month < 1 || month > 12) {
+    return dayKey;
+  }
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  return '${months[month - 1]} $day';
 }

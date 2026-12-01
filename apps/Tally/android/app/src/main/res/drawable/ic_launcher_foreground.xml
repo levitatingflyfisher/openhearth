@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Serrated paper receipt slip -->
+    <path
+        android:fillColor="#FFFDF8"
+        android:strokeColor="#24483A"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round"
+        android:pathData="M31.5,33.5 L35.3,29.5 L39.1,33.5 L42.9,29.5 L46.7,33.5 L50.5,29.5 L54.3,33.5 L58.1,29.5 L61.9,33.5 L65.7,29.5 L69.5,33.5 L69.5,73.5 L65.7,77.5 L61.9,73.5 L58.1,77.5 L54.3,73.5 L50.5,77.5 L46.7,73.5 L42.9,77.5 L39.1,73.5 L35.3,77.5 L31.5,73.5 Z" />
+
+    <!-- Itemized ledger rows -->
+    <path
+        android:pathData="M39.0,41.5 L53.5,41.5 M58.5,41.5 L63.0,41.5 M39.0,49.0 L51.0,49.0 M58.5,49.0 L63.0,49.0"
+        android:strokeColor="#24483A"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round" />
+
+    <!-- Subtotal dashed divider -->
+    <path
+        android:pathData="M39.0,56.0 L41.7,56.0 M45.3,56.0 L48.0,56.0 M51.6,56.0 L54.3,56.0 M57.9,56.0 L63.0,56.0"
+        android:strokeColor="#6D8C7F"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+
+    <!-- Total accent rule -->
+    <path
+        android:pathData="M39.0,62.8 L49.5,62.8"
+        android:strokeColor="#B65132"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+
+    <!-- Pine checkmark badge -->
+    <path
+        android:fillColor="#F2EADE"
+        android:pathData="M66.8,54.0 A13.2,13.2 0 1,0 66.8,80.4 A13.2,13.2 0 1,0 66.8,54.0 Z" />
+    <path
+        android:fillColor="#24483A"
+        android:pathData="M66.8,56.6 A10.6,10.6 0 1,0 66.8,77.8 A10.6,10.6 0 1,0 66.8,56.6 Z" />
+    <path
+        android:pathData="M62.0,67.3 L65.5,70.8 L72.0,63.8"
+        android:strokeColor="#FFFDF8"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

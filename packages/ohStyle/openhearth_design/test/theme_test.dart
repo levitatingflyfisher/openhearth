@@ -196,6 +196,20 @@ void main() {
     _test('light slider inactive track is neutral', () {
       expect(OhTheme.light().sliderTheme.inactiveTrackColor, OhColors.linen300);
     });
+    _test('appBarTheme sets dark status bar icons in light and light in dark', () {
+      expect(
+        OhTheme.light().appBarTheme.systemOverlayStyle?.statusBarIconBrightness,
+        Brightness.dark,
+      );
+      expect(
+        OhTheme.hearthDark().appBarTheme.systemOverlayStyle?.statusBarIconBrightness,
+        Brightness.light,
+      );
+      expect(
+        OhTheme.night().appBarTheme.systemOverlayStyle?.statusBarIconBrightness,
+        Brightness.light,
+      );
+    });
   });
 
   group('OhColorRoles.of without an OhTheme', () {

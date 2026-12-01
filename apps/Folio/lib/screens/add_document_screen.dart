@@ -562,13 +562,17 @@ class _CategorySelectPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedBg =
+        isDark ? OhColors.darkSurfaceElevated : OhColors.hearth100;
+    final selectedFg = isDark ? OhColors.hearth300 : OhColors.hearth700;
 
     return Semantics(
       button: true,
       selected: selected,
       label: category.label,
       child: Material(
-        color: selected ? roles.attentionSurface : theme.colorScheme.surface,
+        color: selected ? selectedBg : theme.colorScheme.surface,
         borderRadius: OhRadii.full,
         child: InkWell(
           onTap: onTap,
@@ -580,7 +584,7 @@ class _CategorySelectPill extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: OhRadii.full,
                 border: Border.all(
-                  color: selected ? roles.attention : roles.controlBorder,
+                  color: selected ? roles.warmth : roles.controlBorder,
                   width: selected ? 2 : 1,
                 ),
               ),
@@ -590,14 +594,14 @@ class _CategorySelectPill extends StatelessWidget {
                   Icon(
                     selected ? Icons.check_circle : category.icon,
                     size: 18,
-                    color: selected ? roles.attention : roles.icon,
+                    color: selected ? selectedFg : roles.icon,
                   ),
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
                       category.label,
                       style: theme.textTheme.labelLarge?.copyWith(
-                        color: selected ? roles.attention : roles.textPrimary,
+                        color: selected ? selectedFg : roles.textPrimary,
                       ),
                     ),
                   ),

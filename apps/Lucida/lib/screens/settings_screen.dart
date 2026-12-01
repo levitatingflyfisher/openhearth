@@ -22,6 +22,9 @@ class SettingsScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
     final ml = state.mlQueueStatus;
+    final photoCount = state.assets.length;
+    final folderCount = state.indexedFolders.length;
+    final stackCount = state.burstStacks.where((s) => s.isMultiShot).length;
 
     return Scaffold(
       appBar: AppBar(
@@ -51,7 +54,7 @@ class SettingsScreen extends ConsumerWidget {
                         const SizedBox(width: OhSpacing.sm),
                         Expanded(
                           child: Text(
-                            'Ghost-Tier Sovereign Photo Vault',
+                            'Private Local Photo Vault',
                             style: theme.textTheme.titleMedium,
                           ),
                         ),
@@ -59,11 +62,11 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: OhSpacing.sm),
                     Text(
-                      'Network: ZERO INTERNET permission declared\n'
-                      'Storage: In-place local & NAS paths (originals never locked in blobs)\n'
-                      'Indexed Assets: ${state.assets.length} photos across '
-                      '${state.indexedFolders.length} folders\n'
-                      'Burst Stacks: ${state.burstStacks.where((s) => s.isMultiShot).length} multi-shot groups',
+                      'Private & offline: no internet permission\n'
+                      'Storage: Original files stay in your local or home folders\n'
+                      'Library: $photoCount ${photoCount == 1 ? 'photo' : 'photos'} across '
+                      '$folderCount ${folderCount == 1 ? 'folder' : 'folders'}\n'
+                      'Burst stacks: $stackCount ${stackCount == 1 ? 'multi-shot group' : 'multi-shot groups'}',
                       style: theme.textTheme.bodySmall,
                     ),
                     if (state.indexedFolders.isNotEmpty) ...[
@@ -89,7 +92,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: OhSpacing.sm),
 
-            // Offline ML Index Queue Controls
+            // On-device face & text search indexing
             Card(
               child: Padding(
                 padding: OhSpacing.insetMd,
@@ -99,13 +102,35 @@ class SettingsScreen extends ConsumerWidget {
                     SwitchListTile(
                       key: const Key('offline_ml_toggle'),
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Local Offline ML Indexing'),
+                      title: const Text('On-device face & text search'),
                       subtitle: Text(
-                        '${ml.embeddingModel} | ${ml.faceModel} | ${ml.ocrModel}\n'
+                        'Finds people, scenes, and text in photos without leaving this device.\n'
                         'Indexed: ${ml.indexedCount} | Pending: ${ml.pendingCount}',
                       ),
                       value: state.localMlEnabled,
                       onChanged: notifier.setLocalMlEnabled,
+                    ),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(
+                        bottom: OhSpacing.sm,
+                      ),
+                      shape: const Border(),
+                      collapsedShape: const Border(),
+                      dense: true,
+                      title: Text(
+                        'Technical model details',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '${ml.embeddingModel} | ${ml.faceModel} | ${ml.ocrModel}',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
                     ),
                     OutlinedButton.icon(
                       key: const Key('run_ml_index_pass_button'),
@@ -116,8 +141,8 @@ class SettingsScreen extends ConsumerWidget {
                           SnackBar(
                             content: Text(
                               count == 0
-                                  ? 'All active photos are already locally indexed.'
-                                  : 'Indexed $count photos locally with ${ml.embeddingModel}.',
+                                  ? 'All active photos are already indexed on this device.'
+                                  : 'Indexed $count ${count == 1 ? 'photo' : 'photos'} on this device.',
                             ),
                           ),
                         );
@@ -126,7 +151,7 @@ class SettingsScreen extends ConsumerWidget {
                         minimumSize: const Size(48, 48),
                       ),
                       icon: const Icon(Icons.memory_outlined),
-                      label: const Text('Run Local ML Index Pass'),
+                      label: const Text('Index New Photos Now'),
                     ),
                   ],
                 ),
@@ -134,17 +159,17 @@ class SettingsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: OhSpacing.sm),
 
-            // Decoupled PunctumTemporis Interop Toggle
+            // Decoupled Punctum Temporis day link toggle
             Card(
               child: Padding(
                 padding: OhSpacing.insetMd,
                 child: SwitchListTile(
                   key: const Key('punctum_bridge_toggle'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('PunctumTemporis Loose Handoff'),
+                  title: const Text('Punctum Temporis Day Link'),
                   subtitle: Text(
-                    'Optional YYYY-MM-DD JSON handoff with zero app coupling. '
-                    'Linked imported days: ${state.importedPunctumDays.length}',
+                    'Optionally link day highlights with Punctum Temporis. '
+                    'Linked days: ${state.importedPunctumDays.length}',
                   ),
                   value: state.punctumBridgeEnabled,
                   onChanged: notifier.setPunctumBridgeEnabled,
@@ -211,7 +236,7 @@ class SettingsScreen extends ConsumerWidget {
                     title: const Text('Locked Folder'),
                     subtitle: Text(
                       !state.lockedFolderConfigured
-                          ? 'Set PIN for ChaCha20-Poly1305 AEAD encrypted vault'
+                          ? 'Set a PIN to encrypt private photos on this device'
                           : '${state.lockedFolderUnlocked ? 'Unlocked' : 'Locked'} | '
                               '${state.lockedFolderCount} encrypted '
                               '${state.lockedFolderCount == 1 ? 'item' : 'items'}',

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:openhearth_design/openhearth_design.dart';
 import 'package:sanctuary_backup_ui/sanctuary_backup_ui.dart';
@@ -37,6 +38,17 @@ class _FolioAppState extends ConsumerState<FolioApp> {
       theme: OhTheme.light(),
       darkTheme: OhTheme.hearthDark(),
       themeMode: themePref.themeMode,
+      builder: (context, child) {
+        final theme = Theme.of(context);
+        final overlay = theme.appBarTheme.systemOverlayStyle ??
+            (theme.brightness == Brightness.dark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark);
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlay,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const VaultHomeScreen(),
     );
   }

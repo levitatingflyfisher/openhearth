@@ -151,7 +151,7 @@ class MemorySearchService {
         TimelineSection(
           key: 'all',
           title: 'All Photos',
-          subtitle: '${sorted.length} items',
+          subtitle: sorted.length == 1 ? '1 photo' : '${sorted.length} photos',
           assets: sorted,
         ),
       ];

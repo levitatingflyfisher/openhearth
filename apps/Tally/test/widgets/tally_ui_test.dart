@@ -62,8 +62,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Empty state invitation is visible.
+        // Empty state invitation is visible and hides status/category filter clutter.
         expect(find.text('No receipts scanned yet'), findsOneWidget);
+        expect(find.text('All categories'), findsNothing);
+        expect(find.text('To export'), findsNothing);
 
         // Tap primary thumb-reachable Scan receipt button.
         await tester.tap(find.byKey(const Key('scan_receipt_primary_button')));

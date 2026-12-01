@@ -59,10 +59,12 @@ class SettingsScreen extends ConsumerWidget {
                     const SizedBox(height: OhSpacing.sm),
                     Text(
                       'Cipher: ChaCha20-Poly1305 AEAD | HKDF domain: folio\n'
-                      'Network: Ghost-tier offline (zero INTERNET permission)\n'
+                      'Network: Private & offline (no internet permission)\n'
                       'OCR Engine: ${ocrEngine.engineName}\n'
-                      'Stored: ${vaultState.documents.length} documents, '
-                      '${vaultState.savedSignatures.length} saved signatures',
+                      'Stored: ${vaultState.documents.length} '
+                      '${vaultState.documents.length == 1 ? 'document' : 'documents'}, '
+                      '${vaultState.savedSignatures.length} '
+                      '${vaultState.savedSignatures.length == 1 ? 'saved signature' : 'saved signatures'}',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: OhSpacing.md),

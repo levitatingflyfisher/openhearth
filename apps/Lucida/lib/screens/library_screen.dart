@@ -574,56 +574,71 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                     ),
                                   ),
 
-                                // Apple Photos Stepped Timeline Zoom selector
+                                // Compact single-line timeline zoom & burst stack toggle row
                                 SliverToBoxAdapter(
                                   child: Padding(
                                     padding: const EdgeInsets.only(
                                       bottom: OhSpacing.xs,
                                     ),
-                                    child: Wrap(
-                                      spacing: OhSpacing.xs,
-                                      runSpacing: OhSpacing.xs,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      children: [
-                                        for (final zoom
-                                            in TimelineZoomLevel.values)
-                                          ChoiceChip(
-                                            key: Key('zoom_${zoom.name}'),
-                                            selected: state.zoomLevel == zoom,
-                                            label: Text(zoom.label),
-                                            onSelected: (_) =>
-                                                notifier.setZoomLevel(zoom),
+                                    child: SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      padding: const EdgeInsets.only(
+                                        right: OhSpacing.md,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          for (final zoom
+                                              in TimelineZoomLevel.values)
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                right: OhSpacing.xs,
+                                              ),
+                                              child: ChoiceChip(
+                                                key: Key('zoom_${zoom.name}'),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                selected:
+                                                    state.zoomLevel == zoom,
+                                                label: Text(zoom.label),
+                                                onSelected: (_) =>
+                                                    notifier.setZoomLevel(zoom),
+                                              ),
+                                            ),
+                                          ActionChip(
+                                            key: const Key('stack_toggle_chip'),
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            avatar: Icon(
+                                              state.collapseBurstStacks
+                                                  ? Icons.burst_mode
+                                                  : Icons.grid_view,
+                                              size: 16,
+                                            ),
+                                            label: Text(
+                                              state.collapseBurstStacks
+                                                  ? 'Stacks On'
+                                                  : 'Stacks Off',
+                                            ),
+                                            onPressed:
+                                                notifier.toggleCollapseStacks,
                                           ),
-                                        ActionChip(
-                                          key: const Key('stack_toggle_chip'),
-                                          avatar: Icon(
-                                            state.collapseBurstStacks
-                                                ? Icons.burst_mode
-                                                : Icons.grid_view,
-                                            size: 16,
-                                          ),
-                                          label: Text(
-                                            state.collapseBurstStacks
-                                                ? 'Stacks On'
-                                                : 'Stacks Off',
-                                          ),
-                                          onPressed:
-                                              notifier.toggleCollapseStacks,
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
 
-                                // Quick Filter Pills
+                                // Compact single-line quick filter pills
                                 SliverToBoxAdapter(
                                   child: Padding(
                                     padding: const EdgeInsets.only(
-                                      bottom: OhSpacing.sm,
+                                      bottom: OhSpacing.xs,
                                     ),
                                     child: SingleChildScrollView(
                                       scrollDirection: Axis.horizontal,
+                                      padding: const EdgeInsets.only(
+                                        right: OhSpacing.md,
+                                      ),
                                       child: Row(
                                         children: [
                                           for (final filter
@@ -636,6 +651,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                                 key: Key(
                                                   'filter_${filter.name}',
                                                 ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
                                                 selected:
                                                     state.activeFilter ==
                                                         filter,
@@ -653,6 +670,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                                 key: const Key(
                                                   'open_archived_chip',
                                                 ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
                                                 avatar: const Icon(
                                                   Icons.archive_outlined,
                                                   size: 16,
@@ -886,12 +905,16 @@ class _ThrowbackCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                height: 88,
+                height: 80,
                 width: double.infinity,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    PhotoCanvasView(asset: memory.cover, compact: true),
+                    PhotoCanvasView(
+                      asset: memory.cover,
+                      compact: true,
+                      showDateStampOverlay: false,
+                    ),
                     Positioned(
                       top: 6,
                       left: 6,
@@ -977,8 +1000,8 @@ class _EmptyLibraryView extends StatelessWidget {
               ),
               const SizedBox(height: OhSpacing.xs),
               Text(
-                'Lucida indexes photos in-place on your device or NAS without '
-                'locking originals in proprietary blobs, with zero cloud upload.',
+                'Keep your photos right in your own folders on this device or '
+                'home drive. Originals stay untouched, with zero cloud upload.',
                 style: theme.textTheme.bodyMedium,
                 textAlign: TextAlign.center,
               ),

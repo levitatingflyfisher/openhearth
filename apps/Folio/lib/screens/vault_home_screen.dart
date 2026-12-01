@@ -239,7 +239,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen> {
           onChanged: (value) =>
               ref.read(folioVaultProvider.notifier).setSearchQuery(value),
           decoration: InputDecoration(
-            hintText: 'Search titles, tags, notes, or OCR text',
+            hintText: 'Search documents, tags, or notes',
             prefixIcon: const Icon(Icons.search),
             suffixIcon: vaultState.searchQuery.isNotEmpty
                 ? IconButton(
@@ -281,31 +281,42 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen> {
           const SizedBox(height: OhSpacing.sm),
         ],
 
-        // Category filter strip (wraps cleanly at 2.0x scale on 320dp)
-        Wrap(
-          spacing: OhSpacing.xs,
-          runSpacing: OhSpacing.xs,
-          children: [
-            _CategoryFilterPill(
-              label: 'All (${vaultState.documents.length})',
-              icon: Icons.folder_outlined,
-              selected:
-                  vaultState.selectedCategory == null && !vaultState.onlyExpiring,
-              onTap: () =>
-                  ref.read(folioVaultProvider.notifier).selectCategory(null),
+        // Single-row horizontal category filter strip (hidden when vault is empty)
+        if (vaultState.documents.isNotEmpty) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.only(right: OhSpacing.md),
+            child: Row(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: OhSpacing.xs),
+                  child: _CategoryFilterPill(
+                    label: 'All (${vaultState.documents.length})',
+                    icon: Icons.folder_outlined,
+                    selected: vaultState.selectedCategory == null &&
+                        !vaultState.onlyExpiring,
+                    onTap: () => ref
+                        .read(folioVaultProvider.notifier)
+                        .selectCategory(null),
+                  ),
+                ),
+                for (final category in DocumentCategory.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: OhSpacing.xs),
+                    child: _CategoryFilterPill(
+                      label: category.shortLabel,
+                      icon: category.icon,
+                      selected: vaultState.selectedCategory == category,
+                      onTap: () => ref
+                          .read(folioVaultProvider.notifier)
+                          .selectCategory(category),
+                    ),
+                  ),
+              ],
             ),
-            for (final category in DocumentCategory.values)
-              _CategoryFilterPill(
-                label: category.shortLabel,
-                icon: category.icon,
-                selected: vaultState.selectedCategory == category,
-                onTap: () => ref
-                    .read(folioVaultProvider.notifier)
-                    .selectCategory(category),
-              ),
-          ],
-        ),
-        const SizedBox(height: OhSpacing.md),
+          ),
+          const SizedBox(height: OhSpacing.md),
+        ],
 
         if (vaultState.documents.isEmpty)
           _EmptyVaultCard(
@@ -480,13 +491,17 @@ class _CategoryFilterPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final roles = OhColorRoles.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedBg =
+        isDark ? OhColors.darkSurfaceElevated : OhColors.hearth100;
+    final selectedFg = isDark ? OhColors.hearth300 : OhColors.hearth700;
 
     return Semantics(
       button: true,
       selected: selected,
       label: label,
       child: Material(
-        color: selected ? roles.attentionSurface : theme.colorScheme.surface,
+        color: selected ? selectedBg : theme.colorScheme.surface,
         borderRadius: OhRadii.full,
         child: InkWell(
           onTap: onTap,
@@ -498,7 +513,7 @@ class _CategoryFilterPill extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: OhRadii.full,
                 border: Border.all(
-                  color: selected ? roles.attention : roles.controlBorder,
+                  color: selected ? roles.warmth : roles.controlBorder,
                   width: selected ? 2 : 1,
                 ),
               ),
@@ -508,15 +523,16 @@ class _CategoryFilterPill extends StatelessWidget {
                   Icon(
                     selected ? Icons.check : icon,
                     size: 16,
-                    color: selected ? roles.attention : roles.icon,
+                    color: selected ? selectedFg : roles.icon,
                   ),
                   const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      label,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: selected ? roles.attention : roles.textPrimary,
-                      ),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: selected ? selectedFg : roles.textPrimary,
+                      fontWeight: selected ? FontWeight.w600 : null,
                     ),
                   ),
                 ],
@@ -618,8 +634,12 @@ class _DocumentCard extends StatelessWidget {
                         label: doc.signedRevisions.length > 1
                             ? 'Signed (${doc.signedRevisions.length} revs)'
                             : 'Signed',
-                        foreground: roles.attention,
-                        background: roles.attentionSurface,
+                        foreground: theme.brightness == Brightness.dark
+                            ? OhColors.hearth300
+                            : OhColors.hearth700,
+                        background: theme.brightness == Brightness.dark
+                            ? OhColors.darkSurfaceElevated
+                            : OhColors.hearth100,
                       ),
                     if (alert != null && alert.urgency != ExpirationUrgency.valid)
                       _TinyBadge(
@@ -785,23 +805,143 @@ class _ErgonomicBottomBar extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: OhPage.phoneMaxWidth),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 360 ||
-                      MediaQuery.textScalerOf(context).scale(14) > 20;
-                  if (compact) {
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                  final textScale =
+                      MediaQuery.textScalerOf(context).scale(14) / 14.0;
+                  final singleRowFits =
+                      constraints.maxWidth >= 352 * textScale;
+                  final secondaryRowFits =
+                      constraints.maxWidth >= 240 * textScale;
+                  final compactOutlinedStyle = OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 52),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
+                  );
+                  final compactElevatedStyle = ElevatedButton.styleFrom(
+                    minimumSize: const Size(48, 52),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                  );
+
+                  if (singleRowFits) {
+                    return Row(
                       children: [
-                        ElevatedButton.icon(
-                          key: const Key('home_add_document_button'),
-                          onPressed: onAddDocument,
-                          style: ElevatedButton.styleFrom(
-                            minimumSize: const Size(double.infinity, 48),
+                        OutlinedButton.icon(
+                          key: const Key('home_scan_pdf_button'),
+                          onPressed: onScanPdf,
+                          style: compactOutlinedStyle,
+                          icon: const Icon(
+                            Icons.document_scanner_outlined,
+                            size: 18,
                           ),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add Document'),
+                          label: const Text(
+                            'Scan',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
                         ),
-                        const SizedBox(height: OhSpacing.xs),
+                        const SizedBox(width: OhSpacing.xs),
+                        OutlinedButton.icon(
+                          key: const Key('home_sign_form_button'),
+                          onPressed: onSignForm,
+                          style: compactOutlinedStyle,
+                          icon: const Icon(Icons.draw_outlined, size: 18),
+                          label: const Text(
+                            'Sign',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                        const SizedBox(width: OhSpacing.xs),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            key: const Key('home_add_document_button'),
+                            onPressed: onAddDocument,
+                            style: compactElevatedStyle,
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text(
+                              'Add Document',
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ElevatedButton.icon(
+                        key: const Key('home_add_document_button'),
+                        onPressed: onAddDocument,
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(double.infinity, 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                        ),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add Document'),
+                      ),
+                      const SizedBox(height: OhSpacing.xs),
+                      if (secondaryRowFits)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                key: const Key('home_scan_pdf_button'),
+                                onPressed: onScanPdf,
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.document_scanner_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text(
+                                  'Scan PDF',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: OhSpacing.xs),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                key: const Key('home_sign_form_button'),
+                                onPressed: onSignForm,
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.draw_outlined, size: 18),
+                                label: const Text(
+                                  'Sign Form',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      else
                         Wrap(
                           spacing: OhSpacing.xs,
                           runSpacing: OhSpacing.xs,
@@ -826,47 +966,6 @@ class _ErgonomicBottomBar extends StatelessWidget {
                             ),
                           ],
                         ),
-                      ],
-                    );
-                  }
-                  return Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const Key('home_scan_pdf_button'),
-                          onPressed: onScanPdf,
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 52),
-                          ),
-                          icon: const Icon(Icons.document_scanner_outlined),
-                          label: const Text('Scan'),
-                        ),
-                      ),
-                      const SizedBox(width: OhSpacing.xs),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const Key('home_sign_form_button'),
-                          onPressed: onSignForm,
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 52),
-                          ),
-                          icon: const Icon(Icons.draw_outlined),
-                          label: const Text('Sign'),
-                        ),
-                      ),
-                      const SizedBox(width: OhSpacing.xs),
-                      Expanded(
-                        flex: 2,
-                        child: ElevatedButton.icon(
-                          key: const Key('home_add_document_button'),
-                          onPressed: onAddDocument,
-                          style: ElevatedButton.styleFrom(
-                            minimumSize: const Size(48, 52),
-                          ),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add Document'),
-                        ),
-                      ),
                     ],
                   );
                 },

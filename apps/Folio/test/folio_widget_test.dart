@@ -241,4 +241,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Encrypted Local Vault Unlocked'), findsOneWidget);
   });
+
+  testWidgets('bottom bar buttons never wrap mid-word at 360dp-412dp (1.0x & 1.3x) and empty vault hides category chips', (tester) async {
+    for (final width in [360.0, 412.0]) {
+      for (final scale in [1.0, 1.3]) {
+        tester.view.physicalSize = Size(width, 840);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final storage = InMemoryVaultStorage();
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: Size(width, 840),
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: _buildTestApp(storage: storage),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Category filter strip is hidden when vault has 0 documents
+        expect(find.text('All (0)'), findsNothing);
+        expect(find.text('Insurance'), findsNothing);
+
+        // Scan and Sign labels must stay single-line (height < 2x single line)
+        final scanBtn = find.byKey(const Key('home_scan_pdf_button'));
+        final signBtn = find.byKey(const Key('home_sign_form_button'));
+        expect(scanBtn, findsOneWidget);
+        expect(signBtn, findsOneWidget);
+
+        final scanText = tester.widget<Text>(
+          find.descendant(of: scanBtn, matching: find.byType(Text)),
+        );
+        final signText = tester.widget<Text>(
+          find.descendant(of: signBtn, matching: find.byType(Text)),
+        );
+        expect(scanText.maxLines, 1);
+        expect(scanText.softWrap, isFalse);
+        expect(signText.maxLines, 1);
+        expect(signText.softWrap, isFalse);
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
 }
